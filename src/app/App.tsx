@@ -8,7 +8,7 @@ import Composer from "../components/chat/Composer";
 import SettingsDialog from "../components/settings/SettingsDialog";
 import { agents, initialProjects, models, seedBlocks, variants } from "../data/mock";
 import { DEFAULT_THEME_ID } from "../themes/themes";
-import { checkForUpdates } from "./updates";
+import { autoUpdateDesktop, checkForUpdates, isTauri } from "./updates";
 import type { Block, ProjectItem } from "../types";
 
 const THEME_KEY = "neovan-theme";
@@ -35,13 +35,20 @@ export default function App() {
   const workingSession = useRef<string | null>(null);
   const [update, setUpdate] = useState<{ version: string; url: string } | null>(null);
   const [updateDismissed, setUpdateDismissed] = useState(false);
+  const [desktopMsg, setDesktopMsg] = useState<string | null>(null);
 
-  // Quiet startup check for a newer GitHub release (informational only).
+  // Startup update check. Desktop: signed feed, downloads+installs+relaunches
+  // automatically. Browser/dev: informational GitHub check only.
   useEffect(() => {
     const timer = setTimeout(() => {
-      void checkForUpdates().then((r) => {
+      void (async () => {
+        if (isTauri()) {
+          const handled = await autoUpdateDesktop((text) => setDesktopMsg(text));
+          if (handled) return;
+        }
+        const r = await checkForUpdates();
         if (r.status === "available") setUpdate({ version: r.version, url: r.url });
-      });
+      })();
     }, 1500);
     return () => clearTimeout(timer);
   }, []);
@@ -138,17 +145,21 @@ export default function App() {
                 onTogglePanel={() => setPanelOpen((v) => !v)}
               />
 
-              {update && !updateDismissed && (
+              {(desktopMsg || (update && !updateDismissed)) && (
                 <div className="update-banner">
                   <span>
-                    Доступна новая версия NeoVan — {update.version}
+                    {desktopMsg ?? `Доступна новая версия NeoVan — ${update?.version}`}
                   </span>
-                  <a href={update.url} target="_blank" rel="noreferrer">
-                    Открыть релиз
-                  </a>
-                  <button type="button" onClick={() => setUpdateDismissed(true)} aria-label="Закрыть">
-                    <X size={14} />
-                  </button>
+                  {!desktopMsg && update && (
+                    <>
+                      <a href={update.url} target="_blank" rel="noreferrer">
+                        Открыть релиз
+                      </a>
+                      <button type="button" onClick={() => setUpdateDismissed(true)} aria-label="Закрыть">
+                        <X size={14} />
+                      </button>
+                    </>
+                  )}
                 </div>
               )}
 

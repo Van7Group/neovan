@@ -14,16 +14,23 @@ npm run build   # production build into dist/ (then serve dist/ statically)
 
 Requires Node.js 18+.
 
-## Updates
+## Desktop app & updates
 
-The app checks public GitHub Releases of this repo at startup (and via
-Settings → About → «Проверить обновления»). If a newer version exists it
-shows a banner linking to the release page; the web build cannot install
-itself. Signed desktop self-update will come with desktop packaging.
+NeoVan is a desktop app (Tauri). The Vite frontend is only the UI layer
+inside it; there is no separate web product.
+
+```sh
+npm run tauri dev     # run the desktop app in development (needs Rust + MSVC)
+npm run tauri build   # build the installer locally
+```
 
 Releases are cut from version tags: pushing a `v*` tag runs
-`.github/workflows/release.yml`, which builds the web bundle and publishes
-a GitHub Release with a zip of `dist/`.
+`.github/workflows/release-desktop.yml`, which builds the signed Windows
+installer and publishes a GitHub Release (including the updater feed
+`latest.json`).
+
+Installed copies check that feed at startup: when a newer signed build
+exists they download it, install it and relaunch automatically.
 
 ## Themes
 

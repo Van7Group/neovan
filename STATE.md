@@ -8,7 +8,8 @@
 - Деперсонализация: убраны VPS1/VPS2, VAN7, legal-pilot*, pc_and_vps_manager, ClaudePilot, личные скриншоты и пути. Демо-проекты нейтральные: my-app, website, scripts.
 - Настройки: раздел «Экспериментальное» удалён полностью.
 - Опенсорс-обвязка: LICENSE (MIT), README, .gitignore (node_modules, dist, _ref_opencode, shot-*.png).
-- Обновления: версия в `src/app/updates.ts` (сейчас 0.1.0); проверка GitHub Releases при старте (плашка) и кнопкой в «О программе». Релиз по тегу `v*` собирает `.github/workflows/release.yml`.
+- Продукт — десктоп (Tauri, `src-tauri/`): веб-сборка только как фронтенд внутри приложения и для dev. Версия 0.2.0 в `src/app/updates.ts`, `package.json`, `src-tauri/tauri.conf.json` (синхронно).
+- Автообновления: подписанный фид GitHub Releases (`latest.json`), при старте приложение само качает, устанавливает и перезапускается. Релиз по тегу `v*` собирает `.github/workflows/release-desktop.yml` (Windows, NSIS, подпись из секрета CI; приватный ключ локально в `~/.tauri/neovan.key` — беречь, в репозитории его нет).
 
 ## Репозиторий
 - https://github.com/Van7Group/neovan (public, ветка main) — создан через gh от FindLyTen, организация Van7Group. Пуш обычным `git push` работает только с remote `https://FindLyTen@github.com/...`.
