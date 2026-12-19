@@ -4,10 +4,13 @@ export interface SessionItem {
   letter: string;
 }
 
+export type ProjectIcon = "code" | "globe" | "terminal" | "folder" | "book" | "chart";
+
 export interface ProjectItem {
   id: string;
   name: string;
   dot: string;
+  icon: ProjectIcon;
   sessions: SessionItem[];
 }
 

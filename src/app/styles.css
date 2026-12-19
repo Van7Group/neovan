@@ -72,6 +72,16 @@ svg { flex: none; }
 }
 .proj-head:hover { background: var(--hover); color: var(--text); }
 .proj-dot { width: 8px; height: 8px; border-radius: 2px; flex: none; }
+.proj-tile {
+  border-radius: 8px; display: grid; place-items: center; color: #fff; flex: none;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), inset 0 -1px 0 rgba(0, 0, 0, 0.18);
+}
+.session-ico {
+  width: 20px; height: 20px; border-radius: 6px; flex: none;
+  background: var(--bubble); color: var(--dim);
+  display: grid; place-items: center;
+}
+.session-row.active .session-ico { background: var(--selected); color: var(--text); }
 .proj-sessions { margin-left: 15px; padding-left: 10px; border-left: 1px solid #33342c; display: flex; flex-direction: column; gap: 1px; padding-top: 2px; padding-bottom: 4px; }
 .session-row { display: flex; align-items: center; gap: 9px; width: 100%; padding: 5px 8px; border-radius: 8px; font-size: 13.5px; color: var(--dim); text-align: left; }
 .session-row:hover { background: var(--hover); color: var(--text); }

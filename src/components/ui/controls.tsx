@@ -1,4 +1,42 @@
-import { Check, ChevronDown } from "lucide-react";
+import {
+  BookOpen,
+  ChartColumn,
+  Check,
+  ChevronDown,
+  Folder,
+  FolderCode,
+  Globe,
+  SquareTerminal,
+  type LucideIcon,
+} from "lucide-react";
+import type { ProjectIcon } from "../../types";
+
+const PROJECT_ICONS: Record<ProjectIcon, LucideIcon> = {
+  code: FolderCode,
+  globe: Globe,
+  terminal: SquareTerminal,
+  folder: Folder,
+  book: BookOpen,
+  chart: ChartColumn,
+};
+
+/** Big friendly project tile: solid brand color with a white icon. */
+export function ProjectTile({ icon, color, size = 26 }: { icon: ProjectIcon; color: string; size?: number }) {
+  const Icon = PROJECT_ICONS[icon] ?? Folder;
+  return (
+    <span
+      className="proj-tile"
+      style={{
+        width: size,
+        height: size,
+        background: `linear-gradient(145deg, ${color}, ${color}b3)`,
+      }}
+      aria-hidden
+    >
+      <Icon size={Math.round(size * 0.58)} strokeWidth={2} />
+    </span>
+  );
+}
 
 export function AvatarChip({ letter }: { letter: string }) {
   return <span className="avatar-chip">{letter}</span>;

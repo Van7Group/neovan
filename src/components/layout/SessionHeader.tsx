@@ -1,21 +1,22 @@
 import { MoreHorizontal, PanelRight, SquareTerminal } from "lucide-react";
-import { AvatarChip, TokenRing } from "../ui/controls";
+import type { ProjectItem } from "../../types";
+import { ProjectTile, TokenRing } from "../ui/controls";
 
 export default function SessionHeader({
-  projectName,
+  project,
   title,
   panelOpen,
   onTogglePanel,
 }: {
-  projectName: string;
+  project: ProjectItem;
   title: string;
   panelOpen: boolean;
   onTogglePanel: () => void;
 }) {
   return (
     <header className="session-head">
-      <AvatarChip letter={projectName.charAt(0).toUpperCase()} />
-      <span className="crumb-proj">{projectName}</span>
+      <ProjectTile icon={project.icon} color={project.dot} size={24} />
+      <span className="crumb-proj">{project.name}</span>
       <span className="crumb-sep">/</span>
       <span className="crumb-title">{title}</span>
       <button type="button" className="head-dots" aria-label="Ещё">

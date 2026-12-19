@@ -139,7 +139,7 @@ export default function App() {
           <div className="card-flex">
             <div className="card-main">
               <SessionHeader
-                projectName={activeProject.name}
+                project={activeProject}
                 title={activeTitle}
                 panelOpen={panelOpen}
                 onTogglePanel={() => setPanelOpen((v) => !v)}

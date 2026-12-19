@@ -1,7 +1,7 @@
 import { useState } from "react";
-import { History, Search, Settings as SettingsIcon, SquarePen, X } from "lucide-react";
+import { History, MessageSquare, Search, Settings as SettingsIcon, SquarePen, X } from "lucide-react";
 import type { ProjectItem } from "../../types";
-import { AvatarChip } from "../ui/controls";
+import { ProjectTile } from "../ui/controls";
 
 interface SidebarProps {
   projects: ProjectItem[];
@@ -95,7 +95,7 @@ export default function Sidebar({
               className="proj-head"
               onClick={() => setCollapsed((c) => ({ ...c, [p.id]: !c[p.id] }))}
             >
-              <span className="proj-dot" style={{ background: p.dot }} />
+              <ProjectTile icon={p.icon} color={p.dot} size={24} />
               {p.name}
             </button>
             {!collapsed[p.id] && (
@@ -107,7 +107,9 @@ export default function Sidebar({
                     className={`session-row${s.id === activeSessionId && !automationsOpen ? " active" : ""}`}
                     onClick={() => onOpenSession(p, s.id)}
                   >
-                    <AvatarChip letter={s.letter} />
+                    <span className="session-ico">
+                      <MessageSquare size={12} />
+                    </span>
                     <span className="s-title">{s.title}</span>
                   </button>
                 ))}
