@@ -20,12 +20,101 @@ import {
 import type { Block, ProjectItem } from "../types";
 
 const THEME_KEY = "neovan-theme";
+const AUTOSCROLL_KEY = "neovan-autoscroll";
+const FONT_SIZE_KEY = "neovan-font-size";
+const COMPACT_KEY = "neovan-compact";
+const MOTION_KEY = "neovan-motion";
+
+function loadBool(key: string, fallback: boolean): boolean {
+  const v = localStorage.getItem(key);
+  return v === null ? fallback : v === "1";
+}
+
+interface PaletteCommand {
+  label: string;
+  hint?: string;
+  run: () => void;
+}
+
+function CommandPalette({
+  commands,
+  onClose,
+}: {
+  commands: PaletteCommand[];
+  onClose: () => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [selected, setSelected] = useState(0);
+  const filtered = commands.filter((c) =>
+    c.label.toLowerCase().includes(query.trim().toLowerCase()),
+  );
+
+  const runAt = (index: number) => {
+    const cmd = filtered[index];
+    if (!cmd) return;
+    onClose();
+    cmd.run();
+  };
+
+  return (
+    <div className="palette-scrim" onClick={onClose}>
+      <div className="palette" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Командное меню">
+        <input
+          autoFocus
+          value={query}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setSelected(0);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") onClose();
+            if (e.key === "ArrowDown") {
+              e.preventDefault();
+              setSelected((s) => Math.min(s + 1, Math.max(filtered.length - 1, 0)));
+            }
+            if (e.key === "ArrowUp") {
+              e.preventDefault();
+              setSelected((s) => Math.max(s - 1, 0));
+            }
+            if (e.key === "Enter") {
+              e.preventDefault();
+              runAt(selected);
+            }
+          }}
+          placeholder="Команда…"
+        />
+        <div className="palette-list">
+          {filtered.map((c, i) => (
+            <button
+              key={c.label}
+              type="button"
+              className={`palette-item${i === selected ? " active" : ""}`}
+              onMouseEnter={() => setSelected(i)}
+              onClick={() => runAt(i)}
+            >
+              <span>{c.label}</span>
+              {c.hint && <span className="kbd">{c.hint}</span>}
+            </button>
+          ))}
+          {filtered.length === 0 && <div className="palette-empty">Ничего не найдено</div>}
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export default function App() {
   const [sideOpen, setSideOpen] = useState(true);
   const [panelOpen, setPanelOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [automationsOpen, setAutomationsOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [autoScroll, setAutoScroll] = useState(() => loadBool(AUTOSCROLL_KEY, true));
+  const [compact, setCompact] = useState(() => loadBool(COMPACT_KEY, false));
+  const [motion, setMotion] = useState(() => loadBool(MOTION_KEY, true));
+  const [fontSize, setFontSize] = useState(() => {
+    const v = Number(localStorage.getItem(FONT_SIZE_KEY));
+    return v >= 13 && v <= 16 ? v : 15;
+  });
   const [projects, setProjects] = useState<ProjectItem[]>(initialProjects);
   const [activeProjectId, setActiveProjectId] = useState(initialProjects[0].id);
   const [activeSessionId, setActiveSessionId] = useState(initialProjects[0].sessions[0].id);
@@ -64,6 +153,23 @@ export default function App() {
     localStorage.setItem(THEME_KEY, themeId);
   }, [themeId]);
 
+  useEffect(() => {
+    localStorage.setItem(AUTOSCROLL_KEY, autoScroll ? "1" : "0");
+  }, [autoScroll]);
+
+  useEffect(() => {
+    localStorage.setItem(COMPACT_KEY, compact ? "1" : "0");
+  }, [compact]);
+
+  useEffect(() => {
+    localStorage.setItem(MOTION_KEY, motion ? "1" : "0");
+  }, [motion]);
+
+  useEffect(() => {
+    localStorage.setItem(FONT_SIZE_KEY, String(fontSize));
+    document.documentElement.style.setProperty("--chat-size", `${fontSize}px`);
+  }, [fontSize]);
+
   // No WebView2/browser context menu in the desktop app (except text fields).
   useEffect(() => {
     const onContextMenu = (e: MouseEvent) => {
@@ -83,10 +189,16 @@ export default function App() {
   }, [working]);
 
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0];
-  const activeTitle = automationsOpen
-    ? "Автоматизации"
-    : activeProject.sessions.find((s) => s.id === activeSessionId)?.title ?? "Сессия";
+  const activeTitle =
+    activeProject.sessions.find((s) => s.id === activeSessionId)?.title ?? "Сессия";
   const blocks = blocksBySession[activeSessionId] ?? [];
+
+  // Rough context estimate: ~4 chars per token (label only, not a bill).
+  const contextTokens = Math.round(
+    blocks.reduce((sum, b) => sum + ("text" in b ? b.text.length : 0), 0) / 4,
+  );
+  const contextLabel =
+    contextTokens < 1000 ? String(contextTokens) : `${(contextTokens / 1000).toFixed(1)}k`;
 
   const setLastAssistantText = (sid: string, value: string) => {
     setBlocksBySession((m) => {
@@ -96,17 +208,21 @@ export default function App() {
     });
   };
 
-  const send = (text: string): boolean => {
+  const send = (text: string, historyText?: string): boolean => {
     if (working) return false;
     const sid = activeSessionId;
     workingSession.current = sid;
     const history = [
+      {
+        role: "system",
+        content: `Режим работы: агент ${agent}, вариант модели ${variant}. Отвечай на языке пользователя.`,
+      },
       ...(blocksBySession[sid] ?? [])
         .filter((b): b is Extract<Block, { type: "user" } | { type: "assistant" }> =>
           b.type === "user" || b.type === "assistant",
         )
         .map((b) => ({ role: b.type, content: b.text })),
-      { role: "user", content: text },
+      { role: "user", content: historyText ?? text },
     ];
     setBlocksBySession((m) => ({
       ...m,
@@ -247,25 +363,111 @@ export default function App() {
     );
     setActiveProjectId(first.id);
     setActiveSessionId(id);
-    setAutomationsOpen(false);
   };
 
   const openSession = (project: ProjectItem, sessionId: string) => {
     setActiveProjectId(project.id);
     setActiveSessionId(sessionId);
-    setAutomationsOpen(false);
   };
 
+  const renameActiveSession = (title: string) => {
+    setProjects((ps) =>
+      ps.map((p) =>
+        p.id !== activeProjectId
+          ? p
+          : {
+              ...p,
+              sessions: p.sessions.map((s) =>
+                s.id === activeSessionId ? { ...s, title } : s,
+              ),
+            },
+      ),
+    );
+  };
+
+  const clearActiveSession = () => {
+    if (working) return;
+    setBlocksBySession((m) => {
+      const next = { ...m };
+      delete next[activeSessionId];
+      return next;
+    });
+  };
+
+  const deleteActiveSession = () => {
+    if (working) return;
+    const sid = activeSessionId;
+    const pid = activeProjectId;
+    setBlocksBySession((m) => {
+      const next = { ...m };
+      delete next[sid];
+      return next;
+    });
+    const freshId = `s-${Date.now()}`;
+    setProjects((ps) =>
+      ps.map((p) => {
+        if (p.id !== pid) return p;
+        let sessions = p.sessions.filter((s) => s.id !== sid);
+        if (sessions.length === 0) {
+          sessions = [{ id: freshId, title: "Новая сессия", letter: "N" }];
+        }
+        return { ...p, sessions };
+      }),
+    );
+    const project = projects.find((p) => p.id === pid);
+    const remaining = project?.sessions.filter((s) => s.id !== sid) ?? [];
+    setActiveSessionId(remaining[0]?.id ?? freshId);
+  };
+
+  const paletteCommands: PaletteCommand[] = [
+    { label: "Новая сессия", hint: "Ctrl+N", run: newSession },
+    { label: "Настройки", hint: "Ctrl+,", run: () => setSettingsOpen(true) },
+    {
+      label: sideOpen ? "Скрыть боковую панель" : "Показать боковую панель",
+      hint: "Ctrl+B",
+      run: () => setSideOpen((v) => !v),
+    },
+    {
+      label: panelOpen ? "Скрыть панель изменений" : "Показать панель изменений",
+      run: () => setPanelOpen((v) => !v),
+    },
+  ];
+
+  // Shortcuts listed in Settings → Клавиши.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      const k = e.key.toLowerCase();
+      if (k === "p") {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+      } else if (k === "b") {
+        e.preventDefault();
+        setSideOpen((v) => !v);
+      } else if (k === "n") {
+        e.preventDefault();
+        newSession();
+      } else if (e.code === "Comma") {
+        e.preventDefault();
+        setSettingsOpen(true);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+    // newSession reads current state setters only; handlers stay stable enough
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   return (
-    <div className={`app${sideOpen ? "" : " no-side"}`}>
+    <div
+      className={`app${sideOpen ? "" : " no-side"}${compact ? " compact" : ""}${motion ? "" : " no-motion"}`}
+    >
       <Titlebar sideOpen={sideOpen} onToggleSide={() => setSideOpen((v) => !v)} />
       <Sidebar
         projects={projects}
         activeSessionId={activeSessionId}
-        automationsOpen={automationsOpen}
         onNewSession={newSession}
         onOpenSession={openSession}
-        onOpenAutomations={() => setAutomationsOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
       />
 
@@ -276,8 +478,12 @@ export default function App() {
               <SessionHeader
                 project={activeProject}
                 title={activeTitle}
+                contextLabel={contextLabel}
                 panelOpen={panelOpen}
                 onTogglePanel={() => setPanelOpen((v) => !v)}
+                onRenameSession={renameActiveSession}
+                onClearSession={clearActiveSession}
+                onDeleteSession={deleteActiveSession}
               />
 
               {(desktopMsg || (update && !updateDismissed)) && (
@@ -298,30 +504,21 @@ export default function App() {
                 </div>
               )}
 
-              {automationsOpen ? (
-                <div className="chat-scroll">
-                  <div className="chat-col">
-                    <div className="empty-chat">
-                      Автоматизаций пока нет.
-                      <br />
-                      Запланированные задачи появятся здесь.
-                    </div>
-                  </div>
-                </div>
-              ) : (
-                <>
-                  <MessageList blocks={blocks} working={working} elapsed={elapsed} />
-                  <Composer
-                    agent={agent}
-                    modelId={modelId}
-                    variant={variant}
-                    onAgentChange={setAgent}
-                    onModelChange={setModelId}
-                    onVariantChange={setVariant}
-                    onSend={send}
-                  />
-                </>
-              )}
+              <MessageList
+                blocks={blocks}
+                working={working}
+                elapsed={elapsed}
+                autoScroll={autoScroll}
+              />
+              <Composer
+                agent={agent}
+                modelId={modelId}
+                variant={variant}
+                onAgentChange={setAgent}
+                onModelChange={setModelId}
+                onVariantChange={setVariant}
+                onSend={send}
+              />
             </div>
 
             {panelOpen && (
@@ -347,8 +544,27 @@ export default function App() {
         <SettingsDialog
           themeId={themeId}
           onThemeChange={setThemeId}
+          modelId={modelId}
+          onModelChange={setModelId}
+          variant={variant}
+          onVariantChange={setVariant}
+          projects={projects}
+          autoScroll={autoScroll}
+          onAutoScrollChange={setAutoScroll}
+          fontSize={fontSize}
+          onFontSizeChange={setFontSize}
+          compact={compact}
+          onCompactChange={setCompact}
+          motion={motion}
+          onMotionChange={setMotion}
+          sidebarOn={sideOpen}
+          onSidebarChange={setSideOpen}
           onClose={() => setSettingsOpen(false)}
         />
+      )}
+
+      {paletteOpen && (
+        <CommandPalette commands={paletteCommands} onClose={() => setPaletteOpen(false)} />
       )}
     </div>
   );

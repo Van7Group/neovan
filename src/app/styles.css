@@ -136,9 +136,9 @@ svg { flex: none; }
 .block.user { display: flex; justify-content: flex-end; }
 .block.user .bubble {
   background: var(--bubble); border-radius: 13px; padding: 9px 15px;
-  max-width: 78%; font-size: 14.5px; line-height: 1.5; white-space: pre-wrap; word-break: break-word;
+  max-width: 78%; font-size: calc(var(--chat-size, 15px) - 0.5px); line-height: 1.5; white-space: pre-wrap; word-break: break-word;
 }
-.block.assistant { font-size: 15px; line-height: 1.62; color: #e3e1d8; white-space: pre-wrap; word-break: break-word; }
+.block.assistant { font-size: var(--chat-size, 15px); line-height: 1.62; color: #e3e1d8; white-space: pre-wrap; word-break: break-word; }
 .block.tools, .block.changed { font-size: 13.5px; color: var(--dim); }
 .block.tools b, .block.changed b { color: var(--text); font-weight: 600; }
 .block.changed b { margin-left: 4px; }
@@ -268,3 +268,50 @@ svg { flex: none; }
 .theme-swatch { height: 38px; border-radius: 8px; display: flex; align-items: flex-end; gap: 5px; padding: 7px; border: 1px solid rgba(255, 255, 255, 0.08); }
 .theme-swatch i { width: 14px; height: 14px; border-radius: 50%; display: block; border: 1px solid rgba(0, 0, 0, 0.25); }
 .theme-name { font-size: 12.5px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ---------- button audit: session menu, attachments, palette, prefs ---------- */
+.head-menu-wrap { position: relative; display: inline-flex; }
+.drop-menu.down { bottom: auto; top: 30px; }
+.head-menu { left: 0; min-width: 205px; }
+.drop-menu button.danger { color: #ef9a8a; }
+.rename-input {
+  background: var(--bubble); border: 1px solid var(--border2); border-radius: 6px;
+  padding: 3px 8px; font-size: 13.5px; font-weight: 600; color: var(--text); outline: none; width: 220px;
+}
+.attach-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.attach-chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  background: var(--bubble); border: 1px solid var(--border2); border-radius: 8px;
+  padding: 4px 6px 4px 9px; font-size: 12.5px; color: var(--text); max-width: 240px;
+}
+.attach-chip .attach-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attach-chip button { color: var(--faint); display: grid; place-items: center; border-radius: 4px; }
+.attach-chip button:hover { color: var(--text); background: var(--hover); }
+.app.compact .block { margin-bottom: 10px; }
+.app.compact .chat-col { padding-top: 10px; padding-bottom: 14px; }
+.app.compact .composer-wrap { padding-bottom: 10px; }
+.app.compact .session-row { padding-top: 3px; padding-bottom: 3px; }
+.app.no-motion *, .app.no-motion *::before, .app.no-motion *::after {
+  transition: none !important; animation: none !important;
+}
+.palette-scrim {
+  position: fixed; inset: 0; background: rgba(10,10,8,.55);
+  display: grid; place-items: start center; padding-top: 14vh; z-index: 120;
+}
+.palette {
+  width: min(520px, 92vw); background: var(--card2); border: 1px solid var(--border2);
+  border-radius: 14px; overflow: hidden; box-shadow: 0 24px 64px rgba(0,0,0,.55);
+}
+.palette input {
+  width: 100%; background: none; border: none; outline: none;
+  padding: 14px 16px; font-size: 14.5px; color: var(--text);
+  border-bottom: 1px solid var(--border);
+}
+.palette-list { padding: 6px; max-height: 320px; overflow-y: auto; }
+.palette-item {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  padding: 8px 10px; border-radius: 8px; font-size: 13.5px; text-align: left; color: var(--text);
+}
+.palette-item span:first-child { flex: 1; }
+.palette-item.active { background: var(--selected); }
+.palette-empty { padding: 14px 10px; color: var(--faint); font-size: 13px; text-align: center; }

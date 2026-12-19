@@ -1,21 +1,35 @@
-import { useEffect, useRef } from "react";
-import { Copy } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Check, Copy } from "lucide-react";
 import type { Block } from "../../types";
 
 export default function MessageList({
   blocks,
   working,
   elapsed,
+  autoScroll,
 }: {
   blocks: Block[];
   working: boolean;
   elapsed: number;
+  autoScroll: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const [copiedAt, setCopiedAt] = useState<number | null>(null);
 
   useEffect(() => {
+    if (!autoScroll) return;
     ref.current?.scrollTo({ top: ref.current.scrollHeight });
-  }, [blocks, working]);
+  }, [blocks, working, autoScroll]);
+
+  const copyBlock = async (index: number, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedAt(index);
+      setTimeout(() => setCopiedAt((cur) => (cur === index ? null : cur)), 1500);
+    } catch {
+      // clipboard unavailable (permissions): leave the button as-is
+    }
+  };
 
   return (
     <div className="chat-scroll" ref={ref}>
@@ -51,8 +65,13 @@ export default function MessageList({
           return (
             <div key={i} className="block note">
               {b.text}
-              <button type="button" aria-label="Копировать">
-                <Copy size={13} />
+              <button
+                type="button"
+                aria-label={copiedAt === i ? "Скопировано" : "Копировать"}
+                title={copiedAt === i ? "Скопировано" : "Копировать"}
+                onClick={() => void copyBlock(i, b.text)}
+              >
+                {copiedAt === i ? <Check size={13} /> : <Copy size={13} />}
               </button>
             </div>
           );

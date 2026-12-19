@@ -1,25 +1,21 @@
 import { useState } from "react";
-import { History, MessageSquare, Search, Settings as SettingsIcon, SquarePen, X } from "lucide-react";
+import { MessageSquare, Search, Settings as SettingsIcon, SquarePen, X } from "lucide-react";
 import type { ProjectItem } from "../../types";
 import { ProjectTile } from "../ui/controls";
 
 interface SidebarProps {
   projects: ProjectItem[];
   activeSessionId: string;
-  automationsOpen: boolean;
   onNewSession: () => void;
   onOpenSession: (project: ProjectItem, sessionId: string) => void;
-  onOpenAutomations: () => void;
   onOpenSettings: () => void;
 }
 
 export default function Sidebar({
   projects,
   activeSessionId,
-  automationsOpen,
   onNewSession,
   onOpenSession,
-  onOpenAutomations,
   onOpenSettings,
 }: SidebarProps) {
   const [searchOpen, setSearchOpen] = useState(false);
@@ -72,14 +68,6 @@ export default function Sidebar({
             Поиск сессий
           </button>
         )}
-        <button
-          type="button"
-          className={automationsOpen ? "active" : ""}
-          onClick={onOpenAutomations}
-        >
-          <History size={16} />
-          Автоматизации
-        </button>
         <button type="button" onClick={onOpenSettings}>
           <SettingsIcon size={16} />
           Настройки
@@ -104,7 +92,7 @@ export default function Sidebar({
                   <button
                     key={s.id}
                     type="button"
-                    className={`session-row${s.id === activeSessionId && !automationsOpen ? " active" : ""}`}
+                    className={`session-row${s.id === activeSessionId ? " active" : ""}`}
                     onClick={() => onOpenSession(p, s.id)}
                   >
                     <span className="session-ico">

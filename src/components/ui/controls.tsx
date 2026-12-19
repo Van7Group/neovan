@@ -44,7 +44,7 @@ export function AvatarChip({ letter }: { letter: string }) {
 
 export function TokenRing({ label = "32k" }: { label?: string }) {
   return (
-    <span className="token-ring" title="Размер контекста">
+    <span className="token-ring" title="Оценка размера контекста сессии (токены)">
       <svg width="17" height="17" viewBox="0 0 20 20">
         <circle cx="10" cy="10" r="8" fill="none" stroke="#45463c" strokeWidth="1.6" />
         <circle

@@ -1,20 +1,18 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
-  Bell,
   Cpu,
   FolderGit2,
   Info,
   Keyboard,
   Palette,
   Plug,
-  Puzzle,
-  Server,
   SlidersHorizontal,
   X,
   type LucideIcon,
 } from "lucide-react";
 import { THEMES } from "../../themes/themes";
-import { models } from "../../data/mock";
+import { models, variants } from "../../data/mock";
+import type { ProjectItem } from "../../types";
 import { APP_VERSION, checkForUpdates, type UpdateCheck } from "../../app/updates";
 import {
   OPENCODE_BASE_URL,
@@ -28,13 +26,10 @@ import {
 type PageId =
   | "general"
   | "appearance"
-  | "notifications"
   | "shortcuts"
   | "providers"
   | "models"
-  | "extensions"
   | "projects"
-  | "servers"
   | "about";
 
 const GROUPS: { label: string; items: { id: PageId; label: string; icon: LucideIcon }[] }[] = [
@@ -43,7 +38,6 @@ const GROUPS: { label: string; items: { id: PageId; label: string; icon: LucideI
     items: [
       { id: "general", label: "Общие", icon: SlidersHorizontal },
       { id: "appearance", label: "Внешний вид", icon: Palette },
-      { id: "notifications", label: "Уведомления", icon: Bell },
       { id: "shortcuts", label: "Клавиши", icon: Keyboard },
     ],
   },
@@ -52,9 +46,7 @@ const GROUPS: { label: string; items: { id: PageId; label: string; icon: LucideI
     items: [
       { id: "providers", label: "Провайдеры", icon: Plug },
       { id: "models", label: "Модели", icon: Cpu },
-      { id: "extensions", label: "Расширения", icon: Puzzle },
       { id: "projects", label: "Проекты", icon: FolderGit2 },
-      { id: "servers", label: "Серверы", icon: Server },
     ],
   },
   {
@@ -82,21 +74,53 @@ function Toggle({ on, onClick }: { on: boolean; onClick: () => void }) {
 interface SettingsDialogProps {
   themeId: string;
   onThemeChange: (id: string) => void;
+  modelId: string;
+  onModelChange: (id: string) => void;
+  variant: string;
+  onVariantChange: (v: string) => void;
+  projects: ProjectItem[];
+  autoScroll: boolean;
+  onAutoScrollChange: (v: boolean) => void;
+  fontSize: number;
+  onFontSizeChange: (v: number) => void;
+  compact: boolean;
+  onCompactChange: (v: boolean) => void;
+  motion: boolean;
+  onMotionChange: (v: boolean) => void;
+  sidebarOn: boolean;
+  onSidebarChange: (v: boolean) => void;
   onClose: () => void;
 }
 
-export default function SettingsDialog({ themeId, onThemeChange, onClose }: SettingsDialogProps) {
+export default function SettingsDialog({
+  themeId,
+  onThemeChange,
+  modelId,
+  onModelChange,
+  variant,
+  onVariantChange,
+  projects,
+  autoScroll,
+  onAutoScrollChange,
+  fontSize,
+  onFontSizeChange,
+  compact,
+  onCompactChange,
+  motion,
+  onMotionChange,
+  sidebarOn,
+  onSidebarChange,
+  onClose,
+}: SettingsDialogProps) {
   const [page, setPage] = useState<PageId>("general");
-  const [t, setT] = useState<Record<string, boolean>>({
-    preview: true,
-    auto: true,
-    sound: false,
-    compact: false,
-    sidebar: true,
-    motion: true,
-    extBrowser: true,
-  });
-  const flip = (k: string) => setT((s) => ({ ...s, [k]: !s[k] }));
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
 
   const [keys, setKeys] = useState<KeyRecord[]>(() => loadKeys());
   const [newKey, setNewKey] = useState("");
@@ -209,17 +233,8 @@ export default function SettingsDialog({ themeId, onThemeChange, onClose }: Sett
                   <h3>Общие</h3>
                   <p className="sub">Основные параметры работы приложения.</p>
                   <div className="set-group">
-                    <Row name="Язык интерфейса" desc="Язык меню и подсказок">
-                      <select className="set-select" defaultValue="ru">
-                        <option value="ru">Русский</option>
-                        <option value="en">English</option>
-                      </select>
-                    </Row>
-                    <Row name="Предпросмотр ссылок" desc="Показывать превью веб-страниц в чате">
-                      <Toggle on={t.preview} onClick={() => flip("preview")} />
-                    </Row>
                     <Row name="Автопрокрутка" desc="Прокручивать чат к новым сообщениям">
-                      <Toggle on={t.auto} onClick={() => flip("auto")} />
+                      <Toggle on={autoScroll} onClick={() => onAutoScrollChange(!autoScroll)} />
                     </Row>
                   </div>
                 </>
@@ -247,7 +262,11 @@ export default function SettingsDialog({ themeId, onThemeChange, onClose }: Sett
                   </div>
                   <div className="set-group" style={{ marginTop: 18 }}>
                     <Row name="Размер шрифта чата">
-                      <select className="set-select" defaultValue="15">
+                      <select
+                        className="set-select"
+                        value={fontSize}
+                        onChange={(e) => onFontSizeChange(Number(e.target.value))}
+                      >
                         <option value="13">13</option>
                         <option value="14">14</option>
                         <option value="15">15</option>
@@ -255,28 +274,13 @@ export default function SettingsDialog({ themeId, onThemeChange, onClose }: Sett
                       </select>
                     </Row>
                     <Row name="Компактный режим" desc="Более плотные отступы">
-                      <Toggle on={t.compact} onClick={() => flip("compact")} />
+                      <Toggle on={compact} onClick={() => onCompactChange(!compact)} />
                     </Row>
                     <Row name="Показывать боковую панель" desc="Список проектов и сессий слева">
-                      <Toggle on={t.sidebar} onClick={() => flip("sidebar")} />
+                      <Toggle on={sidebarOn} onClick={() => onSidebarChange(!sidebarOn)} />
                     </Row>
                     <Row name="Анимации" desc="Плавное раскрытие блоков в ленте">
-                      <Toggle on={t.motion} onClick={() => flip("motion")} />
-                    </Row>
-                  </div>
-                </>
-              )}
-
-              {page === "notifications" && (
-                <>
-                  <h3>Уведомления</h3>
-                  <p className="sub">Когда и как приложение сообщает о завершении работы.</p>
-                  <div className="set-group">
-                    <Row name="Звук уведомлений">
-                      <Toggle on={t.sound} onClick={() => flip("sound")} />
-                    </Row>
-                    <Row name="Только когда окно не в фокусе" desc="Не отвлекать во время работы в приложении">
-                      <Toggle on={t.auto} onClick={() => flip("auto")} />
+                      <Toggle on={motion} onClick={() => onMotionChange(!motion)} />
                     </Row>
                   </div>
                 </>
@@ -358,21 +362,6 @@ export default function SettingsDialog({ themeId, onThemeChange, onClose }: Sett
                     </Row>
                   </div>
                   {keyMsg && <p className="set-note">{keyMsg}</p>}
-                  <div className="set-group">
-                    <Row name="Anthropic" desc="Подключён">
-                      <span className="status-dot" />
-                      <button type="button" className="set-btn">Настроить</button>
-                    </Row>
-                    <Row name="OpenAI" desc="Не подключён">
-                      <button type="button" className="set-btn primary">Подключить</button>
-                    </Row>
-                    <Row name="Google Gemini" desc="Не подключён">
-                      <button type="button" className="set-btn primary">Подключить</button>
-                    </Row>
-                    <Row name="OpenRouter" desc="Не подключён">
-                      <button type="button" className="set-btn primary">Подключить</button>
-                    </Row>
-                  </div>
                 </>
               )}
 
@@ -382,37 +371,28 @@ export default function SettingsDialog({ themeId, onThemeChange, onClose }: Sett
                   <p className="sub">Модель по умолчанию для новых сессий.</p>
                   <div className="set-group">
                     <Row name="Модель по умолчанию">
-                      <select className="set-select" defaultValue={models[0].id}>
+                      <select
+                        className="set-select"
+                        value={modelId}
+                        onChange={(e) => onModelChange(e.target.value)}
+                      >
                         {models.map((m) => (
                           <option key={m.id} value={m.id}>{m.name}</option>
                         ))}
                       </select>
                     </Row>
                     <Row name="Вариант по умолчанию" desc="Степень старания модели">
-                      <select className="set-select" defaultValue="max">
-                        <option value="max">Max</option>
-                        <option value="high">High</option>
-                        <option value="medium">Medium</option>
+                      <select
+                        className="set-select"
+                        value={variant}
+                        onChange={(e) => onVariantChange(e.target.value)}
+                      >
+                        {variants.map((v) => (
+                          <option key={v} value={v}>{v}</option>
+                        ))}
                       </select>
                     </Row>
                   </div>
-                </>
-              )}
-
-              {page === "extensions" && (
-                <>
-                  <h3>Расширения</h3>
-                  <p className="sub">Плагины и MCP-серверы, доступные агенту.</p>
-                  <div className="set-group">
-                    <Row name="web-browser" desc="Браузерные инструменты для агента">
-                      <span className="status-dot" />
-                      <Toggle on={t.extBrowser} onClick={() => flip("extBrowser")} />
-                    </Row>
-                    <Row name="notes" desc="Доступ к заметкам">
-                      <button type="button" className="set-btn">Авторизоваться</button>
-                    </Row>
-                  </div>
-                  <button type="button" className="set-btn primary">Добавить расширение</button>
                 </>
               )}
 
@@ -421,29 +401,12 @@ export default function SettingsDialog({ themeId, onThemeChange, onClose }: Sett
                   <h3>Проекты</h3>
                   <p className="sub">Проекты, открытые в приложении.</p>
                   <div className="set-group">
-                    <Row name="my-app" desc="~/projects/my-app">
-                      <span className="status-dot" />
-                    </Row>
-                    <Row name="website" desc="~/projects/website">
-                      <span className="status-dot" />
-                    </Row>
-                    <Row name="scripts" desc="~/projects/scripts">
-                      <span className="status-dot" />
-                    </Row>
+                    {projects.map((p) => (
+                      <Row key={p.id} name={p.name} desc={`${p.sessions.length} сессий`}>
+                        <span className="status-dot" style={{ background: p.dot }} />
+                      </Row>
+                    ))}
                   </div>
-                </>
-              )}
-
-              {page === "servers" && (
-                <>
-                  <h3>Серверы</h3>
-                  <p className="sub">Фоновый сервер приложения и его подключения.</p>
-                  <div className="set-group">
-                    <Row name="Локальный сервер" desc="Запущен · эта машина">
-                      <span className="status-dot" />
-                    </Row>
-                  </div>
-                  <button type="button" className="set-btn primary">Добавить сервер</button>
                 </>
               )}
 

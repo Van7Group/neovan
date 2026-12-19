@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { ArrowUp, Plus } from "lucide-react";
+import { ArrowUp, FileText, Plus, X } from "lucide-react";
 import { agents, models, variants } from "../../data/mock";
 import { DropMenu, PickButton } from "../ui/controls";
 
@@ -12,7 +12,15 @@ interface ComposerProps {
   onAgentChange: (v: string) => void;
   onModelChange: (id: string) => void;
   onVariantChange: (v: string) => void;
-  onSend: (text: string) => boolean;
+  onSend: (text: string, historyText?: string) => boolean;
+}
+
+const TEXT_EXT = /\.(txt|md|json|ts|tsx|js|jsx|css|csv|html|xml|yml|yaml|toml|py|rs|go|java|c|cpp|h|sh|ps1)$/i;
+const MAX_TEXT_FILE = 100_000;
+const MAX_TEXT_CHARS = 8_000;
+
+function isTextFile(file: File): boolean {
+  return file.type.startsWith("text/") || TEXT_EXT.test(file.name);
 }
 
 export default function Composer({
@@ -26,16 +34,47 @@ export default function Composer({
 }: ComposerProps) {
   const modelName = models.find((m) => m.id === modelId)?.name ?? modelId;
   const [draft, setDraft] = useState("");
+  const [files, setFiles] = useState<File[]>([]);
   const [menu, setMenu] = useState<MenuKind>(null);
   const taRef = useRef<HTMLTextAreaElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
 
   const toggle = (m: MenuKind) => setMenu(menu === m ? null : m);
 
-  const send = () => {
+  const addFiles = (picked: FileList | null) => {
+    if (!picked?.length) return;
+    setFiles((prev) => {
+      const seen = new Set(prev.map((f) => `${f.name}:${f.size}`));
+      return [...prev, ...Array.from(picked).filter((f) => !seen.has(`${f.name}:${f.size}`))];
+    });
+  };
+
+  const removeFile = (index: number) => setFiles((prev) => prev.filter((_, i) => i !== index));
+
+  const send = async () => {
     const text = draft.trim();
-    if (!text) return;
-    if (onSend(text)) {
+    if (!text && files.length === 0) return;
+
+    const display = text || "Прикреплённые файлы";
+    let history = display;
+    if (files.length > 0) {
+      const parts: string[] = [`Прикреплённые файлы: ${files.map((f) => f.name).join(", ")}`];
+      for (const file of files) {
+        if (isTextFile(file) && file.size <= MAX_TEXT_FILE) {
+          try {
+            const content = (await file.text()).slice(0, MAX_TEXT_CHARS);
+            if (content) parts.push(`--- ${file.name} ---\n${content}`);
+          } catch {
+            // unreadable file: its name above is still sent
+          }
+        }
+      }
+      history = parts.join("\n\n");
+    }
+
+    if (onSend(display, history === display ? undefined : history)) {
       setDraft("");
+      setFiles([]);
       taRef.current?.focus();
     }
   };
@@ -44,6 +83,23 @@ export default function Composer({
     <div className="composer-wrap">
       <div className="composer-col">
         <div className="composer">
+          {files.length > 0 && (
+            <div className="attach-row">
+              {files.map((f, i) => (
+                <span key={`${f.name}-${f.size}-${i}`} className="attach-chip" title={f.name}>
+                  <FileText size={13} />
+                  <span className="attach-name">{f.name}</span>
+                  <button
+                    type="button"
+                    onClick={() => removeFile(i)}
+                    aria-label={`Убрать ${f.name}`}
+                  >
+                    <X size={12} />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
           <textarea
             ref={taRef}
             value={draft}
@@ -53,18 +109,40 @@ export default function Composer({
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
-                send();
+                void send();
               }
             }}
           />
           <div className="composer-row">
-            <button type="button" className="plus-btn" aria-label="Прикрепить">
+            <input
+              ref={fileRef}
+              type="file"
+              multiple
+              hidden
+              onChange={(e) => {
+                addFiles(e.target.files);
+                e.target.value = "";
+              }}
+            />
+            <button
+              type="button"
+              className="plus-btn"
+              aria-label="Прикрепить файлы"
+              title="Прикрепить файлы"
+              onClick={() => fileRef.current?.click()}
+            >
               <Plus size={17} />
             </button>
             <PickButton label={agent} open={menu === "agent"} onClick={() => toggle("agent")} />
             <PickButton label={modelName} open={menu === "model"} onClick={() => toggle("model")} />
             <PickButton label={variant} open={menu === "variant"} onClick={() => toggle("variant")} />
-            <button type="button" className="send-btn" onClick={send} aria-label="Отправить">
+            <button
+              type="button"
+              className="send-btn"
+              onClick={() => void send()}
+              aria-label="Отправить"
+              disabled={!draft.trim() && files.length === 0}
+            >
               <ArrowUp size={16} strokeWidth={2.4} />
             </button>
 
