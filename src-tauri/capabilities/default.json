@@ -3,5 +3,13 @@
   "identifier": "default",
   "description": "NeoVan main window capabilities",
   "windows": ["main"],
-  "permissions": ["core:default", "updater:default", "process:default"]
+  "permissions": [
+    "core:default",
+    "updater:default",
+    "process:default",
+    {
+      "identifier": "http:allow-fetch",
+      "allow": [{ "url": "https://opencode.ai/*" }]
+    }
+  ]
 }

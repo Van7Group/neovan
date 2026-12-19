@@ -9,6 +9,14 @@ import SettingsDialog from "../components/settings/SettingsDialog";
 import { agents, initialProjects, models, seedBlocks, variants } from "../data/mock";
 import { DEFAULT_THEME_ID } from "../themes/themes";
 import { autoUpdateDesktop, checkForUpdates, isTauri } from "./updates";
+import {
+  OPENCODE_BASE_URL,
+  httpFetch,
+  loadKeys,
+  pickKeyIndex,
+  saveKeys,
+  type KeyRecord,
+} from "./keys";
 import type { Block, ProjectItem } from "../types";
 
 const THEME_KEY = "neovan-theme";
@@ -58,29 +66,11 @@ export default function App() {
     localStorage.setItem(THEME_KEY, themeId);
   }, [themeId]);
 
-  // UI-only stub: shows the working indicator, then a placeholder reply.
   useEffect(() => {
     if (!working) return;
     setElapsed(0);
     const id = setInterval(() => setElapsed((s) => s + 1), 1000);
-    const done = setTimeout(() => {
-      const sid = workingSession.current;
-      setWorking(false);
-      workingSession.current = null;
-      if (sid) {
-        setBlocksBySession((m) => ({
-          ...m,
-          [sid]: [
-            ...(m[sid] ?? []),
-            { type: "assistant", text: "— заглушка интерфейса: ядро NeoVan ещё не подключено, поэтому отвечаю только как макет." },
-          ],
-        }));
-      }
-    }, 1400);
-    return () => {
-      clearInterval(id);
-      clearTimeout(done);
-    };
+    return () => clearInterval(id);
   }, [working]);
 
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0];
@@ -89,15 +79,151 @@ export default function App() {
     : activeProject.sessions.find((s) => s.id === activeSessionId)?.title ?? "Сессия";
   const blocks = blocksBySession[activeSessionId] ?? [];
 
+  const setLastAssistantText = (sid: string, value: string) => {
+    setBlocksBySession((m) => {
+      const arr = [...(m[sid] ?? [])];
+      arr[arr.length - 1] = { type: "assistant", text: value };
+      return { ...m, [sid]: arr };
+    });
+  };
+
   const send = (text: string): boolean => {
     if (working) return false;
-    workingSession.current = activeSessionId;
+    const sid = activeSessionId;
+    workingSession.current = sid;
+    const history = [
+      ...(blocksBySession[sid] ?? [])
+        .filter((b): b is Extract<Block, { type: "user" } | { type: "assistant" }> =>
+          b.type === "user" || b.type === "assistant",
+        )
+        .map((b) => ({ role: b.type, content: b.text })),
+      { role: "user", content: text },
+    ];
     setBlocksBySession((m) => ({
       ...m,
-      [activeSessionId]: [...(m[activeSessionId] ?? []), { type: "user", text }],
+      [sid]: [
+        ...(m[sid] ?? []),
+        { type: "user", text },
+        { type: "assistant", text: "" },
+      ],
     }));
     setWorking(true);
+
+    const records = loadKeys();
+    if (!records.length) {
+      setTimeout(() => {
+        setLastAssistantText(sid, "Добавьте ключ OpenCode в Настройки → Провайдеры — и чат начнёт отвечать по-настоящему.");
+        setWorking(false);
+        workingSession.current = null;
+      }, 900);
+      return true;
+    }
+    void streamWithKeys(sid, records, history);
     return true;
+  };
+
+  const streamWithKeys = async (
+    sid: string,
+    records: KeyRecord[],
+    history: { role: string; content: string }[],
+  ) => {
+    let received = "";
+    const finish = () => {
+      setWorking(false);
+      workingSession.current = null;
+    };
+    for (let attempt = 0; attempt < records.length; attempt++) {
+      const idx = pickKeyIndex(records);
+      if (idx < 0) break;
+      const rec = records[idx];
+      rec.requests++;
+
+      let res: Response;
+      try {
+        res = await httpFetch(`${OPENCODE_BASE_URL}/chat/completions`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${rec.secret}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ model: modelId, messages: history, stream: true }),
+        });
+      } catch {
+        rec.cooldownUntil = Date.now() + 15_000;
+        saveKeys(records);
+        continue;
+      }
+
+      if (res.ok && res.body) {
+        rec.lastStatus = res.status;
+        saveKeys(records);
+        try {
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = "";
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const lines = buffer.split("\n");
+            buffer = lines.pop() ?? "";
+            for (const line of lines) {
+              const t = line.trim();
+              if (!t.startsWith("data:")) continue;
+              const payload = t.slice(5).trim();
+              if (payload === "[DONE]") continue;
+              try {
+                const json = JSON.parse(payload) as {
+                  choices?: { delta?: { content?: string } }[];
+                };
+                const delta = json.choices?.[0]?.delta?.content ?? "";
+                if (delta) {
+                  received += delta;
+                  setLastAssistantText(sid, received);
+                }
+              } catch {
+                // partial SSE line
+              }
+            }
+          }
+        } catch {
+          // connection dropped mid-stream — keep what we have
+        }
+        if (!received) setLastAssistantText(sid, "— пустой ответ от модели.");
+        finish();
+        return;
+      }
+
+      const status = res.status;
+      rec.lastStatus = status;
+      try {
+        await res.body?.cancel();
+      } catch {
+        // ignore
+      }
+      if (status === 429) {
+        const ra = Number(res.headers.get("retry-after"));
+        rec.cooldownUntil = Date.now() + (Number.isFinite(ra) && ra > 0 ? ra : 60) * 1000;
+      } else if (status === 401 || status === 403) {
+        rec.disabled = true;
+      } else if (status >= 500) {
+        rec.cooldownUntil = Date.now() + 15_000;
+      } else {
+        saveKeys(records);
+        setLastAssistantText(sid, `Провайдер вернул ошибку HTTP ${status}. Проверьте модель и ключи в настройках.`);
+        finish();
+        return;
+      }
+      saveKeys(records);
+    }
+
+    if (!received) {
+      setLastAssistantText(
+        sid,
+        "Не удалось выполнить запрос: сохранённые ключи сейчас недоступны. Проверьте их в Настройки → Провайдеры — там есть кнопка «Проверить».",
+      );
+    }
+    finish();
   };
 
   const newSession = () => {

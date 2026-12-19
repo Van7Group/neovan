@@ -6,7 +6,7 @@
 // Browser/dev mode: falls back to a plain GitHub API check and only links
 // to the release page (a web page cannot replace itself).
 
-export const APP_VERSION = "0.2.1";
+export const APP_VERSION = "0.3.0";
 const REPO = "Van7Group/neovan";
 
 export type UpdateCheck =

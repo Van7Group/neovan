@@ -32,6 +32,10 @@ installer and publishes a GitHub Release (including the updater feed
 Installed copies check that feed at startup: when a newer signed build
 exists they download it, install it and relaunch automatically.
 
+Provider API keys are entered in Settings → Providers and stored only on
+that device (never in this repository). The chat then talks to the
+provider directly from the app.
+
 ## Themes
 
 All 47 dark themes from upstream OpenCode are included

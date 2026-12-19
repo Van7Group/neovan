@@ -1,6 +1,6 @@
 [package]
 name = "neovan"
-version = "0.2.1"
+version = "0.3.0"
 description = "NeoVan desktop UI shell"
 edition = "2021"
 
@@ -15,5 +15,6 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
+tauri-plugin-http = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

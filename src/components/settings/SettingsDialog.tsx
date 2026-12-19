@@ -16,6 +16,14 @@ import {
 import { THEMES } from "../../themes/themes";
 import { models } from "../../data/mock";
 import { APP_VERSION, checkForUpdates, type UpdateCheck } from "../../app/updates";
+import {
+  OPENCODE_BASE_URL,
+  httpFetch,
+  loadKeys,
+  maskKey,
+  saveKeys,
+  type KeyRecord,
+} from "../../app/keys";
 
 type PageId =
   | "general"
@@ -89,6 +97,64 @@ export default function SettingsDialog({ themeId, onThemeChange, onClose }: Sett
     extBrowser: true,
   });
   const flip = (k: string) => setT((s) => ({ ...s, [k]: !s[k] }));
+
+  const [keys, setKeys] = useState<KeyRecord[]>(() => loadKeys());
+  const [newKey, setNewKey] = useState("");
+  const [keyMsg, setKeyMsg] = useState<string | null>(null);
+
+  const persistKeys = (next: KeyRecord[]) => {
+    setKeys(next);
+    saveKeys(next);
+  };
+
+  const addKey = () => {
+    const secret = newKey.trim();
+    if (!secret) return;
+    if (keys.some((k) => k.secret === secret)) {
+      setKeyMsg("Такой ключ уже добавлен.");
+      return;
+    }
+    persistKeys([
+      ...keys,
+      { secret, addedAt: Date.now(), requests: 0, cooldownUntil: 0, disabled: false },
+    ]);
+    setNewKey("");
+    setKeyMsg("Ключ сохранён на этом устройстве.");
+  };
+
+  const testKey = async (index: number) => {
+    const rec = keys[index];
+    if (!rec) return;
+    setKeyMsg(`Проверяем ключ ${maskKey(rec.secret)}…`);
+    try {
+      const res = await httpFetch(`${OPENCODE_BASE_URL}/models`, {
+        headers: { Authorization: `Bearer ${rec.secret}` },
+      });
+      const next = [...keys];
+      next[index] = { ...rec, lastStatus: res.status };
+      if (res.status === 401 || res.status === 403) next[index].disabled = true;
+      persistKeys(next);
+      setKeyMsg(
+        res.ok
+          ? `Ключ ${maskKey(rec.secret)} работает.`
+          : `Ключ ${maskKey(rec.secret)}: провайдер ответил ${res.status}.`,
+      );
+    } catch (err) {
+      setKeyMsg(
+        `Ключ ${maskKey(rec.secret)}: сеть недоступна (${err instanceof Error ? err.message : String(err)}).`,
+      );
+    }
+  };
+
+  const keyStateText = (k: KeyRecord): string => {
+    const bits = [`${k.requests} запр.`];
+    if (k.disabled) bits.push("отключён");
+    else if (k.cooldownUntil > Date.now())
+      bits.push(`пауза ${Math.ceil((k.cooldownUntil - Date.now()) / 1000)} c`);
+    else bits.push("готов");
+    bits.push(`добавлен ${new Date(k.addedAt).toLocaleDateString("ru-RU")}`);
+    return bits.join(" · ");
+  };
 
   const [upd, setUpd] = useState<UpdateCheck | "checking" | null>(null);
   const runUpdateCheck = async () => {
@@ -240,7 +306,58 @@ export default function SettingsDialog({ themeId, onThemeChange, onClose }: Sett
               {page === "providers" && (
                 <>
                   <h3>Провайдеры</h3>
-                  <p className="sub">Подключения к моделям и сервисам.</p>
+                  <p className="sub">Подключения к моделям и сервисам. Ключи хранятся только на этом устройстве и никуда, кроме самого провайдера, не отправляются.</p>
+                  <div className="set-group">
+                    <Row
+                      name="OpenCode"
+                      desc={
+                        keys.length
+                          ? `Сохранено ключей: ${keys.length}`
+                          : "Добавьте ключ OpenCode (Console/Go)"
+                      }
+                    >
+                      <span
+                        className="status-dot"
+                        style={keys.some((k) => !k.disabled) ? undefined : { background: "var(--faint)" }}
+                      />
+                    </Row>
+                    {keys.map((k, i) => (
+                      <Row key={i} name={`Ключ ${maskKey(k.secret)}`} desc={keyStateText(k)}>
+                        <button type="button" className="set-btn" onClick={() => void testKey(i)}>
+                          Проверить
+                        </button>
+                        <button
+                          type="button"
+                          className="set-btn"
+                          onClick={() => persistKeys(keys.filter((_, j) => j !== i))}
+                        >
+                          Удалить
+                        </button>
+                      </Row>
+                    ))}
+                    <Row name="Новый ключ" desc="Вставьте ключ и нажмите «Добавить». Можно добавить несколько ключей разных аккаунтов.">
+                      <input
+                        className="key-input"
+                        value={newKey}
+                        onChange={(e) => setNewKey(e.target.value)}
+                        placeholder="sk-…"
+                        autoComplete="off"
+                        spellCheck={false}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") addKey();
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="set-btn primary"
+                        disabled={!newKey.trim()}
+                        onClick={addKey}
+                      >
+                        Добавить
+                      </button>
+                    </Row>
+                  </div>
+                  {keyMsg && <p className="set-note">{keyMsg}</p>}
                   <div className="set-group">
                     <Row name="Anthropic" desc="Подключён">
                       <span className="status-dot" />
