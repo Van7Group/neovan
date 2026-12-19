@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { THEMES } from "../../themes/themes";
 import { models } from "../../data/mock";
+import { APP_VERSION, checkForUpdates, type UpdateCheck } from "../../app/updates";
 
 type PageId =
   | "general"
@@ -88,6 +89,23 @@ export default function SettingsDialog({ themeId, onThemeChange, onClose }: Sett
     extBrowser: true,
   });
   const flip = (k: string) => setT((s) => ({ ...s, [k]: !s[k] }));
+
+  const [upd, setUpd] = useState<UpdateCheck | "checking" | null>(null);
+  const runUpdateCheck = async () => {
+    setUpd("checking");
+    setUpd(await checkForUpdates());
+  };
+  const updDesc = !upd
+    ? "Проверка обращается к релизам на GitHub"
+    : upd === "checking"
+      ? "Проверяем…"
+      : upd.status === "latest"
+        ? `У вас последняя версия (${upd.version})`
+        : upd.status === "available"
+          ? `Доступна версия ${upd.version}`
+          : upd.status === "none"
+            ? "Релизов пока нет"
+            : `Не удалось проверить (${upd.message})`;
 
   return (
     <div className="dialog-scrim" onClick={onClose}>
@@ -320,7 +338,23 @@ export default function SettingsDialog({ themeId, onThemeChange, onClose }: Sett
                     взяты из MIT-проекта anomalyco/opencode (см. scripts/gen-themes.py). Функционал пока не подключён.
                   </p>
                   <div className="set-group">
-                    <Row name="Версия"><span className="kbd">0.0.1 · ui-only</span></Row>
+                    <Row name="Версия"><span className="kbd">{APP_VERSION} · ui-only</span></Row>
+                    <Row name="Обновления" desc={updDesc}>
+                      {upd && upd !== "checking" && upd.status === "available" ? (
+                        <a className="set-btn primary" href={upd.url} target="_blank" rel="noreferrer">
+                          Открыть релиз
+                        </a>
+                      ) : (
+                        <button
+                          type="button"
+                          className="set-btn"
+                          onClick={() => void runUpdateCheck()}
+                          disabled={upd === "checking"}
+                        >
+                          Проверить обновления
+                        </button>
+                      )}
+                    </Row>
                     <Row name="Интерфейс"><span className="kbd">React + Vite + TypeScript</span></Row>
                     <Row name="Темы"><span className="kbd">{THEMES.length} шт. · из OpenCode (MIT)</span></Row>
                   </div>

@@ -1,0 +1,40 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Pack web build
+        run: |
+          python3 - <<'PY'
+          import os, zipfile
+          name = os.environ["TAG"] + ".zip"
+          with zipfile.ZipFile(name, "w", zipfile.ZIP_DEFLATED) as z:
+              for root, _, files in os.walk("dist"):
+                  for f in files:
+                      p = os.path.join(root, f)
+                      z.write(p, os.path.relpath(p, "dist"))
+          print(name)
+          PY
+        env:
+          TAG: ${{ github.ref_name }}
+      - name: Publish GitHub Release
+        run: gh release create "$TAG" --title "$TAG" --generate-notes ./*.zip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}

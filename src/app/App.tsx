@@ -8,6 +8,7 @@ import Composer from "../components/chat/Composer";
 import SettingsDialog from "../components/settings/SettingsDialog";
 import { agents, initialProjects, models, seedBlocks, variants } from "../data/mock";
 import { DEFAULT_THEME_ID } from "../themes/themes";
+import { checkForUpdates } from "./updates";
 import type { Block, ProjectItem } from "../types";
 
 const THEME_KEY = "neovan-theme";
@@ -32,6 +33,18 @@ export default function App() {
     () => localStorage.getItem(THEME_KEY) || DEFAULT_THEME_ID,
   );
   const workingSession = useRef<string | null>(null);
+  const [update, setUpdate] = useState<{ version: string; url: string } | null>(null);
+  const [updateDismissed, setUpdateDismissed] = useState(false);
+
+  // Quiet startup check for a newer GitHub release (informational only).
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void checkForUpdates().then((r) => {
+        if (r.status === "available") setUpdate({ version: r.version, url: r.url });
+      });
+    }, 1500);
+    return () => clearTimeout(timer);
+  }, []);
 
   useEffect(() => {
     document.documentElement.dataset.theme = themeId;
@@ -124,6 +137,20 @@ export default function App() {
                 panelOpen={panelOpen}
                 onTogglePanel={() => setPanelOpen((v) => !v)}
               />
+
+              {update && !updateDismissed && (
+                <div className="update-banner">
+                  <span>
+                    Доступна новая версия NeoVan — {update.version}
+                  </span>
+                  <a href={update.url} target="_blank" rel="noreferrer">
+                    Открыть релиз
+                  </a>
+                  <button type="button" onClick={() => setUpdateDismissed(true)} aria-label="Закрыть">
+                    <X size={14} />
+                  </button>
+                </div>
+              )}
 
               {automationsOpen ? (
                 <div className="chat-scroll">

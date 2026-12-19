@@ -14,6 +14,17 @@ npm run build   # production build into dist/ (then serve dist/ statically)
 
 Requires Node.js 18+.
 
+## Updates
+
+The app checks public GitHub Releases of this repo at startup (and via
+Settings → About → «Проверить обновления»). If a newer version exists it
+shows a banner linking to the release page; the web build cannot install
+itself. Signed desktop self-update will come with desktop packaging.
+
+Releases are cut from version tags: pushing a `v*` tag runs
+`.github/workflows/release.yml`, which builds the web bundle and publishes
+a GitHub Release with a zip of `dist/`.
+
 ## Themes
 
 All 47 dark themes from upstream OpenCode are included
