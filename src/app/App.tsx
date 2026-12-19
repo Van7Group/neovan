@@ -6,7 +6,7 @@ import SessionHeader from "../components/layout/SessionHeader";
 import MessageList from "../components/chat/MessageList";
 import Composer from "../components/chat/Composer";
 import SettingsDialog from "../components/settings/SettingsDialog";
-import { agents, initialProjects, models, seedBlocks, variants } from "../data/mock";
+import { agents, initialProjects, models, variants } from "../data/mock";
 import { DEFAULT_THEME_ID } from "../themes/themes";
 import { autoUpdateDesktop, checkForUpdates, isTauri } from "./updates";
 import {
@@ -29,9 +29,7 @@ export default function App() {
   const [projects, setProjects] = useState<ProjectItem[]>(initialProjects);
   const [activeProjectId, setActiveProjectId] = useState(initialProjects[0].id);
   const [activeSessionId, setActiveSessionId] = useState(initialProjects[0].sessions[0].id);
-  const [blocksBySession, setBlocksBySession] = useState<Record<string, Block[]>>({
-    welcome: seedBlocks,
-  });
+  const [blocksBySession, setBlocksBySession] = useState<Record<string, Block[]>>({});
   const [agent, setAgent] = useState(agents[0]);
   const [modelId, setModelId] = useState(models[0].id);
   const [variant, setVariant] = useState(variants[0]);
@@ -65,6 +63,17 @@ export default function App() {
     document.documentElement.dataset.theme = themeId;
     localStorage.setItem(THEME_KEY, themeId);
   }, [themeId]);
+
+  // No WebView2/browser context menu in the desktop app (except text fields).
+  useEffect(() => {
+    const onContextMenu = (e: MouseEvent) => {
+      const t = e.target;
+      if (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement) return;
+      e.preventDefault();
+    };
+    document.addEventListener("contextmenu", onContextMenu);
+    return () => document.removeEventListener("contextmenu", onContextMenu);
+  }, []);
 
   useEffect(() => {
     if (!working) return;

@@ -1,4 +1,4 @@
-import type { Block, ProjectItem } from "../types";
+import type { ProjectItem } from "../types";
 
 export const initialProjects: ProjectItem[] = [
   {
@@ -28,36 +28,6 @@ export const initialProjects: ProjectItem[] = [
       { id: "cleanup", title: "Clean up old files", letter: "C" },
     ],
   },
-];
-
-export const seedBlocks: Block[] = [
-  { type: "user", text: "привет" },
-  { type: "assistant", text: "Привет! Чем могу помочь?" },
-  {
-    type: "user",
-    text: "Собери интерфейс чата: сессии слева, сообщения по центру, поле ввода снизу. Пока без настоящего ядра — только вид.",
-  },
-  {
-    type: "assistant",
-    text: "Делаю макет: тёмная тема, слева список сессий, в центре лента, внизу композер с выбором агента и модели.",
-  },
-  {
-    type: "tools",
-    segs: [
-      { t: "Выполнено " },
-      { t: "5", b: true },
-      { t: " команд · Прочитано " },
-      { t: "3", b: true },
-      { t: " файла" },
-    ],
-  },
-  { type: "changed", count: 7 },
-  {
-    type: "assistant",
-    text: "Продолжаю: пишу сам интерфейс — панель сессий, чат, композер и настройки.",
-  },
-  { type: "changed", count: 3 },
-  { type: "note", text: "Прервано" },
 ];
 
 export const agents = ["Build", "Plan", "Explore"];
