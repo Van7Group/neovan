@@ -1,6 +1,6 @@
 node_modules/
 .env
-_local-gateway/
+_local/
 dist/
 _ref_opencode/
 shot-*.png
