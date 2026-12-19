@@ -6,7 +6,7 @@
 // Browser/dev mode: falls back to a plain GitHub API check and only links
 // to the release page (a web page cannot replace itself).
 
-export const APP_VERSION = "0.3.2";
+export const APP_VERSION = "0.3.3";
 const REPO = "Van7Group/neovan";
 
 export type UpdateCheck =
@@ -61,18 +61,41 @@ type ProgressEvent = {
   data?: { contentLength?: number; chunkLength?: number };
 };
 
+import type { Lang } from "./i18n";
+
+const UPDATE_STRINGS: Record<Lang, { found: string; downloading: string; downloadingPct: string; installed: string }> = {
+  en: {
+    found: "Found version {version} — downloading…",
+    downloading: "Downloading version {version}…",
+    downloadingPct: "Downloading version {version}… {pct}%",
+    installed: "Installation complete — restarting…",
+  },
+  ru: {
+    found: "Найдена версия {version} — загружаем…",
+    downloading: "Загружаем версию {version}…",
+    downloadingPct: "Загружаем версию {version}… {pct}%",
+    installed: "Установка завершена — перезапускаем…",
+  },
+};
+
 /**
  * Desktop path: check the signed feed; if a newer build exists, download,
  * install and relaunch automatically. Returns true when an update was
  * found and handled (the app is about to restart).
  */
-export async function autoUpdateDesktop(onProgress: (text: string) => void): Promise<boolean> {
+export async function autoUpdateDesktop(
+  onProgress: (text: string) => void,
+  lang: Lang = "en",
+): Promise<boolean> {
+  const s = UPDATE_STRINGS[lang];
+  const fill = (tpl: string, vars: Record<string, string | number>) =>
+    Object.entries(vars).reduce((acc, [k, v]) => acc.replaceAll(`{${k}}`, String(v)), tpl);
   try {
     const { check } = await import("@tauri-apps/plugin-updater");
     const update = await check();
     if (!update) return false;
 
-    onProgress(`Найдена версия ${update.version} — загружаем…`);
+    onProgress(fill(s.found, { version: update.version }));
     let total = 0;
     let downloaded = 0;
     await update.downloadAndInstall((event: ProgressEvent) => {
@@ -83,11 +106,11 @@ export async function autoUpdateDesktop(onProgress: (text: string) => void): Pro
         const pct = total > 0 ? Math.round((downloaded / total) * 100) : null;
         onProgress(
           pct !== null
-            ? `Загружаем версию ${update.version}… ${pct}%`
-            : `Загружаем версию ${update.version}…`,
+            ? fill(s.downloadingPct, { version: update.version, pct })
+            : fill(s.downloading, { version: update.version }),
         );
       } else if (event.event === "Finished") {
-        onProgress("Установка завершена — перезапускаем…");
+        onProgress(s.installed);
       }
     });
     const { relaunch } = await import("@tauri-apps/plugin-process");

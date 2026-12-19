@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { ArrowUp, FileText, Plus, X } from "lucide-react";
 import { agents, models, variants } from "../../data/mock";
 import { DropMenu, PickButton } from "../ui/controls";
+import { useLang } from "../../app/i18n";
 
 type MenuKind = "agent" | "model" | "variant" | null;
 
@@ -32,6 +33,7 @@ export default function Composer({
   onVariantChange,
   onSend,
 }: ComposerProps) {
+  const { t } = useLang();
   const modelName = models.find((m) => m.id === modelId)?.name ?? modelId;
   const [draft, setDraft] = useState("");
   const [files, setFiles] = useState<File[]>([]);
@@ -55,10 +57,12 @@ export default function Composer({
     const text = draft.trim();
     if (!text && files.length === 0) return;
 
-    const display = text || "Прикреплённые файлы";
+    const display = text || t("attachedFiles");
     let history = display;
     if (files.length > 0) {
-      const parts: string[] = [`Прикреплённые файлы: ${files.map((f) => f.name).join(", ")}`];
+      const parts: string[] = [
+        t("attachedFilesList", { names: files.map((f) => f.name).join(", ") }),
+      ];
       for (const file of files) {
         if (isTextFile(file) && file.size <= MAX_TEXT_FILE) {
           try {
@@ -92,7 +96,7 @@ export default function Composer({
                   <button
                     type="button"
                     onClick={() => removeFile(i)}
-                    aria-label={`Убрать ${f.name}`}
+                    aria-label={`${t("removeFilePrefix")} ${f.name}`}
                   >
                     <X size={12} />
                   </button>
@@ -104,7 +108,7 @@ export default function Composer({
             ref={taRef}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
-            placeholder="Спросите что-нибудь…"
+            placeholder={t("askSomething")}
             rows={2}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
@@ -127,8 +131,8 @@ export default function Composer({
             <button
               type="button"
               className="plus-btn"
-              aria-label="Прикрепить файлы"
-              title="Прикрепить файлы"
+              aria-label={t("attachFiles")}
+              title={t("attachFiles")}
               onClick={() => fileRef.current?.click()}
             >
               <Plus size={17} />
@@ -140,7 +144,7 @@ export default function Composer({
               type="button"
               className="send-btn"
               onClick={() => void send()}
-              aria-label="Отправить"
+              aria-label={t("send")}
               disabled={!draft.trim() && files.length === 0}
             >
               <ArrowUp size={16} strokeWidth={2.4} />

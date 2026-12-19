@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, Copy } from "lucide-react";
 import type { Block } from "../../types";
+import { useLang } from "../../app/i18n";
 
 export default function MessageList({
   blocks,
@@ -13,6 +14,7 @@ export default function MessageList({
   elapsed: number;
   autoScroll: boolean;
 }) {
+  const { t } = useLang();
   const ref = useRef<HTMLDivElement>(null);
   const [copiedAt, setCopiedAt] = useState<number | null>(null);
 
@@ -35,7 +37,7 @@ export default function MessageList({
     <div className="chat-scroll" ref={ref}>
       <div className="chat-col">
         {blocks.length === 0 && !working && (
-          <div className="empty-chat">Новая сессия. Напишите сообщение ниже.</div>
+          <div className="empty-chat">{t("emptySession")}</div>
         )}
         {blocks.map((b, i) => {
           if (b.type === "user")
@@ -59,7 +61,7 @@ export default function MessageList({
           if (b.type === "changed")
             return (
               <div key={i} className="block changed">
-                Изменено<b>{b.count}</b> файлов
+                {t("changed")}<b>{b.count}</b> {t("filesWord")}
               </div>
             );
           return (
@@ -67,8 +69,8 @@ export default function MessageList({
               {b.text}
               <button
                 type="button"
-                aria-label={copiedAt === i ? "Скопировано" : "Копировать"}
-                title={copiedAt === i ? "Скопировано" : "Копировать"}
+                aria-label={copiedAt === i ? t("copied") : t("copy")}
+                title={copiedAt === i ? t("copied") : t("copy")}
                 onClick={() => void copyBlock(i, b.text)}
               >
                 {copiedAt === i ? <Check size={13} /> : <Copy size={13} />}
@@ -79,7 +81,7 @@ export default function MessageList({
         {working && (
           <div className="working">
             <span className="dots3"><i /><i /><i /></span>
-            Работаю… {elapsed} с
+            {t("working", { seconds: elapsed })}
           </div>
         )}
       </div>

@@ -10,6 +10,7 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
+import { useLang, type Lang } from "../../app/i18n";
 import { THEMES } from "../../themes/themes";
 import { models, variants } from "../../data/mock";
 import type { ProjectItem } from "../../types";
@@ -32,28 +33,7 @@ type PageId =
   | "projects"
   | "about";
 
-const GROUPS: { label: string; items: { id: PageId; label: string; icon: LucideIcon }[] }[] = [
-  {
-    label: "Приложение",
-    items: [
-      { id: "general", label: "Общие", icon: SlidersHorizontal },
-      { id: "appearance", label: "Внешний вид", icon: Palette },
-      { id: "shortcuts", label: "Клавиши", icon: Keyboard },
-    ],
-  },
-  {
-    label: "Сервер",
-    items: [
-      { id: "providers", label: "Провайдеры", icon: Plug },
-      { id: "models", label: "Модели", icon: Cpu },
-      { id: "projects", label: "Проекты", icon: FolderGit2 },
-    ],
-  },
-  {
-    label: "Ещё",
-    items: [{ id: "about", label: "О программе", icon: Info }],
-  },
-];
+type NavItem = { id: PageId; label: string; icon: LucideIcon };
 
 function Row({ name, desc, children }: { name: string; desc?: string; children: React.ReactNode }) {
   return (
@@ -112,7 +92,31 @@ export default function SettingsDialog({
   onSidebarChange,
   onClose,
 }: SettingsDialogProps) {
+  const { t, lang, setLang } = useLang();
   const [page, setPage] = useState<PageId>("general");
+
+  const GROUPS: { label: string; items: NavItem[] }[] = [
+    {
+      label: t("groupApp"),
+      items: [
+        { id: "general", label: t("general"), icon: SlidersHorizontal },
+        { id: "appearance", label: t("appearance"), icon: Palette },
+        { id: "shortcuts", label: t("shortcuts"), icon: Keyboard },
+      ],
+    },
+    {
+      label: t("groupServer"),
+      items: [
+        { id: "providers", label: t("providers"), icon: Plug },
+        { id: "models", label: t("modelsPage"), icon: Cpu },
+        { id: "projects", label: t("projectsPage"), icon: FolderGit2 },
+      ],
+    },
+    {
+      label: t("more"),
+      items: [{ id: "about", label: t("about"), icon: Info }],
+    },
+  ];
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -135,7 +139,7 @@ export default function SettingsDialog({
     const secret = newKey.trim();
     if (!secret) return;
     if (keys.some((k) => k.secret === secret)) {
-      setKeyMsg("Такой ключ уже добавлен.");
+      setKeyMsg(t("keyDuplicate"));
       return;
     }
     persistKeys([
@@ -143,13 +147,13 @@ export default function SettingsDialog({
       { secret, addedAt: Date.now(), requests: 0, cooldownUntil: 0, disabled: false },
     ]);
     setNewKey("");
-    setKeyMsg("Ключ сохранён на этом устройстве.");
+    setKeyMsg(t("keySaved"));
   };
 
   const testKey = async (index: number) => {
     const rec = keys[index];
     if (!rec) return;
-    setKeyMsg(`Проверяем ключ ${maskKey(rec.secret)}…`);
+    setKeyMsg(t("keyChecking", { key: maskKey(rec.secret) }));
     try {
       const res = await httpFetch(`${OPENCODE_BASE_URL}/models`, {
         headers: { Authorization: `Bearer ${rec.secret}` },
@@ -160,23 +164,30 @@ export default function SettingsDialog({
       persistKeys(next);
       setKeyMsg(
         res.ok
-          ? `Ключ ${maskKey(rec.secret)} работает.`
-          : `Ключ ${maskKey(rec.secret)}: провайдер ответил ${res.status}.`,
+          ? t("keyWorks", { key: maskKey(rec.secret) })
+          : t("keyStatus", { key: maskKey(rec.secret), status: res.status }),
       );
     } catch (err) {
       setKeyMsg(
-        `Ключ ${maskKey(rec.secret)}: сеть недоступна (${err instanceof Error ? err.message : String(err)}).`,
+        t("keyNetwork", {
+          key: maskKey(rec.secret),
+          error: err instanceof Error ? err.message : String(err),
+        }),
       );
     }
   };
 
   const keyStateText = (k: KeyRecord): string => {
-    const bits = [`${k.requests} запр.`];
-    if (k.disabled) bits.push("отключён");
+    const bits = [t("requestsShort", { count: k.requests })];
+    if (k.disabled) bits.push(t("keyDisabled"));
     else if (k.cooldownUntil > Date.now())
-      bits.push(`пауза ${Math.ceil((k.cooldownUntil - Date.now()) / 1000)} c`);
-    else bits.push("готов");
-    bits.push(`добавлен ${new Date(k.addedAt).toLocaleDateString("ru-RU")}`);
+      bits.push(t("keyPaused", { seconds: Math.ceil((k.cooldownUntil - Date.now()) / 1000) }));
+    else bits.push(t("keyReady"));
+    bits.push(
+      t("keyAdded", {
+        date: new Date(k.addedAt).toLocaleDateString(lang === "ru" ? "ru-RU" : "en-US"),
+      }),
+    );
     return bits.join(" · ");
   };
 
@@ -186,22 +197,22 @@ export default function SettingsDialog({
     setUpd(await checkForUpdates());
   };
   const updDesc = !upd
-    ? "Проверка обращается к релизам на GitHub"
+    ? t("updIdle")
     : upd === "checking"
-      ? "Проверяем…"
+      ? t("checking")
       : upd.status === "latest"
-        ? `У вас последняя версия (${upd.version})`
+        ? t("latestVersion", { version: upd.version })
         : upd.status === "available"
-          ? `Доступна версия ${upd.version}`
+          ? t("updateAvailableSettings", { version: upd.version })
           : upd.status === "none"
-            ? "Релизов пока нет"
-            : `Не удалось проверить (${upd.message})`;
+            ? t("noReleases")
+            : t("updateCheckFailed", { message: upd.message });
 
   return (
     <div className="dialog-scrim" onClick={onClose}>
       <div className="settings-dialog" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
         <nav className="settings-nav">
-          <h2>Настройки</h2>
+          <h2>{t("settings")}</h2>
           {GROUPS.map((g) => (
             <div key={g.label}>
               <div className="nav-group-label">{g.label}</div>
@@ -222,7 +233,7 @@ export default function SettingsDialog({
 
         <div className="settings-body">
           <div className="settings-body-head">
-            <button type="button" className="x" onClick={onClose} aria-label="Закрыть">
+            <button type="button" className="x" onClick={onClose} aria-label={t("close")}>
               <X size={16} />
             </button>
           </div>
@@ -230,10 +241,20 @@ export default function SettingsDialog({
             <div className="col">
               {page === "general" && (
                 <>
-                  <h3>Общие</h3>
-                  <p className="sub">Основные параметры работы приложения.</p>
+                  <h3>{t("general")}</h3>
+                  <p className="sub">{t("generalSub")}</p>
                   <div className="set-group">
-                    <Row name="Автопрокрутка" desc="Прокручивать чат к новым сообщениям">
+                    <Row name={t("language")} desc={t("languageDesc")}>
+                      <select
+                        className="set-select"
+                        value={lang}
+                        onChange={(e) => setLang(e.target.value as Lang)}
+                      >
+                        <option value="en">English</option>
+                        <option value="ru">Русский</option>
+                      </select>
+                    </Row>
+                    <Row name={t("autoScroll")} desc={t("autoScrollDesc")}>
                       <Toggle on={autoScroll} onClick={() => onAutoScrollChange(!autoScroll)} />
                     </Row>
                   </div>
@@ -242,8 +263,8 @@ export default function SettingsDialog({
 
               {page === "appearance" && (
                 <>
-                  <h3>Внешний вид</h3>
-                  <p className="sub">Тема оформления и плотность интерфейса. Темы: {THEMES.length} шт., портированы из открытого OpenCode (MIT).</p>
+                  <h3>{t("appearance")}</h3>
+                  <p className="sub">{t("appearanceSub", { count: THEMES.length })}</p>
                   <div className="theme-grid">
                     {THEMES.map((th) => (
                       <button
@@ -261,7 +282,7 @@ export default function SettingsDialog({
                     ))}
                   </div>
                   <div className="set-group" style={{ marginTop: 18 }}>
-                    <Row name="Размер шрифта чата">
+                    <Row name={t("fontSizeChat")}>
                       <select
                         className="set-select"
                         value={fontSize}
@@ -273,13 +294,13 @@ export default function SettingsDialog({
                         <option value="16">16</option>
                       </select>
                     </Row>
-                    <Row name="Компактный режим" desc="Более плотные отступы">
+                    <Row name={t("compactMode")} desc={t("compactDesc")}>
                       <Toggle on={compact} onClick={() => onCompactChange(!compact)} />
                     </Row>
-                    <Row name="Показывать боковую панель" desc="Список проектов и сессий слева">
+                    <Row name={t("showSidebarRow")} desc={t("showSidebarDesc")}>
                       <Toggle on={sidebarOn} onClick={() => onSidebarChange(!sidebarOn)} />
                     </Row>
-                    <Row name="Анимации" desc="Плавное раскрытие блоков в ленте">
+                    <Row name={t("animations")} desc={t("animationsDesc")}>
                       <Toggle on={motion} onClick={() => onMotionChange(!motion)} />
                     </Row>
                   </div>
@@ -288,19 +309,19 @@ export default function SettingsDialog({
 
               {page === "shortcuts" && (
                 <>
-                  <h3>Клавиши</h3>
-                  <p className="sub">Горячие клавиши интерфейса.</p>
+                  <h3>{t("shortcuts")}</h3>
+                  <p className="sub">{t("shortcutsSub")}</p>
                   <div className="set-group">
-                    <Row name="Командное меню" desc="Открыть палитру команд">
+                    <Row name={t("palette")} desc={t("commandMenuDesc")}>
                       <span className="kbd">Ctrl+P</span>
                     </Row>
-                    <Row name="Новая сессия">
+                    <Row name={t("newSession")}>
                       <span className="kbd">Ctrl+N</span>
                     </Row>
-                    <Row name="Боковая панель">
+                    <Row name={t("sidebar")}>
                       <span className="kbd">Ctrl+B</span>
                     </Row>
-                    <Row name="Настройки">
+                    <Row name={t("settings")}>
                       <span className="kbd">Ctrl+,</span>
                     </Row>
                   </div>
@@ -309,15 +330,15 @@ export default function SettingsDialog({
 
               {page === "providers" && (
                 <>
-                  <h3>Провайдеры</h3>
-                  <p className="sub">Подключения к моделям и сервисам. Ключи хранятся только на этом устройстве и никуда, кроме самого провайдера, не отправляются.</p>
+                  <h3>{t("providers")}</h3>
+                  <p className="sub">{t("providersSub")}</p>
                   <div className="set-group">
                     <Row
                       name="OpenCode"
                       desc={
                         keys.length
-                          ? `Сохранено ключей: ${keys.length}`
-                          : "Добавьте ключ OpenCode (Console/Go)"
+                          ? t("savedKeysCount", { count: keys.length })
+                          : t("addKeyHint")
                       }
                     >
                       <span
@@ -326,20 +347,20 @@ export default function SettingsDialog({
                       />
                     </Row>
                     {keys.map((k, i) => (
-                      <Row key={i} name={`Ключ ${maskKey(k.secret)}`} desc={keyStateText(k)}>
+                      <Row key={i} name={t("keyLabel", { key: maskKey(k.secret) })} desc={keyStateText(k)}>
                         <button type="button" className="set-btn" onClick={() => void testKey(i)}>
-                          Проверить
+                          {t("test")}
                         </button>
                         <button
                           type="button"
                           className="set-btn"
                           onClick={() => persistKeys(keys.filter((_, j) => j !== i))}
                         >
-                          Удалить
+                          {t("delete")}
                         </button>
                       </Row>
                     ))}
-                    <Row name="Новый ключ" desc="Вставьте ключ и нажмите «Добавить». Можно добавить несколько ключей разных аккаунтов.">
+                    <Row name={t("newKey")} desc={t("newKeyDesc")}>
                       <input
                         className="key-input"
                         value={newKey}
@@ -357,7 +378,7 @@ export default function SettingsDialog({
                         disabled={!newKey.trim()}
                         onClick={addKey}
                       >
-                        Добавить
+                        {t("add")}
                       </button>
                     </Row>
                   </div>
@@ -367,10 +388,10 @@ export default function SettingsDialog({
 
               {page === "models" && (
                 <>
-                  <h3>Модели</h3>
-                  <p className="sub">Модель по умолчанию для новых сессий.</p>
+                  <h3>{t("modelsPage")}</h3>
+                  <p className="sub">{t("modelsSub")}</p>
                   <div className="set-group">
-                    <Row name="Модель по умолчанию">
+                    <Row name={t("defaultModel")}>
                       <select
                         className="set-select"
                         value={modelId}
@@ -381,7 +402,7 @@ export default function SettingsDialog({
                         ))}
                       </select>
                     </Row>
-                    <Row name="Вариант по умолчанию" desc="Степень старания модели">
+                    <Row name={t("defaultVariant")} desc={t("defaultVariantDesc")}>
                       <select
                         className="set-select"
                         value={variant}
@@ -398,11 +419,11 @@ export default function SettingsDialog({
 
               {page === "projects" && (
                 <>
-                  <h3>Проекты</h3>
-                  <p className="sub">Проекты, открытые в приложении.</p>
+                  <h3>{t("projectsPage")}</h3>
+                  <p className="sub">{t("projectsSub")}</p>
                   <div className="set-group">
                     {projects.map((p) => (
-                      <Row key={p.id} name={p.name} desc={`${p.sessions.length} сессий`}>
+                      <Row key={p.id} name={p.name} desc={t("sessionsCount", { count: p.sessions.length })}>
                         <span className="status-dot" style={{ background: p.dot }} />
                       </Row>
                     ))}
@@ -412,17 +433,14 @@ export default function SettingsDialog({
 
               {page === "about" && (
                 <>
-                  <h3>О программе</h3>
-                  <p className="sub">
-                    NeoVan — открытый визуальный клон интерфейса OpenCode. Темы и часть токенов оформления
-                    взяты из MIT-проекта anomalyco/opencode (см. scripts/gen-themes.py). Функционал пока не подключён.
-                  </p>
+                  <h3>{t("about")}</h3>
+                  <p className="sub">{t("aboutSub")}</p>
                   <div className="set-group">
-                    <Row name="Версия"><span className="kbd">{APP_VERSION} · ui-only</span></Row>
-                    <Row name="Обновления" desc={updDesc}>
+                    <Row name={t("version")}><span className="kbd">{APP_VERSION} · ui-only</span></Row>
+                    <Row name={t("updates")} desc={updDesc}>
                       {upd && upd !== "checking" && upd.status === "available" ? (
                         <a className="set-btn primary" href={upd.url} target="_blank" rel="noreferrer">
-                          Открыть релиз
+                          {t("openRelease")}
                         </a>
                       ) : (
                         <button
@@ -431,12 +449,12 @@ export default function SettingsDialog({
                           onClick={() => void runUpdateCheck()}
                           disabled={upd === "checking"}
                         >
-                          Проверить обновления
+                          {t("checkUpdates")}
                         </button>
                       )}
                     </Row>
-                    <Row name="Интерфейс"><span className="kbd">React + Vite + TypeScript</span></Row>
-                    <Row name="Темы"><span className="kbd">{THEMES.length} шт. · из OpenCode (MIT)</span></Row>
+                    <Row name={t("interfaceRow")}><span className="kbd">React + Vite + TypeScript</span></Row>
+                    <Row name={t("themesRow")}><span className="kbd">{t("themesValue", { count: THEMES.length })}</span></Row>
                   </div>
                 </>
               )}

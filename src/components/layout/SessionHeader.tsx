@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { MoreHorizontal, PanelRight, PencilLine, Trash2, Eraser } from "lucide-react";
 import type { ProjectItem } from "../../types";
 import { ProjectTile, TokenRing } from "../ui/controls";
+import { useLang } from "../../app/i18n";
 
 export default function SessionHeader({
   project,
@@ -22,6 +23,7 @@ export default function SessionHeader({
   onClearSession: () => void;
   onDeleteSession: () => void;
 }) {
+  const { t } = useLang();
   const [menuOpen, setMenuOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(title);
@@ -57,7 +59,7 @@ export default function SessionHeader({
             if (e.key === "Enter") commitRename();
             if (e.key === "Escape") setEditing(false);
           }}
-          aria-label="Название сессии"
+          aria-label={t("renameSession")}
         />
       ) : (
         <span className="crumb-title">{title}</span>
@@ -67,7 +69,7 @@ export default function SessionHeader({
           <button
             type="button"
             className="head-dots"
-            aria-label="Ещё"
+            aria-label={t("more")}
             aria-expanded={menuOpen}
             onClick={() => setMenuOpen((v) => !v)}
           >
@@ -84,7 +86,7 @@ export default function SessionHeader({
                   }}
                 >
                   <PencilLine size={14} />
-                  Переименовать
+                  {t("rename")}
                 </button>
                 <button
                   type="button"
@@ -94,7 +96,7 @@ export default function SessionHeader({
                   }}
                 >
                   <Eraser size={14} />
-                  Очистить сообщения
+                  {t("clearMessages")}
                 </button>
                 <button
                   type="button"
@@ -105,7 +107,7 @@ export default function SessionHeader({
                   }}
                 >
                   <Trash2 size={14} />
-                  Удалить сессию
+                  {t("deleteSession")}
                 </button>
               </div>
               <div className="drop-backdrop" onClick={() => setMenuOpen(false)} />
@@ -119,7 +121,7 @@ export default function SessionHeader({
           type="button"
           className={`head-icon${panelOpen ? " active" : ""}`}
           onClick={onTogglePanel}
-          aria-label="Панель"
+          aria-label={t("panel")}
         >
           <PanelRight size={16} />
         </button>

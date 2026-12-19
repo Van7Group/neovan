@@ -2,6 +2,7 @@ import { useState } from "react";
 import { MessageSquare, Search, Settings as SettingsIcon, SquarePen, X } from "lucide-react";
 import type { ProjectItem } from "../../types";
 import { ProjectTile } from "../ui/controls";
+import { useLang } from "../../app/i18n";
 
 interface SidebarProps {
   projects: ProjectItem[];
@@ -18,6 +19,7 @@ export default function Sidebar({
   onOpenSession,
   onOpenSettings,
 }: SidebarProps) {
+  const { t } = useLang();
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
@@ -44,7 +46,7 @@ export default function Sidebar({
       <nav className="side-nav">
         <button type="button" onClick={onNewSession}>
           <SquarePen size={16} />
-          Новая сессия
+          {t("newSession")}
         </button>
         {searchOpen ? (
           <div className="side-search">
@@ -53,29 +55,29 @@ export default function Sidebar({
               autoFocus
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Поиск сессий"
+              placeholder={t("searchSessions")}
               onKeyDown={(e) => {
                 if (e.key === "Escape") closeSearch();
               }}
             />
-            <button type="button" onClick={closeSearch} aria-label="Закрыть поиск">
+            <button type="button" onClick={closeSearch} aria-label={t("closeSearch")}>
               <X size={14} />
             </button>
           </div>
         ) : (
           <button type="button" onClick={() => setSearchOpen(true)}>
             <Search size={16} />
-            Поиск сессий
+            {t("searchSessions")}
           </button>
         )}
         <button type="button" onClick={onOpenSettings}>
           <SettingsIcon size={16} />
-          Настройки
+          {t("settings")}
         </button>
       </nav>
 
       <div className="side-scroll">
-        <div className="recent-label">Недавние</div>
+        <div className="recent-label">{t("recent")}</div>
         {visible.map((p) => (
           <div key={p.id}>
             <button

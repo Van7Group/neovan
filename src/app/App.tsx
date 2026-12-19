@@ -18,6 +18,7 @@ import {
   type KeyRecord,
 } from "./keys";
 import type { Block, ProjectItem } from "../types";
+import { LanguageProvider, useLang } from "./i18n";
 
 const THEME_KEY = "neovan-theme";
 const AUTOSCROLL_KEY = "neovan-autoscroll";
@@ -43,6 +44,7 @@ function CommandPalette({
   commands: PaletteCommand[];
   onClose: () => void;
 }) {
+  const { t } = useLang();
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState(0);
   const filtered = commands.filter((c) =>
@@ -58,7 +60,7 @@ function CommandPalette({
 
   return (
     <div className="palette-scrim" onClick={onClose}>
-      <div className="palette" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Командное меню">
+      <div className="palette" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={t("palette")}>
         <input
           autoFocus
           value={query}
@@ -81,7 +83,7 @@ function CommandPalette({
               runAt(selected);
             }
           }}
-          placeholder="Команда…"
+          placeholder={t("palettePlaceholder")}
         />
         <div className="palette-list">
           {filtered.map((c, i) => (
@@ -96,14 +98,15 @@ function CommandPalette({
               {c.hint && <span className="kbd">{c.hint}</span>}
             </button>
           ))}
-          {filtered.length === 0 && <div className="palette-empty">Ничего не найдено</div>}
+          {filtered.length === 0 && <div className="palette-empty">{t("paletteEmpty")}</div>}
         </div>
       </div>
     </div>
   );
 }
 
-export default function App() {
+function Shell() {
+  const { t, lang } = useLang();
   const [sideOpen, setSideOpen] = useState(true);
   const [panelOpen, setPanelOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -138,7 +141,7 @@ export default function App() {
     const timer = setTimeout(() => {
       void (async () => {
         if (isTauri()) {
-          const handled = await autoUpdateDesktop((text) => setDesktopMsg(text));
+          const handled = await autoUpdateDesktop((text) => setDesktopMsg(text), lang);
           if (handled) return;
         }
         const r = await checkForUpdates();
@@ -190,7 +193,7 @@ export default function App() {
 
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0];
   const activeTitle =
-    activeProject.sessions.find((s) => s.id === activeSessionId)?.title ?? "Сессия";
+    activeProject.sessions.find((s) => s.id === activeSessionId)?.title ?? t("sessionFallback");
   const blocks = blocksBySession[activeSessionId] ?? [];
 
   // Rough context estimate: ~4 chars per token (label only, not a bill).
@@ -215,7 +218,7 @@ export default function App() {
     const history = [
       {
         role: "system",
-        content: `Режим работы: агент ${agent}, вариант модели ${variant}. Отвечай на языке пользователя.`,
+        content: t("systemPrompt", { agent, variant }),
       },
       ...(blocksBySession[sid] ?? [])
         .filter((b): b is Extract<Block, { type: "user" } | { type: "assistant" }> =>
@@ -237,7 +240,7 @@ export default function App() {
     const records = loadKeys();
     if (!records.length) {
       setTimeout(() => {
-        setLastAssistantText(sid, "Добавьте ключ OpenCode в Настройки → Провайдеры — и чат начнёт отвечать по-настоящему.");
+        setLastAssistantText(sid, t("addKeyFirst"));
         setWorking(false);
         workingSession.current = null;
       }, 900);
@@ -314,7 +317,7 @@ export default function App() {
         } catch {
           // connection dropped mid-stream — keep what we have
         }
-        if (!received) setLastAssistantText(sid, "— пустой ответ от модели.");
+        if (!received) setLastAssistantText(sid, t("emptyResponse"));
         finish();
         return;
       }
@@ -335,7 +338,7 @@ export default function App() {
         rec.cooldownUntil = Date.now() + 15_000;
       } else {
         saveKeys(records);
-        setLastAssistantText(sid, `Провайдер вернул ошибку HTTP ${status}. Проверьте модель и ключи в настройках.`);
+        setLastAssistantText(sid, t("providerHttpError", { status }));
         finish();
         return;
       }
@@ -343,10 +346,7 @@ export default function App() {
     }
 
     if (!received) {
-      setLastAssistantText(
-        sid,
-        "Не удалось выполнить запрос: сохранённые ключи сейчас недоступны. Проверьте их в Настройки → Провайдеры — там есть кнопка «Проверить».",
-      );
+      setLastAssistantText(sid, t("keysUnavailable"));
     }
     finish();
   };
@@ -357,7 +357,7 @@ export default function App() {
     setProjects((ps) =>
       ps.map((p) =>
         p.id === first.id
-          ? { ...p, sessions: [...p.sessions, { id, title: "Новая сессия", letter: "N" }] }
+          ? { ...p, sessions: [...p.sessions, { id, title: t("newSession"), letter: "N" }] }
           : p,
       ),
     );
@@ -409,7 +409,7 @@ export default function App() {
         if (p.id !== pid) return p;
         let sessions = p.sessions.filter((s) => s.id !== sid);
         if (sessions.length === 0) {
-          sessions = [{ id: freshId, title: "Новая сессия", letter: "N" }];
+          sessions = [{ id: freshId, title: t("newSession"), letter: "N" }];
         }
         return { ...p, sessions };
       }),
@@ -420,20 +420,20 @@ export default function App() {
   };
 
   const paletteCommands: PaletteCommand[] = [
-    { label: "Новая сессия", hint: "Ctrl+N", run: newSession },
-    { label: "Настройки", hint: "Ctrl+,", run: () => setSettingsOpen(true) },
+    { label: t("newSession"), hint: "Ctrl+N", run: newSession },
+    { label: t("settings"), hint: "Ctrl+,", run: () => setSettingsOpen(true) },
     {
-      label: sideOpen ? "Скрыть боковую панель" : "Показать боковую панель",
+      label: sideOpen ? t("cmdHideSidebar") : t("cmdShowSidebar"),
       hint: "Ctrl+B",
       run: () => setSideOpen((v) => !v),
     },
     {
-      label: panelOpen ? "Скрыть панель изменений" : "Показать панель изменений",
+      label: panelOpen ? t("cmdHidePanel") : t("cmdShowPanel"),
       run: () => setPanelOpen((v) => !v),
     },
   ];
 
-  // Shortcuts listed in Settings → Клавиши.
+  // Shortcuts listed in Settings -> Shortcuts.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!e.ctrlKey && !e.metaKey) return;
@@ -489,14 +489,14 @@ export default function App() {
               {(desktopMsg || (update && !updateDismissed)) && (
                 <div className="update-banner">
                   <span>
-                    {desktopMsg ?? `Доступна новая версия NeoVan — ${update?.version}`}
+                    {desktopMsg ?? t("updateAvailable", { version: update?.version ?? "" })}
                   </span>
                   {!desktopMsg && update && (
                     <>
                       <a href={update.url} target="_blank" rel="noreferrer">
-                        Открыть релиз
+                        {t("openRelease")}
                       </a>
-                      <button type="button" onClick={() => setUpdateDismissed(true)} aria-label="Закрыть">
+                      <button type="button" onClick={() => setUpdateDismissed(true)} aria-label={t("close")}>
                         <X size={14} />
                       </button>
                     </>
@@ -524,15 +524,15 @@ export default function App() {
             {panelOpen && (
               <aside className="side-panel">
                 <div className="sp-head">
-                  <span className="sp-title">Изменения сессии</span>
-                  <button type="button" className="x" onClick={() => setPanelOpen(false)} aria-label="Закрыть панель">
+                  <span className="sp-title">{t("sessionChanges")}</span>
+                  <button type="button" className="x" onClick={() => setPanelOpen(false)} aria-label={t("closePanel")}>
                     <X size={14} />
                   </button>
                 </div>
                 <div className="sp-body">
-                  Файлы пока не изменены.
+                  {t("noFileChanges")}
                   <br />
-                  Изменения проекта появятся здесь.
+                  {t("changesAppearHere")}
                 </div>
               </aside>
             )}
@@ -567,5 +567,13 @@ export default function App() {
         <CommandPalette commands={paletteCommands} onClose={() => setPaletteOpen(false)} />
       )}
     </div>
+  );
+}
+
+export default function App() {
+  return (
+    <LanguageProvider>
+      <Shell />
+    </LanguageProvider>
   );
 }
