@@ -1,0 +1,8 @@
+node_modules/
+.env
+_local-gateway/
+dist/
+_ref_opencode/
+shot-*.png
+.DS_Store
+*.tsbuildinfo
