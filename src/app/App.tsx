@@ -17,7 +17,7 @@ import {
   saveKeys,
   type KeyRecord,
 } from "./keys";
-import type { Block, ProjectItem } from "../types";
+import type { Block, ProjectIcon, ProjectItem } from "../types";
 import { LanguageProvider, useLang } from "./i18n";
 
 const THEME_KEY = "neovan-theme";
@@ -25,6 +25,17 @@ const AUTOSCROLL_KEY = "neovan-autoscroll";
 const FONT_SIZE_KEY = "neovan-font-size";
 const COMPACT_KEY = "neovan-compact";
 const MOTION_KEY = "neovan-motion";
+const PROJECT_STYLE_KEY = "neovan-project-styles";
+
+type StoredProjectStyles = Record<string, { icon: ProjectIcon; color: string }>;
+
+function loadProjectStyles(): StoredProjectStyles {
+  try {
+    return JSON.parse(localStorage.getItem(PROJECT_STYLE_KEY) || "{}") as StoredProjectStyles;
+  } catch {
+    return {};
+  }
+}
 
 function loadBool(key: string, fallback: boolean): boolean {
   const v = localStorage.getItem(key);
@@ -118,7 +129,12 @@ function Shell() {
     const v = Number(localStorage.getItem(FONT_SIZE_KEY));
     return v >= 13 && v <= 16 ? v : 15;
   });
-  const [projects, setProjects] = useState<ProjectItem[]>(initialProjects);
+  const [projects, setProjects] = useState<ProjectItem[]>(() => {
+    const stored = loadProjectStyles();
+    return initialProjects.map((p) =>
+      stored[p.id] ? { ...p, icon: stored[p.id].icon, dot: stored[p.id].color } : p,
+    );
+  });
   const [activeProjectId, setActiveProjectId] = useState(initialProjects[0].id);
   const [activeSessionId, setActiveSessionId] = useState(initialProjects[0].sessions[0].id);
   const [blocksBySession, setBlocksBySession] = useState<Record<string, Block[]>>({});
@@ -370,6 +386,15 @@ function Shell() {
     setActiveSessionId(sessionId);
   };
 
+  const changeProjectStyle = (projectId: string, icon: ProjectIcon, color: string) => {
+    setProjects((ps) =>
+      ps.map((p) => (p.id === projectId ? { ...p, icon, dot: color } : p)),
+    );
+    const stored = loadProjectStyles();
+    stored[projectId] = { icon, color };
+    localStorage.setItem(PROJECT_STYLE_KEY, JSON.stringify(stored));
+  };
+
   const renameActiveSession = (title: string) => {
     setProjects((ps) =>
       ps.map((p) =>
@@ -469,6 +494,7 @@ function Shell() {
         onNewSession={newSession}
         onOpenSession={openSession}
         onOpenSettings={() => setSettingsOpen(true)}
+        onProjectStyleChange={changeProjectStyle}
       />
 
       <div className="card-wrap">
@@ -484,6 +510,9 @@ function Shell() {
                 onRenameSession={renameActiveSession}
                 onClearSession={clearActiveSession}
                 onDeleteSession={deleteActiveSession}
+                onProjectStyleChange={(icon, color) =>
+                  changeProjectStyle(activeProject.id, icon, color)
+                }
               />
 
               {(desktopMsg || (update && !updateDismissed)) && (

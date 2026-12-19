@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { MessageSquare, Search, Settings as SettingsIcon, SquarePen, X } from "lucide-react";
-import type { ProjectItem } from "../../types";
-import { ProjectTile } from "../ui/controls";
+import type { ProjectIcon, ProjectItem } from "../../types";
+import { ProjectIconMenu, ProjectTile } from "../ui/controls";
 import { useLang } from "../../app/i18n";
 
 interface SidebarProps {
@@ -10,6 +10,7 @@ interface SidebarProps {
   onNewSession: () => void;
   onOpenSession: (project: ProjectItem, sessionId: string) => void;
   onOpenSettings: () => void;
+  onProjectStyleChange: (projectId: string, icon: ProjectIcon, color: string) => void;
 }
 
 export default function Sidebar({
@@ -18,11 +19,13 @@ export default function Sidebar({
   onNewSession,
   onOpenSession,
   onOpenSettings,
+  onProjectStyleChange,
 }: SidebarProps) {
   const { t } = useLang();
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [pickerFor, setPickerFor] = useState<string | null>(null);
 
   const q = query.trim().toLowerCase();
   const visible = projects
@@ -80,14 +83,34 @@ export default function Sidebar({
         <div className="recent-label">{t("recent")}</div>
         {visible.map((p) => (
           <div key={p.id}>
-            <button
-              type="button"
-              className="proj-head"
-              onClick={() => setCollapsed((c) => ({ ...c, [p.id]: !c[p.id] }))}
-            >
-              <ProjectTile icon={p.icon} color={p.dot} size={24} />
-              {p.name}
-            </button>
+            <div className="proj-head">
+              <span className="proj-tile-wrap">
+                <button
+                  type="button"
+                  className="proj-tile-btn"
+                  aria-label={`${t("changeProjectIcon")}: ${p.name}`}
+                  aria-expanded={pickerFor === p.id}
+                  onClick={() => setPickerFor((cur) => (cur === p.id ? null : p.id))}
+                >
+                  <ProjectTile icon={p.icon} color={p.dot} size={24} />
+                </button>
+                {pickerFor === p.id && (
+                  <ProjectIconMenu
+                    icon={p.icon}
+                    color={p.dot}
+                    onPick={(icon, color) => onProjectStyleChange(p.id, icon, color)}
+                    onClose={() => setPickerFor(null)}
+                  />
+                )}
+              </span>
+              <button
+                type="button"
+                className="proj-name-btn"
+                onClick={() => setCollapsed((c) => ({ ...c, [p.id]: !c[p.id] }))}
+              >
+                {p.name}
+              </button>
+            </div>
             {!collapsed[p.id] && (
               <div className="proj-sessions">
                 {p.sessions.map((s) => (

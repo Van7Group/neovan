@@ -315,3 +315,32 @@ svg { flex: none; }
 .palette-item span:first-child { flex: 1; }
 .palette-item.active { background: var(--selected); }
 .palette-empty { padding: 14px 10px; color: var(--faint); font-size: 13px; text-align: center; }
+
+/* ---------- project icon/color picker ---------- */
+.proj-tile-wrap { position: relative; display: inline-flex; flex: none; }
+.proj-tile-btn { border-radius: 8px; display: grid; place-items: center; }
+.proj-tile-btn:hover { box-shadow: 0 0 0 2px var(--border2); }
+.proj-name-btn {
+  flex: 1; min-width: 0; text-align: left; color: inherit;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 5px 0;
+}
+.proj-menu-backdrop { position: fixed; inset: 0; z-index: 65; }
+.proj-menu {
+  position: absolute; left: 0; top: 34px; z-index: 70; width: 216px;
+  background: var(--bubble); border: 1px solid var(--border2); border-radius: 12px;
+  padding: 10px; box-shadow: 0 14px 36px rgba(0,0,0,.5);
+}
+.proj-menu-label {
+  font-size: 11px; text-transform: uppercase; letter-spacing: .05em;
+  color: var(--faint); margin: 2px 2px 7px;
+}
+.proj-menu-icons { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.proj-menu-colors { display: flex; flex-wrap: wrap; gap: 6px; }
+.proj-pick-icon { border-radius: 8px; line-height: 0; }
+.proj-pick-icon.active { outline: 2px solid var(--primary); outline-offset: 1px; }
+.proj-pick-icon:hover { outline: 2px solid var(--border2); outline-offset: 1px; }
+.proj-pick-color {
+  width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center;
+  color: #fff; border: 1px solid rgba(255,255,255,.25);
+}
+.proj-pick-color.active { outline: 2px solid var(--primary); outline-offset: 1px; }

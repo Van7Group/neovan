@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { MoreHorizontal, PanelRight, PencilLine, Trash2, Eraser } from "lucide-react";
-import type { ProjectItem } from "../../types";
-import { ProjectTile, TokenRing } from "../ui/controls";
+import type { ProjectIcon, ProjectItem } from "../../types";
+import { ProjectIconMenu, ProjectTile, TokenRing } from "../ui/controls";
 import { useLang } from "../../app/i18n";
 
 export default function SessionHeader({
@@ -13,6 +13,7 @@ export default function SessionHeader({
   onRenameSession,
   onClearSession,
   onDeleteSession,
+  onProjectStyleChange,
 }: {
   project: ProjectItem;
   title: string;
@@ -22,9 +23,11 @@ export default function SessionHeader({
   onRenameSession: (title: string) => void;
   onClearSession: () => void;
   onDeleteSession: () => void;
+  onProjectStyleChange: (icon: ProjectIcon, color: string) => void;
 }) {
   const { t } = useLang();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(title);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -45,7 +48,25 @@ export default function SessionHeader({
 
   return (
     <header className="session-head">
-      <ProjectTile icon={project.icon} color={project.dot} size={24} />
+      <span className="proj-tile-wrap">
+        <button
+          type="button"
+          className="proj-tile-btn"
+          aria-label={`${t("changeProjectIcon")}: ${project.name}`}
+          aria-expanded={pickerOpen}
+          onClick={() => setPickerOpen((v) => !v)}
+        >
+          <ProjectTile icon={project.icon} color={project.dot} size={24} />
+        </button>
+        {pickerOpen && (
+          <ProjectIconMenu
+            icon={project.icon}
+            color={project.dot}
+            onPick={onProjectStyleChange}
+            onClose={() => setPickerOpen(false)}
+          />
+        )}
+      </span>
       <span className="crumb-proj">{project.name}</span>
       <span className="crumb-sep">/</span>
       {editing ? (

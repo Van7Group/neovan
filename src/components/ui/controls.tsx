@@ -39,6 +39,74 @@ export function ProjectTile({ icon, color, size = 26 }: { icon: ProjectIcon; col
   );
 }
 
+export const PROJECT_COLORS = [
+  "#4f83cc",
+  "#7fb069",
+  "#e8a33d",
+  "#d97757",
+  "#9a6ee8",
+  "#3fb6b2",
+  "#e05c7a",
+  "#5c8de0",
+  "#8a8b7a",
+  "#c9a227",
+];
+
+const PROJECT_ICON_OPTIONS = Object.entries(PROJECT_ICONS) as [ProjectIcon, LucideIcon][];
+
+/** Popover under a project tile: pick an icon and a brand color (applies live). */
+export function ProjectIconMenu({
+  icon,
+  color,
+  onPick,
+  onClose,
+}: {
+  icon: ProjectIcon;
+  color: string;
+  onPick: (icon: ProjectIcon, color: string) => void;
+  onClose: () => void;
+}) {
+  const { t } = useLang();
+  return (
+    <>
+      <div className="proj-menu" role="dialog" aria-label={t("changeProjectIcon")}>
+        <div className="proj-menu-label">{t("projectIcon")}</div>
+        <div className="proj-menu-icons">
+          {PROJECT_ICON_OPTIONS.map(([id]) => (
+            <button
+              key={id}
+              type="button"
+              className={`proj-pick-icon${id === icon ? " active" : ""}`}
+              aria-label={id}
+              aria-pressed={id === icon}
+              onClick={() => onPick(id, color)}
+            >
+              <ProjectTile icon={id} color={color} size={30} />
+            </button>
+          ))}
+        </div>
+        <div className="proj-menu-label">{t("projectColor")}</div>
+        <div className="proj-menu-colors">
+          {PROJECT_COLORS.map((c) => (
+            <button
+              key={c}
+              type="button"
+              className={`proj-pick-color${c === color ? " active" : ""}`}
+              style={{ background: c }}
+              aria-label={c}
+              aria-pressed={c === color}
+              onClick={() => onPick(icon, c)}
+            >
+              {c === color && <Check size={13} />}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="proj-menu-backdrop" onClick={onClose} />
+    </>
+  );
+}
+
 export function AvatarChip({ letter }: { letter: string }) {
   return <span className="avatar-chip">{letter}</span>;
 }
