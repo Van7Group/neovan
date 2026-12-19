@@ -27,7 +27,16 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: "NeoVan ${{ github.ref_name }}"
-          releaseBody: "NeoVan desktop release."
+          releaseBody: |
+            NeoVan desktop release.
+
+            ## Install
+            Download the setup `.exe` below and run it. Installed copies check this feed at startup and update themselves automatically.
+
+            ## Windows SmartScreen
+            The installer is not code-signed yet, so Windows may show a blue SmartScreen warning on first launch ("Windows protected your PC"). This is expected for a new open-source build without a paid signing certificate and download reputation — not a virus warning.
+
+            To install: click **More info**, then **Run anyway**.
           releaseDraft: false
           prerelease: false
           args: --target x86_64-pc-windows-msvc
