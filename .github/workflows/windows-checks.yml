@@ -2,7 +2,7 @@ name: Windows project checks
 on:
   push:
     branches: ['codex/**']
-    paths: ['src-tauri/**', '.github/workflows/windows-checks.yml']
+    paths: ['src-tauri/**', 'scripts/prepare-opencode.mjs', '.github/workflows/windows-checks.yml']
 permissions:
   contents: read
 jobs:
@@ -17,4 +17,16 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
+      - run: node scripts/prepare-opencode.mjs
       - run: cargo test --manifest-path src-tauri/Cargo.toml --lib
+      - name: Collect Windows test runner
+        shell: pwsh
+        run: |
+          $runner = @(Get-ChildItem src-tauri/target/debug/deps/neovan_lib-*.exe)
+          if ($runner.Count -ne 1) { throw "Expected one test runner" }
+          Copy-Item -LiteralPath $runner[0].FullName -Destination neovan-tests.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-tests
+          path: neovan-tests.exe
+          retention-days: 1

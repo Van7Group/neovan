@@ -12,6 +12,18 @@ use std::{
 #[derive(Default)]
 pub struct Folders(Mutex<HashSet<PathBuf>>);
 
+impl Folders {
+    pub fn granted(&self, path: &Path) -> Result<(), String> {
+        if !self.0.lock().map_err(|_| "busy")?.contains(path)
+            || dunce::canonicalize(path).ok().as_deref() != Some(path)
+            || !path.is_dir()
+        {
+            return Err("Reopen this folder to grant access".into());
+        }
+        Ok(())
+    }
+}
+
 #[tauri::command]
 pub async fn pick_project(folders: tauri::State<'_, Folders>) -> Result<Option<String>, String> {
     let picked = tauri::async_runtime::spawn_blocking(|| rfd::FileDialog::new().pick_folder())

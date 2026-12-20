@@ -13,3 +13,6 @@ _ref_opencode/
 shot-*.png
 .DS_Store
 *.tsbuildinfo
+*.sync-conflict-*
+/src-tauri/engine/*
+!/src-tauri/engine/LICENSE.txt
