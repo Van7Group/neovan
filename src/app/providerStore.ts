@@ -185,6 +185,7 @@ export class ProviderStore {
     this.sessions.set(sid, session);
     const pending = new Set(this.state.connections.map(c => c.record.id).filter(id => !keyId || id === keyId));
     let last: Outcome = "unavailable";
+    let limitedAttempts = 0;
     while (pending.size) {
       const list = this.state.connections;
       const now = Date.now();
@@ -228,6 +229,9 @@ export class ProviderStore {
         signal.throwIfAborted();
         this.patch(id, c => ({ record: finish(c.record, m, res) }));
         last = res.status;
+        // A 429 limit is usually shared by the workspace/model, not per key:
+        // one retry on another key is reasonable, burning the whole pool is not.
+        if (res.status === 429 && ++limitedAttempts >= 2) return last;
         if (![401, 403, 429].includes(res.status) && res.status < 500) return last;
       } catch {
         if (signal.reason === USER_STOP) {

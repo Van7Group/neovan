@@ -315,6 +315,19 @@ function Shell() {
         return output;
       },
     }) : request(display);
+    const rateLimitMessage = () => {
+      const now = Date.now();
+      const until = provider.store.snapshot().connections
+        .map(c => c.record)
+        .filter(k => k.cooldownUntil > now && k.lastModel === model.name)
+        .map(k => k.cooldownUntil)
+        .sort((a, b) => a - b)[0];
+      if (!until) return t("rateLimitedWait");
+      const time = new Date(until).toLocaleString(lang === "ru" ? "ru-RU" : "en-US", {
+        month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false,
+      });
+      return t("rateLimited", { time });
+    };
     void task.then(result => {
       if (result === "ok") {
         if (!textSoFar) setLastAssistantText(sid, t("emptyResponse"));
@@ -323,8 +336,8 @@ function Shell() {
       } else if (result === "cancelled") {
         setLastAssistantText(sid, [textSoFar, stopped.current ? t("stoppedReply") : t("interruptedReply")].filter(Boolean).join("\n\n"));
       } else {
-        const message = typeof result === "number"
-          ? t("providerHttpError", { status: result }) : t("keysUnavailable");
+        const message = result === 429 ? rateLimitMessage()
+          : typeof result === "number" ? t("providerHttpError", { status: result }) : t("keysUnavailable");
         setLastAssistantText(sid, [textSoFar, message].filter(Boolean).join("\n"));
       }
     }).catch(() => setLastAssistantText(sid, t("interruptedReply"))).finally(() => {

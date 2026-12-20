@@ -148,6 +148,25 @@ test("only eligible keys receive a turn, 429 moves once, local statistics surviv
   assert.equal(calls,2);
 });
 
+test("repeated 429s stop after two keys instead of burning the whole pool", async () => {
+  let calls = 0;
+  globalThis.fetch = async url => {
+    if (url === CATALOG) return Response.json({opencode:list(standard)});
+    calls++;
+    return new Response(null, {status:429, headers:{"retry-after":"3600"}});
+  };
+  for (const id of ["a","b","c"]) store.add(id);
+  await wait();
+  const value = rows()[0].models[0].value;
+  assert.equal(await store.chat("s", value, "", [], () => {}), 429);
+  assert.equal(calls, 2);
+  const records = rows().map(c => c.record);
+  assert.equal(records.filter(r => r.limited === 1).length, 2);
+  const untouched = records.filter(r => r.requests === 0);
+  assert.equal(untouched.length, 1);
+  assert.ok(untouched[0].cooldownUntil <= Date.now());
+});
+
 test("discovery and chat only call catalog and chat endpoints, honoring the selected key", async () => {
   const calls = [];
   globalThis.fetch = async url => {
