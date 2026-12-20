@@ -144,8 +144,9 @@ const en = {
   availableKeys: "Ready keys: {count}",
   confirmRemove: "Remove this key and its local statistics?",
   cancel: "Cancel",
+  profileRateLimit: "OpenCode reported HTTP 429. Reset time unknown. No profile was switched.",
   localTitle: "Local OpenCode",
-  localHint: "Switches all chats. When you send, the selected profile receives this conversation and current attached text. OpenCode may save the session. OpenCode uses the selected project folder. Review tool requests before sharing results, editing files or running commands.",
+  localHint: "Switches all chats. When you send, the selected profile receives this conversation and current attached text. OpenCode may save the session. OpenCode uses the selected project folder.",
   profileCreate: "New profile",
   profileName: "Profile name",
   profileLogin: "Sign in to OpenCode",
@@ -201,8 +202,9 @@ const en = {
 type Strings = typeof en;
 
 const ru: Strings = {
+  profileRateLimit: "OpenCode сообщил об ограничении HTTP 429. Время сброса неизвестно. Профиль не менялся.",
   localTitle: "Локальный OpenCode",
-  localHint: "Профиль меняется для всех чатов. При отправке выбранный профиль получит переписку этого чата и текст текущих вложений. OpenCode может сохранить сессию. OpenCode работает в выбранной папке. Проверяйте запросы на чтение, изменение файлов и выполнение команд.",
+  localHint: "Профиль меняется для всех чатов. При отправке выбранный профиль получит переписку этого чата и текст текущих вложений. OpenCode может сохранить сессию. OpenCode работает в выбранной папке.",
   profileCreate: "Новый профиль",
   profileName: "Название профиля",
   profileLogin: "Войти в OpenCode",

@@ -52,6 +52,8 @@ struct Project {
 }
 
 fn permitted(tool: &Value, build: bool) -> bool {
+    // Child sessions require their own permission scope.
+    if tool["_meta"].get("opencode/child-session").is_some() { return false; }
     match tool["kind"].as_str() {
         Some("read" | "search") => tool["rawInput"].is_object(),
         Some("execute") => build && tool["rawInput"]["command"].as_str()
@@ -59,6 +61,18 @@ fn permitted(tool: &Value, build: bool) -> bool {
         Some("edit" | "move" | "delete") => build && tool["rawInput"].is_object(),
         _ => false,
     }
+}
+
+// Return a stable classification only. RPC error text may contain sensitive data.
+fn rpc_failure(error: &Value) -> &'static str {
+    for field in ["/data/statusCode", "/data/status", "/data/error/statusCode", "/data/error/data/statusCode", "/code"] {
+        if let Some(value) = error.pointer(field) {
+            if value.as_u64() == Some(429) || value.as_str() == Some("429") {
+                return "rate_limited";
+            }
+        }
+    }
+    "rejected"
 }
 
 const IDLE: Duration = Duration::from_secs(300);
@@ -240,7 +254,7 @@ impl Engine {
         // No inherited API keys. Pass only what the Windows toolchain needs.
         let shell = system.join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
         let permission = if project.is_some() {
-            json!({"*":"ask","external_directory":"deny","task":"deny",
+            json!({"*":"ask","external_directory":"deny","task":"deny","subagent":"deny",
                 "webfetch":"deny","websearch":"deny"})
         } else {
             json!({"*":"deny"})
@@ -390,8 +404,8 @@ impl Engine {
             if msg["id"] != id {
                 continue;
             }
-            if msg.get("error").is_some() {
-                return Err("rejected".into());
+            if let Some(error) = msg.get("error") {
+                return Err(rpc_failure(error).into());
             }
             return Ok(msg["result"].clone());
         }
@@ -474,6 +488,13 @@ impl Engine {
 mod tests {
     use super::*;
     #[test]
+    fn rate_limit_needs_structured_status() {
+        assert_eq!(rpc_failure(&json!({"data":{"statusCode":429}})), "rate_limited");
+        assert_eq!(rpc_failure(&json!({"data":{"error":{"data":{"statusCode":"429"}}}})), "rate_limited");
+        assert_eq!(rpc_failure(&json!({"message":"429","code":-32603})), "rejected");
+    }
+
+    #[test]
     fn permissions_are_scoped_and_single_use() {
         let gate = Gate::default();
         assert!(gate.ask(&json!({}), |v| {
@@ -486,6 +507,9 @@ mod tests {
         assert!(!gate.ask(&json!({}), |_| gate.respond(None, false)));
         let command = json!({"kind":"execute","rawInput":{"command":"node check.mjs"}});
         assert!(permitted(&command, true));
+        let mut child = command.clone();
+        child["_meta"] = json!({"opencode/child-session":{"depth":1}});
+        assert!(!permitted(&child, true));
         assert!(!permitted(&command, false));
         assert!(!permitted(&json!({"kind":"edit","rawInput":{}}), false));
         assert!(!permitted(&json!({"kind":"execute","title":"safe"}), true));

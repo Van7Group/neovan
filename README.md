@@ -9,10 +9,13 @@ API keys, chat history, text drafts and usage statistics are stored in the app's
 
 Choose **Open folder** on Windows to work with a directory. Reopen it after restarting to grant access again.
 Plan and Explore can list and read files. Build can also propose UTF-8 edits and PowerShell commands.
-Review each change before saving and each command before running. PowerShell runs with your account privileges
-and can access paths outside the project.
+Build starts in **Ask first**. **Auto edits** allows file access and edits while asking before commands.
+**Full Access** also approves commands automatically. Use it only with trusted projects.
+PowerShell runs with your account privileges and can access paths outside the project.
+Automatic approvals share tool results with the selected model. Switching sessions or models resets access.
 For native ACP tools, connect local OpenCode in **Settings → Providers** and open a trusted folder.
-Review requests before allowing access. Approved tool results go directly to the selected model.
+Use **New profile** and **Sign in to OpenCode** for another account. All profiles share the bundled engine.
+Profile counters cover the current app run. Account quotas are set by the provider.
 
 ## Run
 

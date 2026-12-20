@@ -40,12 +40,14 @@ function Refresh({ provider, id = "" }: { provider: Provider; id?: string }) {
   </button>;
 }
 
-function useClock() {
+function useClock(enabled = true) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
+    if (!enabled) return;
+    setNow(Date.now());
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, []);
+  }, [enabled]);
   return now;
 }
 
@@ -78,15 +80,18 @@ function KeyState({ c, now }: { c: Connection; now: number }) {
 }
 
 export function KeysPage({ provider, onLimits }: { provider: Provider; onLimits: () => void }) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
+  const ru = lang === "ru";
   const { time } = useFormat();
-  const now = useClock();
   const [draft, setDraft] = useState("");
   const [duplicate, setDuplicate] = useState(false);
   const [confirm, setConfirm] = useState("");
   const { connections, store } = provider;
+  const [showKeys, setShowKeys] = useState(false);
+  const now = useClock((!provider.local || showKeys) && connections.length > 0);
   const [profiles, setProfiles] = useState<number[]>([]);
   const [target, setTarget] = useState(provider.profile);
+  const stats = provider.usage[target];
   const [names, setNames] = useState<Record<number,string>>({});
   const [editing, setEditing] = useState<"new" | "rename" | null>(null);
   const [name, setName] = useState("");
@@ -135,7 +140,15 @@ export function KeysPage({ provider, onLimits }: { provider: Provider; onLimits:
   };
   return <>
     <h3>{t("providers")}</h3>
-    {isTauri() && <section className="set-group">
+    {isTauri() && <section className="set-group profile-settings">
+      <div className="set-row">
+        <div className="info">
+          <div className="pv-line"><strong>{t("localTitle")} · ACP</strong>
+            {provider.local && <span className="key-state ready">{t("localActive", {profile: profileName(provider.profile)})}</span>}
+          </div>
+          <div className="pv-muted">{ru ? "Один встроенный OpenCode для всех профилей. Для другого аккаунта создайте профиль и войдите в него." : "One bundled OpenCode for all profiles. To add an account, create a profile and sign in."}</div>
+        </div>
+      </div>
       <label className="set-row">
         <span className="info name">{t("localProfile")}</span>
         <select className="set-select" aria-label={t("localProfile")} value={target}
@@ -163,17 +176,36 @@ export function KeysPage({ provider, onLimits }: { provider: Provider; onLimits:
       {notice && <div className="set-row" role="status">{t(notice)}</div>}
       <div className="set-row">
         <div className="info">
-          <div className="name">{t("localTitle")}</div>
-          <div className="desc">{t("localHint")}</div>
-          {provider.local && <strong>{t("localActive", {profile: profileName(provider.profile)})}</strong>}
+          {target >= 6 && !active && <div className="name">{ru ? "После входа подключите выбранный профиль." : "After sign-in, connect the selected profile."}</div>}
+          <div className="pv-muted">{t("localHint")}</div>
           {provider.localFailed && <p role="alert">{t("localFailed")}</p>}
         </div>
         <button className="set-btn" disabled={busy || !!editing} onClick={() => {setNotice(null); void provider.toggleLocal(target);}}>
           {t(provider.checkingLocal ? "checking" : !provider.local ? "localStart" : target === provider.profile ? "localStop" : "localSwitch")}
         </button>
       </div>
+      {active && <LocalModels provider={provider} />}
+      <div className="set-row">
+        <div className="info">
+          <div className="name">{ru ? "Статистика профиля с запуска NeoVan" : "Profile activity since launch"}</div>
+          <div className="pv-line profile-counts">
+            <span>{ru ? "Сообщения" : "Messages"} <b>{stats?.sent ?? 0}</b></span>
+            <span>{ru ? "Готово" : "Completed"} <b>{stats?.completed ?? 0}</b></span>
+            <span>{ru ? "Остановлено" : "Stopped"} <b>{stats?.stopped ?? 0}</b></span>
+            <span>{ru ? "Ошибки" : "Errors"} <b>{stats?.failed ?? 0}</b></span>
+            <span>HTTP 429 <b>{stats?.limited ?? 0}</b></span>
+          </div>
+          {stats && <div className="pv-muted">{stats.model} · {time(stats.at)}{stats.last === "limited" && " · HTTP 429"}</div>}
+          <div className="pv-muted">{ru ? "Серверная квота неизвестна. Счётчики показывают только активность в NeoVan." : "Server quota is unknown. Counts reflect activity in NeoVan only."}</div>
+        </div>
+      </div>
     </section>}
-    {provider.local && <LocalModels provider={provider} />}
+    {provider.local && <button className="pv-line api-toggle" aria-expanded={showKeys} onClick={() => setShowKeys(!showKeys)}>
+      <ChevronDown size={15}/>{ru ? "Ключи API" : "API keys"} · {connections.length}
+      <span className="pv-muted">{ru ? "Не используются в ACP" : "Unused in ACP"}</span>
+    </button>}
+    {(!provider.local || showKeys) && <>
+    {!provider.local && <div className="pv-line"><strong>{ru ? "Ключи API" : "API keys"}</strong></div>}
     <p className="sub">{t("providersSub")}</p>
     <form className="pv-line key-form" onSubmit={event => {
       event.preventDefault();
@@ -204,6 +236,8 @@ export function KeysPage({ provider, onLimits }: { provider: Provider; onLimits:
           </> : <>
             <div className="info">
               <div className="pv-line">{keyLabel(c.record, i)} <KeyState c={c} now={now} /></div>
+              {Object.entries(c.record.modelPauses ?? {}).filter(([,pause]) => pause.until > now).map(([id,pause]) =>
+                <div key={id} className="pv-muted">{pause.name} · {t(pause.estimated ? "localPause" : "retryTime", {time:time(pause.until)})}</div>)}
               <div className="pv-muted">
                 {c.models ? t("modelsCount", { count: c.models.length }) + ", " : null}
                 {c.checkedAt ? t("checked", { time: time(c.checkedAt) }) : t("keyAdded", { date: time(c.record.addedAt) })}
@@ -215,13 +249,14 @@ export function KeysPage({ provider, onLimits }: { provider: Provider; onLimits:
         </div>)}
       </div>
     </>}
+    </>}
   </>;
 }
 
 function LocalModels({ provider }: { provider: Provider }) {
   const { t } = useLang();
   return <label className="set-row">
-    <span className="info name">{t("localTitle")} · {provider.models.length}</span>
+    <span className="info name">{t("defaultModel")} · {provider.models.length}</span>
     <select className="set-select" aria-label={t("defaultModel")} value={provider.selected?.value ?? ""}
       onChange={e => provider.selectModel(e.target.value)}>
       {provider.models.map(m => <option key={m.value} value={m.value}>{m.name}</option>)}

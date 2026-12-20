@@ -1,7 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { isTauri } from "./updates";
 import { localChat, stopLocal } from "./localOpenCode";
-import { runAgent } from "./agent";
+import { automatic, type PermissionMode } from "./access";
+import { runAgent, type Approval } from "./agent";
 import { useApproval, FileBrowser } from "./ProjectTools";
 import { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
@@ -249,6 +250,12 @@ function Shell() {
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0];
   const root = activeProject?.root;
   const connected = root && granted.includes(root);
+  const scope = JSON.stringify([activeSessionId, root, connected, agent, provider.local, provider.profile,
+    provider.selected?.value, provider.keyId]);
+  const [grant, setGrant] = useState<{ scope: string; mode: PermissionMode }>();
+  const access = grant?.scope === scope ? grant.mode : "prompt";
+  const currentScope = useRef(scope);
+  useEffect(() => { currentScope.current = scope; setGrant(undefined); }, [scope]);
   const activeTitle =
     activeProject?.sessions.find((s) => s.id === activeSessionId)?.title ?? t("sessionFallback");
   const blocks = blocksBySession[activeSessionId] ?? [];
@@ -300,11 +307,16 @@ function Shell() {
 
     let textSoFar = "";
     const model = provider.selected;
+    const approve = (action: Approval) => {
+      if (!root || stopped.current) return Promise.resolve(false);
+      if (automatic(access, agent, action)) return Promise.resolve(currentScope.current === scope);
+      return approval.ask(root, model.name, action);
+    };
     let step = 0;
     const request = (onText: (value: string) => void) =>
       provider.local ? localChat(model.id, history, onText, () => stopped.current, provider.profile, sid, root ? {
         root, mode: agent,
-        approve: action => approval.ask(root, model.name, action),
+        approve,
         close: approval.dismiss,
         refresh: () => setRevision(n => n + 1),
       } : undefined)
@@ -316,7 +328,7 @@ function Shell() {
     const task = root && !provider.local ? runAgent({
       history, request, display, build: agent === "Build", ru: lang === "ru",
       stopped: () => stopped.current,
-      approve: action => approval.ask(root, model.name, action),
+      approve,
       perform: async action => {
         const output = await invoke<string | null>("project_action", { root, action });
         if (action.tool === "write" || action.tool === "run") setRevision(n => n + 1);
@@ -324,6 +336,7 @@ function Shell() {
       },
     }) : request(display);
     void task.then(result => {
+      if (provider.local) provider.recordLocal(model.name, result);
       if (result === "ok") {
         if (!textSoFar) setLastAssistantText(sid, t("emptyResponse"));
       } else if (result === "interrupted") {
@@ -335,6 +348,7 @@ function Shell() {
           ? t(result.clientHint ? "clientLimit" : result.free ? "freeLimit" : "rateLimited") + " " + t(result.estimated ? "localPause" : "retryTime", {
             time: new Date(result.until).toLocaleString(lang === "ru" ? "ru-RU" : "en-US"),
           })
+          : provider.local && result === 429 ? t("profileRateLimit")
           : result === "localError" ? t("localReplyError")
           : result === 403 ? t("deniedModel")
           : result === 401 ? t("invalidKey")
@@ -404,6 +418,7 @@ function Shell() {
 
   const clearSessionById = (sid: string) => {
     if (working && workingSession.current === sid) return;
+    if (sid === activeSessionId) setGrant(undefined);
     if (provider.local && !working && sid === activeSessionId) stopLocal();
     setBlocksBySession((m) => {
       const next = { ...m };
@@ -554,6 +569,8 @@ function Shell() {
                 draft={drafts[activeSessionId] ?? ""}
                 setDraft={setDraft}
                 projectOpen={!!root}
+                access={access}
+                onAccessChange={mode => setGrant({ scope, mode })}
                 agent={agent}
                 provider={provider}
                 busy={working || updates.installing}
@@ -574,14 +591,9 @@ function Shell() {
                   </button>
                 </div>
                 {root && connected && <FileBrowser key={root} root={root} revision={revision} />}
-                <div className="sp-body">
-                  <p>{activeTitle}</p>
-                  <p>{t("messagesCount", { count: blocks.length })}</p>
-                  <p>{t("contextEstimate", { count: contextTokens })}</p>
-                  <button className="set-btn" onClick={() => setSettingsPage("models")}>
-                    {provider.selected?.name ?? t("chooseModel")}
-                  </button>
-                </div>
+                {!connected && <button className="set-btn panel-folder" onClick={pickFolder}>
+                  {lang === "ru" ? "Открыть папку" : "Open folder"}
+                </button>}
               </aside>
             )}
           </div>

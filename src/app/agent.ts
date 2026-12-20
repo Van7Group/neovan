@@ -13,6 +13,7 @@ type NativeAction = Exclude<Action, { tool: "edit" | "write" }>
 export interface Approval {
   kind: "write" | "run" | "share" | "read";
   native?: boolean;
+  source?: "file" | "command";
   label: string;
   text: string;
   before?: string | null;
@@ -107,7 +108,7 @@ export async function runAgent(o: Options): Promise<Outcome> {
         if (o.stopped()) return stop();
         output = await o.perform(action) ?? "File not found";
         if (action.tool === "run") log.push(label + ": " + output.split("\n")[0]);
-        if (o.stopped() || !await o.approve({ kind: "share", label, text: output })) return stop();
+        if (o.stopped() || !await o.approve({ kind: "share", source: action.tool === "run" ? "command" : "file", label, text: output })) return stop();
         if (action.tool !== "run") log.push("✓ " + label);
       }
     } catch (error) {

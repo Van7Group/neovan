@@ -1,5 +1,5 @@
-import { useRef, useState } from "react";
-import { ArrowUp, Check, FileText, Plus, Search, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { ArrowUp, Check, ShieldCheck, ShieldAlert, FileText, Plus, Search, X } from "lucide-react";
 import { agents, variants } from "../../data/mock";
 import { DropMenu, PickButton } from "../ui/controls";
 import { useLang } from "../../app/i18n";
@@ -7,13 +7,17 @@ import { useLang } from "../../app/i18n";
 import { sourceName } from "../../app/provider";
 import type { Provider } from "../../app/useProvider";
 
-type MenuKind = "agent" | "model" | "variant" | null;
+import type { PermissionMode } from "../../app/access";
+
+type MenuKind = "access" | "agent" | "model" | "variant" | null;
 
 interface ComposerProps {
   draft: string;
   setDraft: (value: string) => void;
   agent: string;
   projectOpen: boolean;
+  access: PermissionMode;
+  onAccessChange: (mode: PermissionMode) => void;
   provider: Provider;
   busy: boolean;
   openProviders: () => void;
@@ -36,6 +40,8 @@ export default function Composer({
   setDraft,
   agent,
   projectOpen,
+  access,
+  onAccessChange,
   provider,
   busy,
   openProviders,
@@ -45,6 +51,13 @@ export default function Composer({
   onSend,
 }: ComposerProps) {
   const { t, lang } = useLang();
+  const ru = lang === "ru";
+  const modes = {
+    prompt: [ru ? "Спрашивать" : "Ask first", ru ? "Проверять доступ к данным, правки и команды." : "Review data access, edits and commands."],
+    edits: [ru ? "Автоправки" : "Auto edits", ru ? "Читать и менять файлы автоматически. Спрашивать перед командами." : "Read and edit files automatically. Ask before commands."],
+    autoaccept: ["Full Access", ru ? "Файлы и команды без запросов. Команды могут менять данные за пределами проекта с вашими правами." : "Allow files and commands without prompts. Commands can change files outside this project with your privileges."],
+  };
+  const showAccess = projectOpen && agent === "Build";
   const unavailable = (pause?: { until: number; estimated?: boolean }) => pause
     ? t(pause.estimated ? "localPause" : "pausedUntil", {
       time: new Date(pause.until).toLocaleString(lang === "ru" ? "ru-RU" : "en-US"),
@@ -52,13 +65,14 @@ export default function Composer({
   const { models, selected, connections, loading } = provider;
   const hasSource = provider.local || connections.length > 0;
   const [query, setQuery] = useState("");
-  const modelName = selected ? selected.name + " (" + sourceName(selected) + ")" + (selected.ready ? "" : ", " + unavailable(selected.pause))
+  const modelName = selected ? selected.name + (provider.local ? "" : " (" + sourceName(selected) + ")") + (selected.ready ? "" : ", " + unavailable(selected.pause))
     : t(!hasSource ? "missingKey" : models.length ? "chooseModel" : loading ? "checking" : "noModels");
   const matches = models.filter(m =>
     [m.id, m.name, sourceName(m)].join(" ").toLowerCase().includes(query.trim().toLowerCase())
   );
   const [files, setFiles] = useState<File[]>([]);
   const [menu, setMenu] = useState<MenuKind>(null);
+  useEffect(() => { if (busy || !showAccess) setMenu(m => m === "access" ? null : m); }, [busy, showAccess]);
   const taRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -164,16 +178,36 @@ export default function Composer({
             >
               <Plus size={17} />
             </button>
-            {provider.local && <span className="pv-muted" style={{ whiteSpace: "nowrap" }}>
-              {provider.profile ? "ACP #" + provider.profile : "ACP"}
-            </span>}
+            {hasSource && <button type="button" className="connection-chip" onClick={openProviders} title={t("providers")}>
+              {provider.local ? provider.profile ? "ACP #" + provider.profile : "ACP" : "API"}
+            </button>}
             {(!provider.local || projectOpen) && <PickButton label={agent} open={menu === "agent"} onClick={() => toggle("agent")} />}
-            <PickButton label={modelName} open={menu === "model"} onClick={() => {
+            <PickButton model label={modelName} open={menu === "model"} onClick={() => {
               setQuery("");
               if (!hasSource) openProviders();
               else toggle("model");
             }} />
             {!provider.local && <PickButton label={variant} open={menu === "variant"} onClick={() => toggle("variant")} />}
+            {showAccess && <button type="button" className="pick-btn access-toggle" data-mode={access}
+              disabled={busy} aria-expanded={menu === "access"} onKeyDown={e => { if (e.key === "Escape") setMenu(null); }} title={modes[access][1]}
+              onClick={() => toggle("access")}>
+              {access === "autoaccept" ? <ShieldAlert size={14} /> : <ShieldCheck size={14} />}
+              {modes[access][0]}
+            </button>}
+            {showAccess && !busy && menu === "access" && (
+              <div className="drop-menu access-menu" onKeyDown={e => { if (e.key === "Escape") setMenu(null); }}>
+                <p>{ru ? "Для текущей сессии и модели. При автоматическом доступе результаты сразу передаются модели." : "For this session and model. Automatic access sends tool results directly to the model."}</p>
+                {(Object.keys(modes) as PermissionMode[]).map(mode => (
+                  <button key={mode} type="button" aria-pressed={mode === access} onClick={() => {
+                    onAccessChange(mode);
+                    setMenu(null);
+                  }}>
+                    <span>{modes[mode][0]}<small>{modes[mode][1]}</small></span>
+                    {mode === access && <Check size={14} className="check" />}
+                  </button>
+                ))}
+              </div>
+            )}
             <button
               type="button"
               className="send-btn"

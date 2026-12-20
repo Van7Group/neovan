@@ -183,16 +183,18 @@ export function TokenRing({ label, ratio }: { label: string; ratio: number }) {
 }
 
 export function PickButton({
+  model,
   label,
   open,
   onClick,
 }: {
   label: string;
+  model?: boolean;
   open: boolean;
   onClick: () => void;
 }) {
   return (
-    <button type="button" className="pick-btn" onClick={onClick} aria-expanded={open}>
+    <button type="button" className={model ? "pick-btn model-pick" : "pick-btn"} onClick={onClick} aria-expanded={open}>
       <span>{label}</span>
       <ChevronDown size={13} className="chev" />
     </button>

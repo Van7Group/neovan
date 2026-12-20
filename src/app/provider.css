@@ -2,7 +2,7 @@
 .update-banner button:disabled, .set-btn:disabled { opacity: .55; cursor: default; }
 .pick-btn { min-width: 0; }
 .pick-btn span, .model-menu button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.composer-row > .pick-btn:nth-of-type(2), .composer-row > .pick-btn:nth-of-type(4) { flex: none; }
+.composer-row > .pick-btn:not(.model-pick) { flex: none; }
 .model-menu { width: min(390px, 100%); }
 .model-results { max-height: min(36vh, 320px); overflow-y: auto; scrollbar-width: thin; }
 .model-menu button small { margin-left: auto; color: var(--dim); white-space: nowrap; }
@@ -64,3 +64,15 @@
 .pv-fill.warn { background: #e8a33d; }
 .pv-fill.in { background: #5b8dd9; }
 .pv-fill.out { background: #9a6ee8; }
+
+.connection-chip { flex: none; border-radius: 6px; padding: 4px 6px; font-size: 11px; color: var(--dim); border: 1px solid var(--border2); }
+.connection-chip:hover, .api-toggle:hover { background: var(--hover); color: var(--text); }
+.profile-settings .set-select { max-width: 62%; text-overflow: ellipsis; }
+.profile-settings .set-btn + .set-btn { margin-left: 0; }
+.profile-settings .set-row { flex-wrap: wrap; gap: 10px; }
+.profile-settings .info { flex-basis: 150px; }
+.profile-counts { margin-top: 8px; font-size: 12px; color: var(--dim); }
+.profile-counts b { color: var(--text); font-variant-numeric: tabular-nums; }
+.api-toggle { padding: 9px; width: 100%; border-radius: 8px; }
+.api-toggle[aria-expanded=false] svg { transform: rotate(-90deg); }
+.api-toggle .pv-muted { margin: 0 0 0 auto; }

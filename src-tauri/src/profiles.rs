@@ -23,16 +23,33 @@ fn profile_root(profile: u8) -> Option<PathBuf> {
     root.join(marker).is_file().then_some(root)
 }
 
+// Only consider canonical IDs: "06" must not shadow "6" during discovery.
+fn managed_index(base: &Path) -> BTreeMap<u8, PathBuf> {
+    let Ok(entries) = fs::read_dir(base) else { return BTreeMap::new() };
+    entries.flatten().filter_map(|entry| {
+        let name = entry.file_name();
+        let name = name.to_str()?;
+        let id = name.parse::<u8>().ok()?;
+        if id < 6 || name != id.to_string() { return None; }
+        let marker = entry.path().join("profile.name");
+        marker.is_file().then_some((id, marker))
+    }).collect()
+}
+
 #[tauri::command]
 pub fn opencode_profiles() -> Vec<u8> {
-    (1..=u8::MAX).filter(|&id| profile_root(id).is_some()).collect()
+    let mut profiles: Vec<_> = (1..=5).filter(|&id| profile_root(id).is_some()).collect();
+    if let Some(base) = managed() {
+        profiles.extend(managed_index(&base).into_keys());
+    }
+    profiles
 }
 
 #[tauri::command]
 pub fn profile_names() -> BTreeMap<u8, String> {
-    (6..=u8::MAX).filter_map(|id| {
-        let name = fs::read_to_string(profile_root(id)?.join("profile.name")).ok()?;
-        Some((id, name))
+    let Some(base) = managed() else { return BTreeMap::new() };
+    managed_index(&base).into_iter().filter_map(|(id, marker)| {
+        Some((id, fs::read_to_string(marker).ok()?))
     }).collect()
 }
 
@@ -127,6 +144,25 @@ pub async fn login_profile(profile: u8) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discovery_only_lists_complete_canonical_managed_profiles_in_id_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path();
+        assert!(managed_index(&base.join("missing")).is_empty());
+        for name in ["255", "5", "0", "256", "06", "+7", "temp", "10", "8"] {
+            let folder = base.join(name);
+            fs::create_dir(&folder).unwrap();
+            fs::write(folder.join("profile.name"), name).unwrap();
+        }
+        fs::create_dir(base.join("9")).unwrap();
+        fs::create_dir_all(base.join("11/profile.name")).unwrap();
+        let index = managed_index(base);
+        assert_eq!(index.keys().copied().collect::<Vec<_>>(), vec![8, 10, 255]);
+        assert_eq!(index[&8], base.join("8/profile.name"));
+        assert_eq!(create_at(base, "New").unwrap(), 6);
+        assert!(managed_index(base).contains_key(&6));
+    }
 
     #[test]
     fn profiles_are_numbered_and_names_are_only_metadata() {

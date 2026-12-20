@@ -109,7 +109,8 @@ export async function localChat(id: string, history: ChatMessage[], display: (te
     if (chat && text) cursor = { scope, turn };
     return "ok";
   } catch (error) {
-    return stopped() || error === "denied" ? "cancelled" : "localError";
+    if (stopped() || error === "denied") return "cancelled";
+    return error === "rate_limited" ? 429 : "localError";
   } finally {
     closed = true;
     project?.close();

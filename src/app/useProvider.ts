@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useRef, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { localCatalog, stopLocal } from "./localOpenCode";
 import { chatModels } from "./provider";
-import { ProviderStore } from "./providerStore";
+import { recordTurn, type ProfileUsage } from "./profileUsage";
+import { ProviderStore, type Outcome } from "./providerStore";
 
 export function useProvider(working: boolean) {
   const [store] = useState(() => new ProviderStore());
@@ -18,6 +19,16 @@ export function useProvider(working: boolean) {
   const [localFailed, setFailed] = useState(false);
   const local = localModels.length > 0;
   const [profile, setProfile] = useState(0);
+  const choices = useRef(new Map<number, string>());
+  const [usage, setUsage] = useState<Record<number, ProfileUsage>>({});
+  const recordLocal = (model: string, outcome: Outcome) => {
+    const at = Date.now();
+    setUsage(old => ({...old, [profile]: recordTurn(old[profile], outcome, model, at)}));
+  };
+  const chooseLocal = (value: string) => {
+    choices.current.set(profile, value);
+    setLocalChoice(value);
+  };
   const toggleLocal = async (target: number) => {
     if (working || checkingLocal) return;
     if (local && profile === target) {
@@ -35,7 +46,7 @@ export function useProvider(working: boolean) {
       if (!list.length) throw Error("empty");
       setProfile(target);
       setLocalModels(list);
-      setLocalChoice((list.find(m => m.value === localChoice) ?? list.find(m => m.id === "opencode/muse-ember-1.1-free") ?? list[0]).value);
+      setLocalChoice((list.find(m => m.value === choices.current.get(target)) ?? list.find(m => m.id === "opencode/muse-ember-1.1-free") ?? list[0]).value);
     } catch { setFailed(true); }
     finally { setChecking(false); }
   };
@@ -70,7 +81,7 @@ export function useProvider(working: boolean) {
     }
     store.remove(id);
   };
-  return { store, saveFailed, connections, scoped, models, keyId, setKeyId, selected, selectModel: local ? setLocalChoice : selectModel, loading, remove,
+  return { store, saveFailed, connections, scoped, models, keyId, setKeyId, selected, usage, recordLocal, selectModel: local ? chooseLocal : selectModel, loading, remove,
     local, profile, working, toggleLocal, checkingLocal, localFailed };
 }
 

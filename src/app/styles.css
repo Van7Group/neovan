@@ -198,7 +198,6 @@ svg { flex: none; }
 .sp-head .sp-title { font-size: 13px; font-weight: 600; }
 .sp-head button.x { margin-left: auto; color: var(--faint); width: 26px; height: 24px; display: grid; place-items: center; border-radius: 6px; }
 .sp-head button.x:hover { background: var(--hover); color: var(--text); }
-.sp-body { padding: 22px 18px; color: var(--faint); font-size: 13px; line-height: 1.55; text-align: center; }
 
 /* ---------- settings dialog ---------- */
 .dialog-scrim {
@@ -373,7 +372,6 @@ svg { flex: none; }
 }
 .proj-pick-color.active { outline: 2px solid var(--primary); outline-offset: 1px; }
 
-.sp-body p { margin-bottom: 10px; overflow-wrap: anywhere; }
 
 .release-notice {
   position: relative; overflow: hidden; margin-top: 6px;
@@ -398,7 +396,6 @@ svg { flex: none; }
 .file-entry { width: 100%; border-radius: 5px; padding: 6px; color: var(--dim); text-align: left; }
 .file-entry:hover { background: var(--hover); color: var(--text); }
 .file-entry svg { color: #90bbf9; }
-.file-browser + .sp-body { border-top: 1px solid var(--border); padding: 12px; }
 .stop-agent { align-self: center; margin: 8px; }
 .approval-backdrop {
   position: fixed; inset: 0; display: grid; place-items: center;
@@ -432,3 +429,13 @@ svg { flex: none; }
   .app:not(.no-side) { grid-template-columns: 202px 1fr; }
   .side-panel { width: 226px; }
 }
+
+.panel-folder { align-self: center; margin: 16px; }
+.access-toggle { flex: none; font-size: 12px; }
+.access-toggle[data-mode="autoaccept"] { color: var(--primary); background: color-mix(in srgb, var(--primary) 12%, transparent); }
+.access-menu { right: 0; width: min(360px, 100%); max-height: 50vh; overflow-y: auto; }
+.access-menu small { display: block; font-size: 12px; color: var(--dim); line-height: 1.4; margin-top: 3px; white-space: normal; }
+.access-menu button svg { flex: none; }
+.access-menu p { padding: 8px 9px; font-size: 12px; line-height: 1.4; color: var(--dim); }
+.composer-row { flex-wrap: wrap; }
+.composer-row:has(.access-toggle) > .model-pick { flex: 1 1 100px; }

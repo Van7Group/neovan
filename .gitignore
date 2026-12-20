@@ -16,3 +16,5 @@ shot-*.png
 *.sync-conflict-*
 /src-tauri/engine/*
 !/src-tauri/engine/LICENSE.txt
+/PLAN-*.md
+/memory/journal-*.md
