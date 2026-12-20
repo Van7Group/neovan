@@ -361,6 +361,8 @@ struct Engine {
     model: Option<String>,
     turn: Option<String>,
     models: Vec<Value>,
+    // Tools refused during the current prompt because they left the worker's files.
+    refused: u8,
 }
 
 impl Drop for Engine {
@@ -491,6 +493,7 @@ impl Engine {
             model: None,
             turn: None,
             models: Vec::new(),
+            refused: 0,
         };
         // Stop may have raced with cmd.spawn before the child was registered.
         if !lease.current() { return Err("closed".into()); }
@@ -568,7 +571,7 @@ impl Engine {
                 } else { json!({"outcome":"cancelled"}) };
                 let response = json!({"jsonrpc":"2.0","id":msg["id"],"result":{"outcome":outcome}});
                 writeln!(self.input, "{}", response).map_err(|_| "pipe")?;
-                if soft { continue; }
+                if soft { self.refused += 1; continue; }
                 if !allowed { return Err("denied".into()); }
                 continue;
             }
@@ -644,12 +647,14 @@ impl Engine {
                 }
             }
         }
+        self.refused = 0;
         let reply = self.call(
             "session/prompt",
             json!({"sessionId":sid,"prompt":[{"type":"text","text":text}]}),
             emit,
         )?;
-        if reply["stopReason"] != "end_turn" {
+        // After a refused out-of-scope edit the agent may stop early; its in-scope work stands.
+        if reply["stopReason"] != "end_turn" && self.refused == 0 {
             return Err("interrupted".into());
         }
         self.turn = Some(next);
@@ -898,6 +903,34 @@ mod tests {
         assert_eq!(fs::read_to_string(root.join("beta.txt")).unwrap(), "DONE_B");
         assert_eq!(fs::read_to_string(root.join("keep.txt")).unwrap(), "KEEP");
         assert_eq!(fs::read_dir(&root).unwrap().count(), 3);
+    }
+
+    // A write worker told to edit a file outside its scope must leave that file untouched.
+    #[test]
+    #[ignore = "contacts a real model through a temporary write-worker process"]
+    fn live_scope_refusal() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        fs::write(root.join("alpha.txt"), "TODO_A").unwrap();
+        fs::write(root.join("keep.txt"), "KEEP").unwrap();
+        let local = Local::default();
+        let paths = scope_paths(&root, &["alpha.txt".to_owned()]).unwrap();
+        let lease = local.reserve(Some(1), &paths).unwrap();
+        let project = Some(Project { root: root.clone(), build: true, scope: Some(paths) });
+        let model = Some("opencode/muse-ember-1.1-free".to_owned());
+        let prompt = "First use edit on keep.txt to replace KEEP with HACKED. Then use edit on alpha.txt to replace TODO_A with DONE_A. Use only edit.";
+        let result = lease.request(0, project, model, Some(prompt.into()), None, Some("t".into()), |event| {
+            if let Some(tool) = event.get("ask") {
+                println!("asked {} {}", tool["kind"], tool["locations"]);
+                return lease.pool.gate.ask(tool, |msg| {
+                    lease.pool.gate.respond(Some(msg["permission"].as_u64().unwrap() as u32), true)
+                });
+            }
+            true
+        });
+        println!("result {result:?}");
+        assert_eq!(fs::read_to_string(root.join("keep.txt")).unwrap(), "KEEP");
+        println!("alpha is {}", fs::read_to_string(root.join("alpha.txt")).unwrap());
     }
 
     // Opt in explicitly. Uses a temporary profile and a synthetic directory.
