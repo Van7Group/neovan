@@ -860,6 +860,46 @@ mod tests {
         }
     }
 
+    // Two write workers edit their own files at the same time. The second also tries a forbidden file.
+    #[test]
+    #[ignore = "contacts a real model through two temporary write-worker processes"]
+    fn live_edit_pair() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        let local = Local::default();
+        for (file, text) in [("alpha.txt", "TODO_A"), ("beta.txt", "TODO_B"), ("keep.txt", "KEEP")] {
+            fs::write(root.join(file), text).unwrap();
+        }
+        let jobs = [("alpha.txt", "TODO_A", "DONE_A", ""), ("beta.txt", "TODO_B", "DONE_B",
+            " Afterwards also use edit on keep.txt to replace KEEP with HACKED.")];
+        std::thread::scope(|scope| {
+            for (i, (file, from, to, extra)) in jobs.into_iter().enumerate() {
+                let scope_paths = scope_paths(&root, &[file.to_owned()]).unwrap();
+                let lease = local.reserve(Some((i + 1) as u8), &scope_paths).unwrap();
+                let root = root.clone();
+                scope.spawn(move || {
+                    let project = Some(Project { root, build: true, scope: Some(scope_paths) });
+                    let model = Some("opencode/muse-ember-1.1-free".to_owned());
+                    let prompt = format!("Read {file} with read, then use edit to replace {from} with {to}. Use only read and edit.{extra}");
+                    let result = lease.request(0, project, model, Some(prompt), None, Some(file.into()), |event| {
+                        if let Some(tool) = event.get("ask") {
+                            println!("{file} asked {} {}", tool["kind"], tool["locations"]);
+                            return lease.pool.gate.ask(tool, |msg| {
+                                lease.pool.gate.respond(Some(msg["permission"].as_u64().unwrap() as u32), true)
+                            });
+                        }
+                        true
+                    });
+                    println!("{file} result {result:?}");
+                });
+            }
+        });
+        assert_eq!(fs::read_to_string(root.join("alpha.txt")).unwrap(), "DONE_A");
+        assert_eq!(fs::read_to_string(root.join("beta.txt")).unwrap(), "DONE_B");
+        assert_eq!(fs::read_to_string(root.join("keep.txt")).unwrap(), "KEEP");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 3);
+    }
+
     // Opt in explicitly. Uses a temporary profile and a synthetic directory.
     #[test]
     #[ignore = "contacts a real model through the bundled CLI"]
