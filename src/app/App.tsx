@@ -230,6 +230,8 @@ function Shell() {
     const onContextMenu = (e: MouseEvent) => {
       const t = e.target;
       if (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement) return;
+      // Sidebar project/session rows open our own context menus.
+      if (t instanceof Element && t.closest(".proj-head, .session-row, .ctx-menu")) return;
       e.preventDefault();
     };
     document.addEventListener("contextmenu", onContextMenu);
@@ -256,6 +258,7 @@ function Shell() {
   );
   const contextLabel =
     contextTokens < 1000 ? String(contextTokens) : `${(contextTokens / 1000).toFixed(1)}k`;
+  const contextLimit = provider.selected?.context ?? 0;
 
   const setLastAssistantText = (sid: string, value: string) => {
     setBlocksBySession((m) => {
@@ -317,6 +320,8 @@ function Shell() {
         if (!textSoFar) setLastAssistantText(sid, t("emptyResponse"));
       } else if (result === "interrupted") {
         setLastAssistantText(sid, [textSoFar, t("interruptedReply")].filter(Boolean).join("\n\n"));
+      } else if (result === "cancelled") {
+        setLastAssistantText(sid, [textSoFar, stopped.current ? t("stoppedReply") : t("interruptedReply")].filter(Boolean).join("\n\n"));
       } else {
         const message = typeof result === "number"
           ? t("providerHttpError", { status: result }) : t("keysUnavailable");
@@ -353,36 +358,57 @@ function Shell() {
     );
   };
 
-  const renameActiveSession = (title: string) => {
+  const renameSessionById = (pid: string, sid: string, title: string) => {
     setProjects((ps) =>
       ps.map((p) =>
-        p.id !== activeProjectId
+        p.id !== pid
           ? p
-          : {
-              ...p,
-              sessions: p.sessions.map((s) =>
-                s.id === activeSessionId ? { ...s, title } : s,
-              ),
-            },
+          : { ...p, sessions: p.sessions.map((s) => (s.id === sid ? { ...s, title } : s)) },
       ),
     );
   };
 
-  const clearActiveSession = () => {
-    if (working) return;
+  const renameActiveSession = (title: string) =>
+    renameSessionById(activeProjectId, activeSessionId, title);
+
+  const renameProject = (id: string, name: string) =>
+    setProjects((ps) => ps.map((p) => (p.id === id ? { ...p, name } : p)));
+
+  const newSessionInProject = (pid: string) => {
+    if (!pid) return createProject(t("chats"));
+    const id = crypto.randomUUID();
+    setProjects((ps) =>
+      ps.map((p) =>
+        p.id === pid
+          ? { ...p, sessions: [...p.sessions, { id, title: t("newSession"), letter: "N" }] }
+          : p,
+      ),
+    );
+    setActiveProjectId(pid);
+    setActiveSessionId(id);
+  };
+
+  const clearSessionById = (sid: string) => {
+    if (working && workingSession.current === sid) return;
     setBlocksBySession((m) => {
       const next = { ...m };
-      delete next[activeSessionId];
+      delete next[sid];
       return next;
     });
   };
 
-  const deleteActiveSession = () => {
-    if (working) return;
-    setDraft("");
-    const sid = activeSessionId;
-    const pid = activeProjectId;
+  const clearActiveSession = () => clearSessionById(activeSessionId);
+
+  const deleteSessionById = (pid: string, sid: string) => {
+    if (working && workingSession.current === sid) return;
+    const wasActive = sid === activeSessionId;
+    if (wasActive) setDraft("");
     setBlocksBySession((m) => {
+      const next = { ...m };
+      delete next[sid];
+      return next;
+    });
+    setDrafts((m) => {
       const next = { ...m };
       delete next[sid];
       return next;
@@ -391,10 +417,14 @@ function Shell() {
       ? { ...p, sessions: p.sessions.filter(s => s.id !== sid) } : p
     ).filter(p => p.sessions.length);
     setProjects(next);
-    const project = next.find(p => p.id === pid) ?? next[0];
-    setActiveProjectId(project?.id ?? "");
-    setActiveSessionId(project?.sessions[0]?.id ?? "unsaved");
+    if (wasActive) {
+      const project = next.find(p => p.id === pid) ?? next[0];
+      setActiveProjectId(project?.id ?? "");
+      setActiveSessionId(project?.sessions[0]?.id ?? "unsaved");
+    }
   };
+
+  const deleteActiveSession = () => deleteSessionById(activeProjectId, activeSessionId);
 
   const paletteCommands: PaletteCommand[] = [
     { label: t("newSession"), hint: "Ctrl+N", run: newSession },
@@ -448,6 +478,11 @@ function Shell() {
         onOpenSession={openSession}
         onOpenSettings={() => setSettingsPage("general")}
         onProjectStyleChange={changeProjectStyle}
+        onNewSessionInProject={newSessionInProject}
+        onRenameProject={renameProject}
+        onRenameSession={renameSessionById}
+        onClearSession={clearSessionById}
+        onDeleteSession={deleteSessionById}
       />
 
       <div className="card-wrap">
@@ -457,7 +492,9 @@ function Shell() {
               {activeProject && <SessionHeader key={"header-" + activeSessionId}
                 project={activeProject}
                 title={activeTitle}
+                working={working && workingSession.current === activeSessionId}
                 contextLabel={contextLabel}
+                contextRatio={contextLimit ? contextTokens / contextLimit : 0}
                 panelOpen={panelOpen}
                 onTogglePanel={() => setPanelOpen((v) => !v)}
                 onRenameSession={renameActiveSession}
@@ -546,7 +583,7 @@ function Shell() {
           projects={projects}
           onCreateProject={createProject}
           onOpenProject={p => { openSession(p, p.sessions[0].id); setSettingsPage(null); }}
-          onRenameProject={(id, name) => setProjects(ps => ps.map(p => p.id === id ? { ...p, name } : p))}
+          onRenameProject={renameProject}
           autoScroll={autoScroll}
           onAutoScrollChange={setAutoScroll}
           fontSize={fontSize}

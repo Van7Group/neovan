@@ -111,7 +111,7 @@ export function AvatarChip({ letter }: { letter: string }) {
   return <span className="avatar-chip">{letter}</span>;
 }
 
-export function TokenRing({ label = "0" }: { label?: string }) {
+export function TokenRing({ label, ratio }: { label: string; ratio: number }) {
   const { t } = useLang();
   return (
     <span className="token-ring" title={t("contextTitle")}>
@@ -125,7 +125,7 @@ export function TokenRing({ label = "0" }: { label?: string }) {
           stroke="var(--primary)"
           strokeWidth="1.6"
           strokeDasharray="50.3"
-          strokeDashoffset="26"
+          strokeDashoffset={50.3 * (1 - Math.min(1, Math.max(0, ratio)))}
           transform="rotate(-90 10 10)"
         />
       </svg>

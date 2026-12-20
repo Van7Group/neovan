@@ -49,7 +49,12 @@ export default function MessageList({
           if (b.type === "assistant")
             return (
               <div key={i} className="block assistant">
-                {b.text}
+                <div>{b.text}</div>
+                {b.text && <button type="button" className="reply-copy"
+                  onClick={() => void copyBlock(i, b.text)}>
+                  {copiedAt === i ? <Check size={13} /> : <Copy size={13} />}
+                  {copiedAt === i ? t("copied") : t("copy")}
+                </button>}
               </div>
             );
           if (b.type === "tools")

@@ -10,6 +10,7 @@ export interface ListedModel {
   provider: string;
   value: string;
   kind: string;
+  context?: number;
   route?: { protocol: Protocol; base: string; output?: number };
 }
 
@@ -56,15 +57,15 @@ export function readCatalog(raw: unknown): ListedModel[] {
       if (!object(model) || !id || (model.id !== undefined && model.id !== id)) continue;
       const kind = typeof model.type === "string" ? model.type : "chat";
       const name = typeof model.name === "string" && model.name ? model.name : id;
-      const pricing = object(model.cost) && object(model.cost.text) ? model.cost.text : undefined;
-      const freeTier = provider === "opencode" && (id.endsWith("-free") ||
-        (object(pricing?.input) && pricing.input.price === 0 &&
-          object(pricing.output) && pricing.output.price === 0));
-      const route = kind === "chat" && !freeTier
-        ? routeFor(provider, model) : undefined;
+      // Free-tier models are offered by the Console list for this key's
+      // workspace (e.g. with the "Free models" API toggle on), so they get a
+      // route like any other chat model; the provider decides at request time.
+      const route = kind === "chat" ? routeFor(provider, model) : undefined;
       // Different providers can expose the same model ID.
       const value = JSON.stringify([provider, id, route?.base]);
-      models.set(value, { id, name, provider, value, kind, route });
+      const limit = object(model.limit) ? Number(model.limit.context) : 0;
+      const context = Number.isSafeInteger(limit) && limit > 0 ? limit : undefined;
+      models.set(value, { id, name, provider, value, kind, route, context });
     }
   }
   return [...models.values()].sort((a, b) => a.name.localeCompare(b.name));

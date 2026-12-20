@@ -1,13 +1,17 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { MoreHorizontal, PanelRight, PencilLine, Trash2, Eraser } from "lucide-react";
 import type { ProjectIcon, ProjectItem } from "../../types";
 import { ProjectIconMenu, ProjectTile, TokenRing } from "../ui/controls";
 import { useLang } from "../../app/i18n";
 
+type MenuView = "actions" | "clear" | "delete";
+
 export default function SessionHeader({
   project,
   title,
+  working,
   contextLabel,
+  contextRatio,
   panelOpen,
   onTogglePanel,
   onRenameSession,
@@ -17,7 +21,9 @@ export default function SessionHeader({
 }: {
   project: ProjectItem;
   title: string;
+  working: boolean;
   contextLabel: string;
+  contextRatio: number;
   panelOpen: boolean;
   onTogglePanel: () => void;
   onRenameSession: (title: string) => void;
@@ -26,28 +32,30 @@ export default function SessionHeader({
   onProjectStyleChange: (icon: ProjectIcon, color: string) => void;
 }) {
   const { t } = useLang();
-  const [menuOpen, setMenuOpen] = useState(false);
+  const [menu, setMenu] = useState<{ view: MenuView; left: number } | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(title);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const restoreFocus = useRef(false);
 
-  useEffect(() => {
-    if (editing) {
-      setDraft(title);
-      inputRef.current?.focus();
-      inputRef.current?.select();
+  useLayoutEffect(() => {
+    if (!editing && restoreFocus.current) {
+      restoreFocus.current = false;
+      trigger.current?.focus();
     }
-  }, [editing, title]);
+  }, [editing]);
 
-  const commitRename = () => {
-    const next = draft.trim();
-    setEditing(false);
-    if (next && next !== title) onRenameSession(next);
+  const closeMenu = () => {
+    setMenu(null);
+    trigger.current?.focus();
   };
 
   return (
-    <header className="session-head">
+    <header className="session-head" onKeyDown={event => {
+      if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
+      if (menu) closeMenu();
+      if (pickerOpen) setPickerOpen(false);
+    }}>
       <span className="proj-tile-wrap">
         <button
           type="button"
@@ -67,77 +75,92 @@ export default function SessionHeader({
           />
         )}
       </span>
-      <span className="crumb-proj">{project.name}</span>
+      <span className="crumb-proj" title={project.name}>{project.name}</span>
       <span className="crumb-sep">/</span>
       {editing ? (
         <input
-          ref={inputRef}
+          autoFocus
           className="rename-input"
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onBlur={commitRename}
+          defaultValue={title}
+          onFocus={event => event.currentTarget.select()}
+          onBlur={event => {
+            const next = event.currentTarget.value.trim();
+            setEditing(false);
+            if (next && next !== title) onRenameSession(next);
+          }}
           onKeyDown={(e) => {
-            if (e.key === "Enter") commitRename();
-            if (e.key === "Escape") setEditing(false);
+            if (e.nativeEvent.isComposing || (e.key !== "Escape" && e.key !== "Enter")) return;
+            e.preventDefault();
+            if (e.key === "Escape") e.currentTarget.value = title;
+            restoreFocus.current = true;
+            e.currentTarget.blur();
           }}
           aria-label={t("renameSession")}
         />
       ) : (
-        <span className="crumb-title">{title}</span>
+        <span className="crumb-title" title={title}>{title}</span>
       )}
       {!editing && (
-        <span className="head-menu-wrap">
+        <div className="head-menu-wrap" onBlur={event => {
+          if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setMenu(null);
+        }}>
           <button
+            ref={trigger}
             type="button"
             className="head-dots"
             aria-label={t("more")}
-            aria-expanded={menuOpen}
-            onClick={() => setMenuOpen((v) => !v)}
+            aria-expanded={!!menu}
+            onClick={e => setMenu(menu ? null : { view: "actions", left: e.currentTarget.offsetLeft })}
           >
             <MoreHorizontal size={15} />
           </button>
-          {menuOpen && (
+          {menu && (
             <>
-              <div className="drop-menu down head-menu">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    setEditing(true);
-                  }}
-                >
-                  <PencilLine size={14} />
-                  {t("rename")}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onClearSession();
-                  }}
-                >
-                  <Eraser size={14} />
-                  {t("clearMessages")}
-                </button>
-                <button
-                  type="button"
-                  className="danger"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onDeleteSession();
-                  }}
-                >
-                  <Trash2 size={14} />
-                  {t("deleteSession")}
-                </button>
+              <div className="drop-menu down head-menu" style={{
+                left: `clamp(8px, ${menu.left}px, 100% - var(--menu-width) - 8px)`,
+              }}>
+                {menu.view === "actions" ? (
+                  <>
+                    <button type="button" autoFocus onClick={() => {
+                      setMenu(null);
+                      setEditing(true);
+                    }}>
+                      <PencilLine size={14} />
+                      {t("rename")}
+                    </button>
+                    <button type="button" disabled={working} onClick={() => setMenu({ ...menu, view: "clear" })}>
+                      <Eraser size={14} />
+                      {t("clearMessages")}
+                    </button>
+                    <button type="button" disabled={working} className="danger"
+                      onClick={() => setMenu({ ...menu, view: "delete" })}>
+                      <Trash2 size={14} />
+                      {t("deleteSession")}
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <p role="alert">{t(menu.view === "clear" ? "confirmClearMessages" : "confirmDeleteSession")}</p>
+                    <div className="confirm-actions">
+                      <button type="button" autoFocus onClick={closeMenu}>{t("cancel")}</button>
+                      <button type="button" disabled={working} className="danger" onClick={() => {
+                        closeMenu();
+                        if (menu.view === "clear") onClearSession();
+                        else onDeleteSession();
+                      }}>
+                        {t(menu.view === "clear" ? "clearMessages" : "deleteSession")}
+                      </button>
+                    </div>
+                  </>
+                )}
               </div>
-              <div className="drop-backdrop" onClick={() => setMenuOpen(false)} />
+              <div className="drop-backdrop" onClick={closeMenu} />
             </>
           )}
-        </span>
+        </div>
       )}
       <div className="head-right">
-        <TokenRing label={contextLabel} />
+        <TokenRing label={contextLabel} ratio={contextRatio} />
         <button
           type="button"
           className={`head-icon${panelOpen ? " active" : ""}`}

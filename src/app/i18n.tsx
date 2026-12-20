@@ -11,6 +11,9 @@ export function loadLang(): Lang {
 
 const en = {
   newSession: "New session",
+  confirmClearMessages: "Permanently clear all messages?",
+  confirmDeleteSession: "Permanently delete this session and its draft?",
+  stoppedReply: "Response stopped.",
   searchSessions: "Search sessions",
   settings: "Settings",
   chats: "Chats",
@@ -171,6 +174,9 @@ type Strings = typeof en;
 
 const ru: Strings = {
   newSession: "Новая сессия",
+  confirmClearMessages: "Очистить переписку без возможности восстановления?",
+  confirmDeleteSession: "Удалить сессию вместе с черновиком без возможности восстановления?",
+  stoppedReply: "Ответ остановлен.",
   searchSessions: "Поиск сессий",
   settings: "Настройки",
   chats: "Чаты",

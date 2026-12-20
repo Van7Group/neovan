@@ -57,7 +57,9 @@ function finish(k: KeyRecord, m: ListedModel, res?: Response, usage?: ReplyUsage
 
 type Snapshot = { connections: Connection[]; saveFailed: boolean };
 type Listener = () => void;
-export type Outcome = "ok" | "unavailable" | "interrupted" | number;
+export type Outcome = "ok" | "unavailable" | "interrupted" | "cancelled" | number;
+
+const USER_STOP = "user-stop";
 
 // One source of truth for Settings, the composer and in-flight requests.
 // Apply each result to the current record by ID, never a captured array index.
@@ -68,8 +70,6 @@ export class ProviderStore {
   private running = 0;
   private sessions = new Map<string, string>();
   private active?: { id: string; controller: AbortController };
-
-  stopChat() { this.active?.controller.abort(); }
 
   snapshot = () => this.state;
   subscribe = (listener: Listener) => {
@@ -106,9 +106,16 @@ export class ProviderStore {
 
   remove(id: string) {
     this.queue.delete(id);
-    if (this.active?.id === id) this.active.controller.abort();
+    if (this.active?.id === id) this.cancel();
     this.commit(this.state.connections.filter(c => c.record.id !== id), true);
   }
+
+  cancel() {
+    this.active?.controller.abort(USER_STOP);
+  }
+
+  // Backwards-compatible name used by the stop button in App.
+  stopChat() { this.cancel(); }
 
   refresh(id?: string) {
     for (const c of this.state.connections) {
@@ -173,6 +180,7 @@ export class ProviderStore {
   }
 
   async chat(sid: string, value: string, keyId: string, history: ChatMessage[], onText: (text: string) => void): Promise<Outcome> {
+    if (this.active) return "unavailable";
     const session = this.sessions.get(sid) ?? crypto.randomUUID();
     this.sessions.set(sid, session);
     const pending = new Set(this.state.connections.map(c => c.record.id).filter(id => !keyId || id === keyId));
@@ -191,6 +199,7 @@ export class ProviderStore {
       const { protocol, base, output } = m.route;
       const req = buildRequest(protocol, m.id, history, output);
       const controller = new AbortController();
+      const { signal } = controller;
       this.active = { id, controller };
       const timeout = setTimeout(() => controller.abort(), 10 * MINUTE);
       let res: Response | undefined;
@@ -199,18 +208,33 @@ export class ProviderStore {
           method: "POST",
           headers: { ...req.headers, Authorization: "Bearer " + record.secret, "x-opencode-session": session },
           body: JSON.stringify(req.body),
-          signal: controller.signal,
+          signal,
         });
+        if (signal.aborted) {
+          void res.body?.cancel().catch(() => {});
+          signal.throwIfAborted();
+        }
         if (res.ok) {
-          const usage = await readReply(protocol, res, onText);
+          const usage = await readReply(protocol, res, text => {
+            // A buffered event can arrive after the user stops the stream.
+            signal.throwIfAborted();
+            onText(text);
+          });
+          signal.throwIfAborted();
           this.patch(id, c => ({ record: finish(c.record, m, res, usage) }));
           return "ok";
         }
         await res.body?.cancel().catch(() => {});
+        signal.throwIfAborted();
         this.patch(id, c => ({ record: finish(c.record, m, res) }));
         last = res.status;
         if (![401, 403, 429].includes(res.status) && res.status < 500) return last;
       } catch {
+        if (signal.reason === USER_STOP) {
+          // Count the attempt but don't mark the provider unavailable or failed.
+          this.patch(id, c => ({ record: { ...c.record, requests: c.record.requests + 1 } }));
+          return "cancelled";
+        }
         this.patch(id, c => ({ record: finish(c.record, m, res) }));
         // Never replay a turn after an ambiguous disconnect or a partial reply.
         return "interrupted";

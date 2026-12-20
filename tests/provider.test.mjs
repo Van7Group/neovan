@@ -44,7 +44,7 @@ test("catalog keeps all entries but permits only known chat protocols on trusted
   assert.notEqual(a.value, b.value);
   assert.equal(a.id, b.id);
   assert.equal(readCatalog({opencode:list(standard + ".other")})[0].route, undefined);
-  assert.equal(readCatalog({opencode:list(standard, "demo-free")})[0].route, undefined);
+  assert.equal(readCatalog({opencode:list(standard, "demo-free")})[0].route.base, standard);
   assert.equal(readCatalog({opencode:list(go)})[0].route, undefined);
   assert.equal(readCatalog({opencode:{models:{x:{type:"image"}}}})[0].kind, "image");
   const custom = base + "custom/conn_demo";
@@ -173,4 +173,79 @@ test("interrupted response is not replayed and late stats do not overwrite setti
   assert.equal(await pending,"interrupted");
   assert.deepEqual(rows().map(c=>c.record.requests),[1,0,0]);
   assert.equal(rows()[0].record.failures,1);
+});
+
+test("stopping before headers doesn't trigger a retry, a cooldown or a duplicate send", async () => {
+  let calls = 0;
+  let firstSignal;
+  globalThis.fetch = async (url, init) => {
+    if (url === CATALOG) return Response.json(catalog);
+    if (++calls > 1) return reply();
+    firstSignal = init.signal;
+    return new Promise((_, reject) => {
+      init.signal.addEventListener("abort", () => reject(init.signal.reason), { once: true });
+    });
+  };
+  store.add("first"); store.add("second"); await wait();
+  const value = rows()[0].models[0].value;
+  const id = rows()[0].record.id;
+  const pending = store.chat("s", value, "", [], () => {});
+  assert.equal(await store.chat("s", value, "", [], () => {}), "unavailable");
+  store.cancel();
+  store.cancel();
+  assert.equal(firstSignal.aborted, true);
+  assert.equal(await pending, "cancelled");
+  assert.equal(calls, 1);
+  assert.deepEqual(rows().map(c => c.record.requests), [1, 0]);
+  const record = rows()[0].record;
+  assert.equal(record.cooldownUntil, 0);
+  assert.equal(record.disabled, false);
+  assert.equal(record.failures ?? 0, 0);
+  assert.equal(record.successes ?? 0, 0);
+  assert.equal(await store.chat("s", value, id, [], () => {}), "ok");
+  assert.equal(calls, 2);
+});
+
+test("stopping mid-stream keeps the partial reply and ignores buffered events", async () => {
+  const replies = [];
+  const encode = text => 'data: ' + JSON.stringify({choices:[{delta:{content:text}}]}) + '\n\n';
+  let calls = 0;
+  globalThis.fetch = async (url, init) => {
+    if (url === CATALOG) return Response.json(catalog);
+    calls++;
+    return new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(encode("first") + encode("second")));
+        init.signal.addEventListener("abort", () => controller.error(init.signal.reason), { once: true });
+      },
+    }));
+  };
+  store.add("first"); store.add("second"); await wait();
+  const result = await store.chat("s", rows()[0].models[0].value, "", [], text => {
+    replies.push(text);
+    store.cancel();
+  });
+  assert.equal(result, "cancelled");
+  assert.deepEqual(replies, ["first"]);
+  assert.equal(calls, 1);
+  assert.equal(rows()[0].record.failures ?? 0, 0);
+  assert.equal(rows()[0].record.cooldownUntil, 0);
+});
+
+test("a late 429 after removing the active key can't block or retry on another key", async () => {
+  let respond;
+  let calls = 0;
+  globalThis.fetch = async url => {
+    if (url === CATALOG) return Response.json(catalog);
+    if (++calls > 1) return reply();
+    return new Promise(resolve => { respond = resolve; });
+  };
+  store.add("first"); store.add("second"); await wait();
+  const pending = store.chat("s", rows()[0].models[0].value, "", [], () => {});
+  store.remove(rows()[0].record.id);
+  respond(new Response(null, { status: 429 }));
+  assert.equal(await pending, "cancelled");
+  assert.equal(calls, 1);
+  assert.equal(rows().length, 1);
+  assert.equal(rows()[0].record.requests, 0);
 });

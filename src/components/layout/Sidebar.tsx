@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { FolderOpen, MessageSquare, Plus, Search, Settings as SettingsIcon, SquarePen, X } from "lucide-react";
+import { useEffect, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { Eraser, FolderOpen, MessageSquare, Palette, PencilLine, Plus, Search, Settings as SettingsIcon, SquarePen, Trash2, X } from "lucide-react";
 import type { ProjectIcon, ProjectItem } from "../../types";
 import { ProjectIconMenu, ProjectTile } from "../ui/controls";
 import { useLang } from "../../app/i18n";
@@ -13,7 +13,16 @@ interface SidebarProps {
   onOpenSession: (project: ProjectItem, sessionId: string) => void;
   onOpenSettings: () => void;
   onProjectStyleChange: (projectId: string, icon: ProjectIcon, color: string) => void;
+  onNewSessionInProject: (projectId: string) => void;
+  onRenameProject: (projectId: string, name: string) => void;
+  onRenameSession: (projectId: string, sessionId: string, title: string) => void;
+  onClearSession: (sessionId: string) => void;
+  onDeleteSession: (projectId: string, sessionId: string) => void;
 }
+
+type CtxMenu =
+  | { x: number; y: number; kind: "project"; pid: string }
+  | { x: number; y: number; kind: "session"; pid: string; sid: string };
 
 export default function Sidebar({
   projects,
@@ -24,12 +33,53 @@ export default function Sidebar({
   onOpenSession,
   onOpenSettings,
   onProjectStyleChange,
+  onNewSessionInProject,
+  onRenameProject,
+  onRenameSession,
+  onClearSession,
+  onDeleteSession,
 }: SidebarProps) {
   const { t, lang } = useLang();
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [pickerFor, setPickerFor] = useState<string | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<CtxMenu | null>(null);
+  const [confirmKind, setConfirmKind] = useState<"clear" | "delete" | null>(null);
+  const [renamingProject, setRenamingProject] = useState<string | null>(null);
+  const [renamingSession, setRenamingSession] = useState<{ pid: string; sid: string } | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+
+  const closeCtx = () => {
+    setCtxMenu(null);
+    setConfirmKind(null);
+  };
+
+  useEffect(() => {
+    if (!ctxMenu) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") closeCtx(); };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("resize", closeCtx);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", closeCtx);
+    };
+  }, [ctxMenu]);
+
+  const openCtx = (e: ReactMouseEvent, menu: CtxMenu) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setPickerFor(null);
+    setConfirmKind(null);
+    setCtxMenu(menu);
+  };
+
+  const commitRenameSession = () => {
+    if (!renamingSession) return;
+    const value = renameDraft.trim();
+    if (value) onRenameSession(renamingSession.pid, renamingSession.sid, value);
+    setRenamingSession(null);
+  };
 
   const [creating, setCreating] = useState(false);
   useEffect(() => {
@@ -107,7 +157,8 @@ export default function Sidebar({
         {q && !visible.length && <div className="palette-empty">{t("noMatches")}</div>}
         {visible.map((p) => (
           <div key={p.id}>
-            <div className="proj-head">
+            <div className="proj-head"
+              onContextMenu={(e) => openCtx(e, { x: e.clientX, y: e.clientY, kind: "project", pid: p.id })}>
               <span className="proj-tile-wrap">
                 <button
                   type="button"
@@ -135,14 +186,42 @@ export default function Sidebar({
                 {p.name}
               </button>
             </div>
+            {renamingProject === p.id && (
+              <ProjectForm
+                name={p.name}
+                onSave={(name) => { onRenameProject(p.id, name); setRenamingProject(null); }}
+                onCancel={() => setRenamingProject(null)}
+              />
+            )}
             {!collapsed[p.id] && (
               <div className="proj-sessions">
-                {p.sessions.map((s) => (
+                {p.sessions.map((s) => renamingSession?.sid === s.id ? (
+                  <form
+                    key={s.id}
+                    className="session-row session-rename"
+                    onSubmit={(e) => { e.preventDefault(); commitRenameSession(); }}
+                    onBlur={(e) => {
+                      if (!e.currentTarget.contains(e.relatedTarget as Node)) commitRenameSession();
+                    }}
+                  >
+                    <span className="session-ico">
+                      <MessageSquare size={12} />
+                    </span>
+                    <input
+                      autoFocus
+                      value={renameDraft}
+                      onChange={(e) => setRenameDraft(e.target.value)}
+                      onKeyDown={(e) => { if (e.key === "Escape") setRenamingSession(null); }}
+                      aria-label={t("renameSession")}
+                    />
+                  </form>
+                ) : (
                   <button
                     key={s.id}
                     type="button"
                     className={`session-row${s.id === activeSessionId ? " active" : ""}`}
                     onClick={() => onOpenSession(p, s.id)}
+                    onContextMenu={(e) => openCtx(e, { x: e.clientX, y: e.clientY, kind: "session", pid: p.id, sid: s.id })}
                   >
                     <span className="session-ico">
                       <MessageSquare size={12} />
@@ -155,6 +234,80 @@ export default function Sidebar({
           </div>
         ))}
       </div>
+
+      {ctxMenu && (
+        <>
+          <div className="ctx-backdrop" onClick={closeCtx}
+            onContextMenu={(e) => { e.preventDefault(); closeCtx(); }} />
+          <div
+            className="ctx-menu"
+            role="menu"
+            style={{
+              left: Math.min(ctxMenu.x, window.innerWidth - 230),
+              top: Math.min(ctxMenu.y, window.innerHeight - 280),
+            }}
+            onContextMenu={(e) => e.preventDefault()}
+          >
+            {ctxMenu.kind === "project" ? (
+              <>
+                <button type="button" onClick={() => { onNewSessionInProject(ctxMenu.pid); closeCtx(); }}>
+                  <SquarePen size={14} />
+                  {t("newSession")}
+                </button>
+                <button type="button" onClick={() => { setRenamingProject(ctxMenu.pid); closeCtx(); }}>
+                  <PencilLine size={14} />
+                  {t("rename")}
+                </button>
+                <button type="button" onClick={() => { setPickerFor(ctxMenu.pid); closeCtx(); }}>
+                  <Palette size={14} />
+                  {t("changeProjectIcon")}
+                </button>
+              </>
+            ) : confirmKind ? (
+              <>
+                <p role="alert">
+                  {t(confirmKind === "clear" ? "confirmClearMessages" : "confirmDeleteSession")}
+                </p>
+                <div className="confirm-actions">
+                  <button type="button" onClick={() => setConfirmKind(null)}>{t("cancel")}</button>
+                  <button
+                    type="button"
+                    className="danger"
+                    onClick={() => {
+                      if (ctxMenu.kind !== "session") return;
+                      if (confirmKind === "clear") onClearSession(ctxMenu.sid);
+                      else onDeleteSession(ctxMenu.pid, ctxMenu.sid);
+                      closeCtx();
+                    }}
+                  >
+                    {t(confirmKind === "clear" ? "clearMessages" : "deleteSession")}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <button type="button" onClick={() => {
+                  const title = projects.find((p) => p.id === ctxMenu.pid)?.sessions.find((s) => s.id === ctxMenu.sid)?.title ?? "";
+                  setRenameDraft(title);
+                  setRenamingSession({ pid: ctxMenu.pid, sid: ctxMenu.sid });
+                  closeCtx();
+                }}>
+                  <PencilLine size={14} />
+                  {t("rename")}
+                </button>
+                <button type="button" onClick={() => setConfirmKind("clear")}>
+                  <Eraser size={14} />
+                  {t("clearMessages")}
+                </button>
+                <button type="button" className="danger" onClick={() => setConfirmKind("delete")}>
+                  <Trash2 size={14} />
+                  {t("deleteSession")}
+                </button>
+              </>
+            )}
+          </div>
+        </>
+      )}
     </aside>
   );
 }
