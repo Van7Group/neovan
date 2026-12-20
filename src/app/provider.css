@@ -45,3 +45,22 @@
 .pv-usage summary { display: flex; align-items: center; gap: 6px; cursor: pointer; padding-top: 10px; font-size: 12px; }
 .pv-usage details[open] summary svg { transform: rotate(180deg); }
 .pv-usage .pv-stats { margin-bottom: 0; }
+.pv-charts { display: grid; grid-template-columns: 118px 1fr; gap: 18px; align-items: start; margin: 14px 0 4px; }
+.pv-donut { position: relative; width: 96px; text-align: center; }
+.pv-donut svg { display: block; }
+.pv-donut-num {
+  position: absolute; top: 0; left: 0; width: 96px; height: 96px;
+  display: grid; place-items: center; padding-bottom: 18px;
+  font-size: 17px; font-weight: 650; color: var(--text);
+}
+.pv-donut-label { display: block; margin-top: 5px; font-size: 11.5px; color: var(--dim); }
+.pv-bars { display: flex; flex-direction: column; gap: 11px; padding-top: 4px; }
+.pv-bar-row { display: grid; grid-template-columns: 118px 1fr 72px; gap: 12px; align-items: center; font-size: 12.5px; color: var(--dim); }
+.pv-bar-row b { text-align: right; color: var(--text); font-weight: 600; font-size: 13px; }
+.pv-track { height: 10px; border-radius: 5px; background: var(--border2); overflow: hidden; display: flex; }
+.pv-fill { height: 100%; min-width: 0; transition: width .25s ease; }
+.pv-fill.ok { background: #77c59c; }
+.pv-fill.bad { background: #d96a5a; }
+.pv-fill.warn { background: #e8a33d; }
+.pv-fill.in { background: #5b8dd9; }
+.pv-fill.out { background: #9a6ee8; }

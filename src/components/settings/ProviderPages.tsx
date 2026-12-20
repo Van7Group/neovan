@@ -65,7 +65,7 @@ function KeyState({ c, now }: { c: Connection; now: number }) {
   const { time, problem } = useFormat();
   const { record: k, catalogError, models } = c;
   const ok = models?.some(m => available(c, m, now));
-  const label = k.disabled ? t("keyDisabled") + " · 401"
+  const label = k.disabled ? t("keyDisabled") + " (401)"
     : catalogError === 403 ? t("readDenied")
     : catalogError !== undefined ? t("checkFailed", { error: problem(catalogError) })
     : !models ? t("checking")
@@ -115,7 +115,7 @@ export function KeysPage({ provider, onLimits }: { provider: Provider; onLimits:
             <div className="info">
               <div className="pv-line">{keyLabel(c.record, i)} <KeyState c={c} now={now} /></div>
               <div className="pv-muted">
-                {c.models && t("modelsCount", { count: c.models.length }) + " · "}
+                {c.models ? t("modelsCount", { count: c.models.length }) + ", " : null}
                 {c.checkedAt ? t("checked", { time: time(c.checkedAt) }) : t("keyAdded", { date: time(c.record.addedAt) })}
               </div>
             </div>
@@ -152,7 +152,7 @@ export function ModelsPage({ provider, onAdd, variant, onVariantChange }: Props 
           <span className="info name">{t("defaultModel")}</span>
           <select className="set-select" value={selected?.value ?? ""} onChange={e => selectModel(e.target.value)}>
             <option value="" disabled>{t(models.length ? "chooseModel" : provider.loading ? "checking" : "noModels")}</option>
-            {models.map(m => <option key={m.value} value={m.value} disabled={!m.ready}>{m.name} · {sourceName(m)}{!m.ready && " · " + t("unavailable")}</option>)}
+            {models.map(m => <option key={m.value} value={m.value} disabled={!m.ready}>{m.name} ({sourceName(m)}){!m.ready && ", " + t("unavailable")}</option>)}
           </select>
         </label>
         <label className="set-row">
@@ -163,7 +163,7 @@ export function ModelsPage({ provider, onAdd, variant, onVariantChange }: Props 
         </label>
       </div>
       <div className="pv-line pv-toolbar">
-        <strong>{t("catalog")} · {catalog.size}</strong>
+        <strong>{t("catalog")} ({catalog.size})</strong>
         <Refresh provider={provider} id={keyId} />
       </div>
       <p className="pv-muted">{t("catalogHint")}</p>
@@ -176,8 +176,8 @@ export function ModelsPage({ provider, onAdd, variant, onVariantChange }: Props 
           const ready = models.find(opt => opt.value === m.value)?.ready ?? 0;
           return <button className="pv-model" key={m.value} disabled={!ready}
             aria-pressed={m.value === selected?.value} onClick={() => selectModel(m.value)}>
-            <span>{m.name}<small>{m.id} · {sourceName(m)}</small></span>
-            <small>{m.route ? t("availableKeys", { count: ready }) : t("notForChat") + " · " + m.kind}</small>
+            <span>{m.name}<small>{m.id} ({sourceName(m)})</small></span>
+            <small>{m.route ? t("availableKeys", { count: ready }) : t("notForChat") + ", " + m.kind}</small>
             {m.value === selected?.value && <Check size={15} />}
           </button>;
         })}
@@ -186,32 +186,67 @@ export function ModelsPage({ provider, onAdd, variant, onVariantChange }: Props 
   </>;
 }
 
-function Stats({ rows }: { rows: Connection[] }) {
+function UsageCharts({ rows }: { rows: Connection[] }) {
   const { t } = useLang();
   const { number } = useFormat();
   const sum = (field: "requests" | "failures" | "limited" | "input" | "output" | "successes") => {
     const values = rows.map(c => c.record[field]).filter(x => x !== undefined);
-    return values.length ? values.reduce((n, x) => n + x, 0) : undefined;
+    return values.length ? values.reduce((n, x) => n + x, 0) : 0;
   };
-  const metrics = [
-    [t("requests"), number(sum("requests"))],
-    [t("successes"), number(sum("successes") ?? 0)],
-    [t("failed"), number(sum("failures") ?? 0)],
-    [t("hits"), number(sum("limited") ?? 0)],
-    [t("inputTokens"), number(sum("input"))],
-    [t("outputTokens"), number(sum("output"))],
-  ];
-  return <dl className="pv-stats">{metrics.map(([label, value]) =>
-    <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>;
+  const requests = sum("requests");
+  const successes = sum("successes");
+  const failures = sum("failures");
+  const limited = sum("limited");
+  const input = sum("input");
+  const output = sum("output");
+  const finished = successes + failures;
+  const rate = finished > 0 ? successes / finished : 0;
+  const ratio = (value: number, of: number) => (of > 0 ? Math.round((value / of) * 100) : 0);
+  const tokensMax = Math.max(input, output, 1);
+  const circumference = 2 * Math.PI * 34;
+  const bar = (label: string, value: number, width: number, fill: string) => (
+    <div className="pv-bar-row" key={label}>
+      <span>{label}</span>
+      <span className="pv-track"><span className={`pv-fill ${fill}`} style={{ width: `${width}%` }} /></span>
+      <b>{number(value)}</b>
+    </div>
+  );
+  return <div className="pv-charts">
+    <div className="pv-donut" role="img" aria-label={`${t("successRate")}: ${ratio(successes, finished)}%`}>
+      <svg width="96" height="96" viewBox="0 0 96 96" aria-hidden="true">
+        <circle cx="48" cy="48" r="34" fill="none" stroke="var(--border2)" strokeWidth="10" />
+        <circle cx="48" cy="48" r="34" fill="none" stroke="#77c59c" strokeWidth="10" strokeLinecap="round"
+          strokeDasharray={circumference} strokeDashoffset={circumference * (1 - rate)}
+          transform="rotate(-90 48 48)" />
+      </svg>
+      <span className="pv-donut-num">{ratio(successes, finished)}%</span>
+      <span className="pv-donut-label">{t("successRate")}</span>
+    </div>
+    <div className="pv-bars">
+      <div className="pv-bar-row">
+        <span>{t("requests")}</span>
+        <span className="pv-track">
+          <span className="pv-fill ok" style={{ width: `${ratio(successes, requests)}%` }} />
+          <span className="pv-fill bad" style={{ width: `${ratio(failures, requests)}%` }} />
+        </span>
+        <b>{number(requests)}</b>
+      </div>
+      {bar(t("successes"), successes, ratio(successes, finished), "ok")}
+      {bar(t("failed"), failures, ratio(failures, finished), "bad")}
+      {bar(t("hits"), limited, ratio(limited, requests), "warn")}
+      {bar(t("inputTokens"), input, Math.round((input / tokensMax) * 100), "in")}
+      {bar(t("outputTokens"), output, Math.round((output / tokensMax) * 100), "out")}
+    </div>
+  </div>;
 }
 
 function Remaining({ rate, label, now }: { rate?: Rate; label: string; now: number }) {
   const { t } = useLang();
   const { time, number } = useFormat();
   if (!rate || (rate.resetsAt && rate.resetsAt <= now)) return null;
-  return <div className="pv-muted">{label} · {number(rate.remaining)}
+  return <div className="pv-muted">{label}: {number(rate.remaining)}
     {rate.limit && " / " + number(rate.limit)}
-    {rate.resetsAt && " · " + t("reset", { time: time(rate.resetsAt) })}</div>;
+    {rate.resetsAt && ", " + t("reset", { time: time(rate.resetsAt) })}</div>;
 }
 
 export function LimitsPage({ provider, onAdd }: Props) {
@@ -231,7 +266,7 @@ export function LimitsPage({ provider, onAdd }: Props) {
       </div>
       <section className="set-group pv-overview">
         <strong>{t("usageSummary")}</strong>
-        <Stats rows={rows} />
+        <UsageCharts rows={rows} />
         <p className="pv-muted">{t("usageHint")}</p>
       </section>
       {rows.map(c => {
@@ -242,13 +277,13 @@ export function LimitsPage({ provider, onAdd }: Props) {
             <KeyState c={c} now={now} />
           </div>
           {!!k.lastRequestAt && <div className="pv-muted">
-            {t("lastCall")} · {time(k.lastRequestAt)} · {k.lastModel} · {problem(k.lastStatus ?? 0)}
+            {t("lastCall")}, {time(k.lastRequestAt)}, {k.lastModel}, {problem(k.lastStatus ?? 0)}
           </div>}
           <Remaining rate={k.requestRate} label={t("leftRequests")} now={now} />
           <Remaining rate={k.tokenRate} label={t("leftTokens")} now={now} />
           {rows.length > 1 && <details>
-            <summary>{t("requests")} · {k.requests} <ChevronDown size={14} /></summary>
-            <Stats rows={[c]} />
+            <summary>{t("requests")}: {k.requests} <ChevronDown size={14} /></summary>
+            <UsageCharts rows={[c]} />
           </details>}
         </section>;
       })}

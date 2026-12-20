@@ -1,12 +1,36 @@
 import {
   BookOpen,
+  Briefcase,
+  Bug,
+  Camera,
   ChartColumn,
   Check,
   ChevronDown,
+  Cloud,
+  Compass,
+  Cpu,
+  Database,
+  FlaskConical,
   Folder,
   FolderCode,
+  Gem,
+  GitBranch,
   Globe,
+  GraduationCap,
+  Hammer,
+  Heart,
+  Layers,
+  Leaf,
+  Lightbulb,
+  Music,
+  Palette,
+  Rocket,
+  Server,
   SquareTerminal,
+  Star,
+  Target,
+  Wrench,
+  Zap,
   type LucideIcon,
 } from "lucide-react";
 import type { ProjectIcon } from "../../types";
@@ -19,6 +43,30 @@ const PROJECT_ICONS: Record<ProjectIcon, LucideIcon> = {
   folder: Folder,
   book: BookOpen,
   chart: ChartColumn,
+  rocket: Rocket,
+  star: Star,
+  zap: Zap,
+  cpu: Cpu,
+  database: Database,
+  server: Server,
+  cloud: Cloud,
+  "git-branch": GitBranch,
+  bug: Bug,
+  wrench: Wrench,
+  palette: Palette,
+  camera: Camera,
+  music: Music,
+  briefcase: Briefcase,
+  "graduation-cap": GraduationCap,
+  lightbulb: Lightbulb,
+  target: Target,
+  gem: Gem,
+  layers: Layers,
+  compass: Compass,
+  leaf: Leaf,
+  hammer: Hammer,
+  flask: FlaskConical,
+  heart: Heart,
 };
 
 /** Big friendly project tile: solid brand color with a white icon. */
@@ -77,11 +125,11 @@ export function ProjectIconMenu({
               key={id}
               type="button"
               className={`proj-pick-icon${id === icon ? " active" : ""}`}
-              aria-label={id}
+              aria-label={id.replaceAll("-", " ")}
               aria-pressed={id === icon}
               onClick={() => onPick(id, color)}
             >
-              <ProjectTile icon={id} color={color} size={30} />
+              <ProjectTile icon={id} color={color} size={28} />
             </button>
           ))}
         </div>

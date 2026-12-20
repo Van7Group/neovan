@@ -45,7 +45,7 @@ export default function Composer({
   const { t } = useLang();
   const { models, selected, connections, loading } = provider;
   const [query, setQuery] = useState("");
-  const modelName = selected ? selected.name + " · " + sourceName(selected) + (selected.ready ? "" : " · " + t("unavailable"))
+  const modelName = selected ? selected.name + " (" + sourceName(selected) + ")" + (selected.ready ? "" : ", " + t("unavailable"))
     : t(!connections.length ? "missingKey" : models.length ? "chooseModel" : loading ? "checking" : "noModels");
   const matches = models.filter(m =>
     [m.id, m.name, sourceName(m)].join(" ").toLowerCase().includes(query.trim().toLowerCase())
@@ -198,7 +198,7 @@ export default function Composer({
                       provider.selectModel(m.value); setMenu(null); taRef.current?.focus();
                     }}>
                       <span>{m.name}</span>
-                      <small>{sourceName(m)}{!m.ready && " · " + t("unavailable")}</small>
+                      <small>{sourceName(m)}{!m.ready && ", " + t("unavailable")}</small>
                       {m.value === selected?.value && <Check size={14} />}
                     </button>
                   ))}

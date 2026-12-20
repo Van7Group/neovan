@@ -82,7 +82,7 @@ export async function runAgent(o: Options): Promise<Outcome> {
       show(reply || (o.ru ? "Пустой ответ модели." : "Empty model response."));
       return "ok";
     }
-    const label = action.tool === "run" ? "PowerShell" : action.tool + " · " + action.path;
+    const label = action.tool === "run" ? "PowerShell" : action.tool + ": " + action.path;
     if (!o.build && !["read", "list"].includes(action.tool)) {
       show(o.ru ? "Для изменений и команд выберите Build." : "Switch to Build to edit or run commands.");
       return "ok";
@@ -105,7 +105,7 @@ export async function runAgent(o: Options): Promise<Outcome> {
         if (action.tool === "run" && !await o.approve({ kind: "run", label, text: action.command })) return stop();
         if (o.stopped()) return stop();
         output = await o.perform(action) ?? "File not found";
-        if (action.tool === "run") log.push(label + " · " + output.split("\n")[0]);
+        if (action.tool === "run") log.push(label + ": " + output.split("\n")[0]);
         if (o.stopped() || !await o.approve({ kind: "share", label, text: output })) return stop();
         if (action.tool !== "run") log.push("✓ " + label);
       }

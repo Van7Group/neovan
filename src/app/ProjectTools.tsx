@@ -42,7 +42,7 @@ export function useApproval() {
       {prompt.kind === "run" && <p>{ru
         ? "PowerShell получит права вашей учётной записи, включая доступ вне проекта."
         : "PowerShell runs with your account permissions, including access outside the project."}</p>}
-      {prompt.kind === "share" && <p>{prompt.model} · {ru
+      {prompt.kind === "share" && <p>{prompt.model}, {ru
         ? "Проверьте вывод на наличие личных данных и ключей."
         : "Check for private data and secrets before sharing."}</p>}
       <div className="preview-scroll">

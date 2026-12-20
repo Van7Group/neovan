@@ -280,7 +280,7 @@ export default function SettingsDialog({
                   <p className="sub">{t("projectsSub")}</p>
                   {editingProject === "new"
                     ? <ProjectForm onSave={onCreateProject} onCancel={() => setEditingProject("")} />
-                    : <button className="set-btn" onClick={() => setEditingProject("new")}>{t("newProject")}</button>}
+                    : <button className="set-btn" style={{ marginBottom: 14 }} onClick={() => setEditingProject("new")}>{t("newProject")}</button>}
                   <div className="set-group">
                     {projects.map((p) => editingProject === p.id
                       ? <ProjectForm key={p.id} name={p.name} onCancel={() => setEditingProject("")}

@@ -230,7 +230,8 @@ svg { flex: none; }
 .set-row .info { flex: 1; min-width: 0; }
 .set-row .name { font-size: 13.5px; }
 .set-row .desc { font-size: 12px; color: var(--faint); margin-top: 2px; }
-.set-row .set-btn + .set-btn { margin-left: 10px; }
+.set-row .set-btn + .set-btn { margin-left: 16px; }
+.settings-scroll .project-form { margin-bottom: 14px; }
 .ctx-backdrop { position: fixed; inset: 0; z-index: 115; }
 .ctx-menu {
   position: fixed; z-index: 120; min-width: 215px;
@@ -353,7 +354,7 @@ svg { flex: none; }
 }
 .proj-menu-backdrop { position: fixed; inset: 0; z-index: 65; }
 .proj-menu {
-  position: absolute; left: 0; top: 34px; z-index: 70; width: 216px;
+  position: absolute; left: 0; top: 34px; z-index: 70; width: 232px;
   background: var(--bubble); border: 1px solid var(--border2); border-radius: 12px;
   padding: 10px; box-shadow: 0 14px 36px rgba(0,0,0,.5);
 }

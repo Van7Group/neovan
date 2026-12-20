@@ -4,7 +4,12 @@ export interface SessionItem {
   letter: string;
 }
 
-export type ProjectIcon = "code" | "globe" | "terminal" | "folder" | "book" | "chart";
+export type ProjectIcon =
+  | "code" | "globe" | "terminal" | "folder" | "book" | "chart"
+  | "rocket" | "star" | "zap" | "cpu" | "database" | "server" | "cloud"
+  | "git-branch" | "bug" | "wrench" | "palette" | "camera" | "music"
+  | "briefcase" | "graduation-cap" | "lightbulb" | "target" | "gem"
+  | "layers" | "compass" | "leaf" | "hammer" | "flask" | "heart";
 
 export interface ProjectItem {
   root?: string;
