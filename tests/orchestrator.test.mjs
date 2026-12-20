@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { orchestrate } from "../src/app/orchestrator.ts";
+import { orchestrate, conflicts } from "../src/app/orchestrator.ts";
 
 const jobs = Array.from({length:4}, (_, i) => ({title:String(i), task:"Investigate " + i}));
 const reply = text => ({outcome:"ok",text});
@@ -11,7 +11,7 @@ function scenario(overrides = {}) {
     request:"Check price", stopped:()=>false,
     progress:s=>states.push(s),
     plan:async()=>reply(JSON.stringify({jobs})),
-    explore:async(slot,job)=>{ calls.push([slot,job.title]); return reply("report " + job.title); },
+    work:async(slot,job)=>{ calls.push([slot,job.title]); return reply("report " + job.title); },
     review:async prompt=>{reviews.push(prompt); return "ok";},
     cancel:()=>cancellations.push(1),
     ...overrides,
@@ -21,7 +21,7 @@ function scenario(overrides = {}) {
 
 test("two independent workers reuse slots, retain snapshots and bound reports", async()=>{
   const pending = new Map();
-  const s = scenario({explore:(slot,job)=>new Promise(resolve=>{
+  const s = scenario({work:(slot,job)=>new Promise(resolve=>{
     pending.set(job.title, {slot,resolve});
     job.title="mutated";
   })});
@@ -48,7 +48,7 @@ test("two independent workers reuse slots, retain snapshots and bound reports", 
 });
 test("429 cancels siblings and drains late replies without publishing success", async()=>{
   const slots=[];
-  const s=scenario({explore:async slot=>{
+  const s=scenario({work:async slot=>{
     slots.push(slot);
     if(slot===1) return {outcome:429,text:""};
     await tick();
@@ -67,15 +67,62 @@ test("invalid plans and empty worker replies fail closed", async()=>{
     assert.deepEqual(s.calls,[]);
     assert.deepEqual(s.reviews,[]);
   }
-  assert.equal(await scenario({explore:async()=>reply(" ")}).run,"localError");
+  assert.equal(await scenario({work:async()=>reply(" ")}).run,"localError");
 });
 test("stop, rejected worker and failed review cannot produce success",async()=>{
   let stopped=false;
-  const s=scenario({stopped:()=>stopped,explore:async()=>{stopped=true;return reply("late")}});
+  const s=scenario({stopped:()=>stopped,work:async()=>{stopped=true;return reply("late")}});
   assert.equal(await s.run,"cancelled");
   assert.equal(s.reviews.length,0);
-  assert.equal(await scenario({explore:async()=>{throw Error("failure")}}).run,"localError");
+  assert.equal(await scenario({work:async()=>{throw Error("failure")}}).run,"localError");
   const review=scenario({review:async()=>429});
   assert.equal(await review.run,429);
   assert.equal(review.states.at(-1).phase,"failed");
+});
+
+const edit=(title,files)=>({title,kind:"edit",files,task:"Change "+title});
+const planned=list=>({plan:async()=>reply(JSON.stringify({jobs:list}))});
+test("edit jobs with overlapping files never run together, disjoint ones do",async()=>{
+  const running=new Set(), seen=[]; let peak=0;
+  const s=scenario({...planned([edit("a",["src/App.tsx"]),edit("b",["SRC/"]),edit("c",["docs/guide.md"]),{title:"d",task:"read"}]),
+    work:async(slot,job)=>{
+      running.add(job.title); seen.push([...running].sort().join(""));
+      peak=Math.max(peak,running.size);
+      await tick(); await tick();
+      assert.ok(!(running.has("a")&&running.has("b")),"overlapping edits ran together");
+      running.delete(job.title);
+      return reply("done "+job.title+" "+job.files);
+    }});
+  assert.equal(await s.run,"ok");
+  assert.equal(peak,2);
+  assert.deepEqual(s.states.at(-1).jobs.map(j=>j.status),["done","done","done","done"]);
+  assert.deepEqual(s.states.at(-1).jobs.map(j=>j.kind),["edit","edit","edit","explore"]);
+  assert.match(s.reviews[0],/"kind":"edit"/);
+  assert.equal(s.cancellations.length,0);
+});
+test("a waiting worker is released when its blocker fails",async()=>{
+  const s=scenario({...planned([edit("a",["x"]),edit("b",["x/y.txt"])]),
+    work:async(slot,job)=>{ await tick(); return job.title==="a"?{outcome:"localError",text:""}:reply("late"); }});
+  assert.equal(await s.run,"localError");
+  assert.deepEqual(s.states.at(-1).jobs.map(j=>j.status),["failed","cancelled"]);
+  assert.equal(s.reviews.length,0);
+});
+test("edit scopes are normalised and unsafe paths fail the whole plan",async()=>{
+  const ok=scenario({...planned([edit("a",["./src\\a.ts","src/a.ts/","docs/"])])});
+  assert.equal(await ok.run,"ok");
+  assert.deepEqual(ok.states.at(-1).jobs[0].files,["src/a.ts","docs"]);
+  const bad=["../x","/etc/x","C:/x","src/*.ts","a/../b","","a//b",".git/x"].slice(0,7);
+  for(const file of bad){
+    const s=scenario({...planned([edit("a",[file])])});
+    assert.equal(await s.run,"localError",file);
+    assert.deepEqual(s.calls,[]);
+  }
+  for(const list of [[],Array.from({length:11},(_,i)=>"f"+i),"x",undefined]){
+    const s=scenario({...planned([{title:"a",kind:"edit",files:list,task:"t"}])});
+    assert.equal(await s.run,"localError");
+  }
+  assert.equal(await scenario({...planned([{title:"a",kind:"shell",task:"t"}])}).run,"localError");
+  assert.ok(conflicts({kind:"edit",files:["a/b"]},{kind:"edit",files:["A"]}));
+  assert.ok(!conflicts({kind:"edit",files:["a/b"]},{kind:"edit",files:["a/bc"]}));
+  assert.ok(!conflicts({kind:"explore",files:[]},{kind:"edit",files:["a"]}));
 });

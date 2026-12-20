@@ -179,8 +179,8 @@ export default function Composer({
               <Plus size={17} />
             </button>
             {agent === "Orchestrator" && <div className="team-hint">{ru
-              ? "До двух агентов изучат файлы. Основной агент проверит выводы и запросит разрешение на действия. Расход лимита выше."
-              : "Up to two agents inspect files. The lead checks findings and asks before actions. Uses extra requests."}</div>}
+              ? "До двух агентов параллельно читают и правят заявленные файлы. Основной агент проверит результат и запросит разрешение на команды. Расход лимита выше."
+              : "Up to two agents read and edit their assigned files in parallel. The lead checks the result and asks before commands. Uses extra requests."}</div>}
             {hasSource && <button type="button" className="connection-chip" onClick={openProviders} title={t("providers")}>
               {provider.local ? provider.profile ? "ACP #" + provider.profile : "ACP" : "API"}
             </button>}

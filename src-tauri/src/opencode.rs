@@ -2,7 +2,7 @@ use serde_json::{json, Value};
 use std::{
     env, fs,
     io::{BufRead, BufReader, Read, Write},
-    path::PathBuf,
+    path::{Component, Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     sync::{atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering}, mpsc, Arc, Mutex, Weak},
     time::{Duration, Instant},
@@ -52,16 +52,79 @@ pub fn answer_opencode(
 struct Project {
     root: PathBuf,
     build: bool,
+    // Set only for write workers: the exact files or folders they may change.
+    scope: Option<Vec<PathBuf>>,
 }
 
-fn permitted(tool: &Value, build: bool) -> bool {
+// Case-insensitive component key, so overlap checks match the Windows file system.
+fn key(path: &Path) -> Vec<String> {
+    dunce::simplified(path).components()
+        .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase()).collect()
+}
+
+fn overlaps(a: &[String], b: &[String]) -> bool {
+    a.starts_with(b) || b.starts_with(a)
+}
+
+// Turn plan-supplied relative paths into absolute entries under the project root.
+fn scope_paths(root: &Path, items: &[String]) -> Result<Vec<PathBuf>, String> {
+    if items.is_empty() || items.len() > 20 { return Err("scope".into()); }
+    items.iter().map(|rel| {
+        if rel.is_empty() || rel.len() > 300 || rel.contains(['*', '?', '<', '>', '|', '"']) {
+            return Err("scope".to_string());
+        }
+        let mut path = root.to_owned();
+        let mut named = false;
+        for part in Path::new(rel).components() {
+            match part {
+                Component::CurDir => {}
+                Component::Normal(name) if crate::project::allowed(name.to_str().unwrap_or("")) => {
+                    path.push(name);
+                    named = true;
+                }
+                _ => return Err("scope".into()),
+            }
+        }
+        if named { Ok(path) } else { Err("scope".into()) }
+    }).collect()
+}
+
+fn in_scope(path: &str, root: &Path, scope: &[PathBuf]) -> bool {
+    let path = Path::new(path);
+    if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return false;
+    }
+    let wanted = key(path);
+    if !scope.iter().any(|entry| wanted.starts_with(&key(entry))) { return false; }
+    // A link inside the scope must not lead out of the project.
+    let mut probe = path;
+    while !probe.exists() {
+        match probe.parent() { Some(up) => probe = up, None => return false }
+    }
+    dunce::canonicalize(probe).is_ok_and(|real| key(&real).starts_with(&key(root)))
+}
+
+fn edit_paths_in_scope(tool: &Value, root: &Path, scope: &[PathBuf]) -> bool {
+    let mut paths: Vec<&str> = Vec::new();
+    for field in ["locations", "content"] {
+        for item in tool[field].as_array().into_iter().flatten() {
+            if let Some(path) = item["path"].as_str() { paths.push(path); }
+        }
+    }
+    !paths.is_empty() && paths.iter().all(|p| in_scope(p, root, scope))
+}
+
+fn permitted(tool: &Value, project: &Project) -> bool {
     // Child sessions require their own permission scope.
     if tool["_meta"].get("opencode/child-session").is_some() { return false; }
+    let build = project.build;
     match tool["kind"].as_str() {
         Some("read" | "search") => tool["rawInput"].is_object(),
-        Some("execute") => build && tool["rawInput"]["command"].as_str()
+        // Write workers never run commands; the lead checks the result.
+        Some("execute") => build && project.scope.is_none() && tool["rawInput"]["command"].as_str()
             .is_some_and(|s| !s.trim().is_empty() && !s.contains('\0')),
-        Some("edit" | "move" | "delete") => build && tool["rawInput"].is_object(),
+        Some("edit" | "move" | "delete") => build && tool["rawInput"].is_object()
+            && project.scope.as_ref().is_none_or(|scope| edit_paths_in_scope(tool, &project.root, scope)),
         _ => false,
     }
 }
@@ -91,17 +154,24 @@ struct Pool {
     current: Mutex<Weak<Mutex<Child>>>,
 }
 
+// Scopes currently held by the two workers, so they can never write the same path.
+type Claims = Arc<Mutex<[Vec<Vec<String>>; 2]>>;
+
 #[derive(Clone)]
-pub struct Local(Arc<Pool>, [Arc<Pool>; 2]);
+pub struct Local(Arc<Pool>, [Arc<Pool>; 2], Claims);
 
 // Reserve before spawn_blocking so queued requests cannot outlive Stop.
 struct Lease {
     pool: Arc<Pool>,
     epoch: u64,
+    claim: Option<(Claims, usize)>,
 }
 
 impl Drop for Lease {
     fn drop(&mut self) {
+        if let Some((claims, slot)) = &self.claim {
+            if let Ok(mut all) = claims.lock() { all[*slot].clear(); }
+        }
         self.pool.busy.store(false, Ordering::Release);
     }
 }
@@ -125,7 +195,7 @@ impl Default for Local {
                 }
             };
         });
-        Self(pool, std::array::from_fn(|_| Arc::new(Pool { explore: true, ..Pool::default() })))
+        Self(pool, std::array::from_fn(|_| Arc::new(Pool { explore: true, ..Pool::default() })), Claims::default())
     }
 }
 
@@ -138,11 +208,22 @@ impl Local {
         }
     }
 
-    fn reserve(&self, worker: Option<u8>) -> Result<Lease, String> {
+    fn reserve(&self, worker: Option<u8>, scope: &[PathBuf]) -> Result<Lease, String> {
         let pool = self.channel(worker)?;
         let epoch = pool.epoch.load(Ordering::Acquire);
+        let keys: Vec<_> = scope.iter().map(|p| key(p)).collect();
+        let mut claims = self.2.lock().map_err(|_| "busy")?;
+        let slot = worker.map(|n| usize::from(n - 1));
+        if let Some(me) = slot.filter(|_| !keys.is_empty()) {
+            let other = &claims[1 - me];
+            if keys.iter().any(|a| other.iter().any(|b| overlaps(a, b))) { return Err("conflict".into()); }
+        }
         if pool.busy.swap(true, Ordering::AcqRel) { return Err("busy".into()); }
-        Ok(Lease { pool: Arc::clone(pool), epoch })
+        let claim = slot.filter(|_| !keys.is_empty()).map(|me| {
+            claims[me] = keys;
+            (Arc::clone(&self.2), me)
+        });
+        Ok(Lease { pool: Arc::clone(pool), epoch, claim })
     }
 
     pub fn stop(&self) {
@@ -181,8 +262,13 @@ impl Lease {
         emit: impl Fn(Value) -> bool,
     ) -> Result<Value, String> {
         if !self.current() { return Err("closed".into()); }
+        // Read-only explorers have no scope, write workers must have one, the lead has none.
+        let scope_ok = project.as_ref().is_none_or(|p| if self.pool.explore {
+            p.build == p.scope.is_some()
+        } else { p.scope.is_none() });
+        if !scope_ok { return Err("worker_scope".into()); }
         if self.pool.explore && (
-            !project.as_ref().is_some_and(|p| !p.build)
+            project.is_none()
             || parent.is_some()
             || !model.as_ref().is_some_and(|s| !s.trim().is_empty())
             || !prompt.as_ref().is_some_and(|s| !s.trim().is_empty())
@@ -237,14 +323,17 @@ pub async fn local_opencode(
     folders: tauri::State<'_, crate::project::Folders>,
     root: Option<PathBuf>,
     build: Option<bool>,
+    scope: Option<Vec<String>>,
     worker: Option<u8>,
     stream: tauri::ipc::Channel<Value>,
 ) -> Result<Value, String> {
     let project = if let Some(root) = root {
         folders.granted(&root)?;
-        Some(Project { root, build: build == Some(true) })
-    } else { None };
-    let lease = state.reserve(worker)?;
+        let scope = scope.map(|items| scope_paths(&root, &items)).transpose()?;
+        Some(Project { root, build: build == Some(true), scope })
+    } else if scope.is_some() { return Err("scope".into()) } else { None };
+    let claimed = project.as_ref().and_then(|p| p.scope.as_deref()).unwrap_or(&[]);
+    let lease = state.reserve(worker, claimed)?;
     tauri::async_runtime::spawn_blocking(move || {
         lease.request(profile, project, model, prompt, parent, turn, |chunk| {
             if !lease.current() { return false; }
@@ -318,7 +407,10 @@ impl Engine {
             .stderr(Stdio::null());
         // No inherited API keys. Pass only what the Windows toolchain needs.
         let shell = system.join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-        let permission = if lease.pool.explore {
+        let permission = if lease.pool.explore && project.as_ref().is_some_and(|p| p.build) {
+            json!({"*":"deny","read":"ask","glob":"ask","grep":"ask","edit":"ask",
+                "external_directory":"deny","task":"deny","subagent":"deny"})
+        } else if lease.pool.explore {
             json!({"*":"deny","read":"ask","glob":"ask","grep":"ask",
                 "external_directory":"deny","task":"deny","subagent":"deny"})
         } else if project.is_some() {
@@ -422,6 +514,7 @@ impl Engine {
         let mut deadline =
             Instant::now() + Duration::from_secs(if method == "session/prompt" { 180 } else { 40 });
         let request = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
+        let mut strikes = 0;
         writeln!(self.input, "{}", request).map_err(|_| "pipe")?;
         loop {
             let wait = deadline
@@ -456,16 +549,26 @@ impl Engine {
                     .and_then(|items| items.iter().find(|v| v["kind"] == "allow_once"))
                     .and_then(|v| v["optionId"].as_str());
                 let started = Instant::now();
-                let allowed = method == "session/prompt"
-                    && params["sessionId"].as_str() == self.session.as_deref()
-                    && self.project.as_ref().is_some_and(|p| permitted(tool, p.build))
-                    && once.is_some() && emit(json!({"ask":tool}));
+                let ours = method == "session/prompt"
+                    && params["sessionId"].as_str() == self.session.as_deref();
+                let fits = ours && self.project.as_ref().is_some_and(|p| permitted(tool, p));
+                let allowed = fits && once.is_some() && emit(json!({"ask":tool}));
                 deadline += started.elapsed();
+                // A write worker that strays outside its files is refused once and may continue.
+                let reject = params["options"].as_array()
+                    .and_then(|items| items.iter().find(|v| v["kind"] == "reject_once"))
+                    .and_then(|v| v["optionId"].as_str());
+                let soft = ours && !fits && strikes < 3 && reject.is_some()
+                    && self.project.as_ref().is_some_and(|p| p.scope.is_some());
                 let outcome = if allowed {
                     json!({"outcome":"selected","optionId":once})
+                } else if soft {
+                    strikes += 1;
+                    json!({"outcome":"selected","optionId":reject})
                 } else { json!({"outcome":"cancelled"}) };
                 let response = json!({"jsonrpc":"2.0","id":msg["id"],"result":{"outcome":outcome}});
                 writeln!(self.input, "{}", response).map_err(|_| "pipe")?;
+                if soft { continue; }
                 if !allowed { return Err("denied".into()); }
                 continue;
             }
@@ -561,28 +664,28 @@ mod tests {
     #[test]
     fn worker_slots_are_bounded_and_stop_cancels_queued_calls() {
         let local = Local::default();
-        assert!(local.reserve(Some(0)).is_err());
-        assert!(local.reserve(Some(3)).is_err());
-        let main = local.reserve(None).unwrap();
-        let first = local.reserve(Some(1)).unwrap();
-        let second = local.reserve(Some(2)).unwrap();
+        assert!(local.reserve(Some(0), &[]).is_err());
+        assert!(local.reserve(Some(3), &[]).is_err());
+        let main = local.reserve(None, &[]).unwrap();
+        let first = local.reserve(Some(1), &[]).unwrap();
+        let second = local.reserve(Some(2), &[]).unwrap();
         assert!(!main.pool.explore && first.pool.explore && second.pool.explore);
-        assert!(local.reserve(Some(1)).is_err());
+        assert!(local.reserve(Some(1), &[]).is_err());
         local.stop();
         for lease in [&main, &first, &second] {
             assert!(!lease.current());
             assert_eq!(lease.request(0, None, None, None, None, None, |_| true).unwrap_err(), "closed");
         }
         drop(first);
-        assert!(local.reserve(Some(1)).unwrap().current());
-        assert!(local.reserve(Some(2)).is_err());
+        assert!(local.reserve(Some(1), &[]).unwrap().current());
+        assert!(local.reserve(Some(2), &[]).is_err());
     }
 
     #[test]
     fn workers_need_a_read_only_project_and_fresh_prompt() {
         let local = Local::default();
-        let lease = local.reserve(Some(1)).unwrap();
-        let folder = |build| Some(Project { root: PathBuf::from("fixture"), build });
+        let lease = local.reserve(Some(1), &[]).unwrap();
+        let folder = |build| Some(Project { root: PathBuf::from("fixture"), build, scope: None });
         let text = Some("demo".to_owned());
         let reject = |project, model, prompt, parent| {
             assert_eq!(lease.request(0, project, model, prompt, parent, text.clone(), |_| true)
@@ -590,13 +693,65 @@ mod tests {
         };
         reject(None, text.clone(), text.clone(), None);
         reject(folder(true), text.clone(), text.clone(), None);
+        reject(Some(Project { root: PathBuf::from("fixture"), build: false, scope: Some(vec![]) }),
+            text.clone(), text.clone(), None);
         reject(folder(false), text.clone(), text.clone(), text.clone());
         reject(folder(false), None, text.clone(), None);
         reject(folder(false), text.clone(), Some(" ".into()), None);
         for kind in ["read", "search", "execute", "edit", "move", "delete", "think"] {
             let tool = json!({"kind":kind,"rawInput":{"command":"node check.mjs"}});
-            assert_eq!(permitted(&tool, false), matches!(kind, "read" | "search"));
+            assert_eq!(permitted(&tool, &plain(false)), matches!(kind, "read" | "search"));
         }
+    }
+
+    fn plain(build: bool) -> Project {
+        Project { root: PathBuf::from("fixture"), build, scope: None }
+    }
+
+    #[test]
+    fn write_workers_are_confined_to_their_files_and_never_overlap() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        fs::create_dir(root.join("src")).unwrap();
+        fs::write(root.join("src").join("a.txt"), "a").unwrap();
+        let scope = scope_paths(&root, &["src/a.txt".into(), "docs".into()]).unwrap();
+        for bad in ["../x", "C:/x", "/x", "", ".", "src/*.rs", ".git/config", "a\\..\\b", ".env"] {
+            assert!(scope_paths(&root, &[bad.into()]).is_err(), "{bad}");
+        }
+        assert!(scope_paths(&root, &[]).is_err());
+        let project = Project { root: root.clone(), build: true, scope: Some(scope) };
+        let edit = |paths: &[PathBuf]| json!({"kind":"edit","rawInput":{},
+            "locations":paths.iter().map(|p| json!({"path":p})).collect::<Vec<_>>(),
+            "content":paths.iter().map(|p| json!({"type":"diff","path":p,"newText":"x"})).collect::<Vec<_>>()});
+        assert!(permitted(&edit(&[root.join("src").join("a.txt")]), &project));
+        assert!(permitted(&edit(&[root.join("SRC").join("A.TXT")]), &project));
+        assert!(permitted(&edit(&[root.join("docs").join("new").join("b.md")]), &project));
+        assert!(!permitted(&edit(&[root.join("src").join("b.txt")]), &project));
+        assert!(!permitted(&edit(&[root.join("src").join("a.txt"), root.join("main.rs")]), &project));
+        assert!(!permitted(&edit(&[root.join("docs").join("..").join("main.rs")]), &project));
+        assert!(!permitted(&edit(&[root.join("src").join("a.txt.bak")]), &project));
+        assert!(!permitted(&edit(&[]), &project));
+        assert!(!permitted(&json!({"kind":"edit","rawInput":{}}), &project));
+        assert!(!permitted(&json!({"kind":"execute","rawInput":{"command":"node check.mjs"}}), &project));
+        assert!(permitted(&json!({"kind":"read","rawInput":{}}), &project));
+        // Two workers can never hold overlapping paths, even if the plan allowed it.
+        let local = Local::default();
+        let first = local.reserve(Some(1), &[root.join("src")]).unwrap();
+        assert_eq!(local.reserve(Some(2), &[root.join("src").join("a.txt")]).err().unwrap(), "conflict");
+        assert_eq!(local.reserve(Some(2), &[root.join("SRC")]).err().unwrap(), "conflict");
+        let second = local.reserve(Some(2), &[root.join("docs")]).unwrap();
+        drop(first);
+        drop(second);
+        let again = local.reserve(Some(2), &[root.join("src")]).unwrap();
+        assert!(local.reserve(Some(1), &[root.join("docs")]).is_ok());
+        drop(again);
+        // A lead session carries no scope and a write worker must carry one.
+        let lead = local.reserve(None, &[]).unwrap();
+        let rejected = |lease: &Lease, project: Project| lease.request(0, Some(project), Some("m".into()),
+            Some("p".into()), None, Some("t".into()), |_| true).unwrap_err();
+        assert_eq!(rejected(&lead, project.clone()), "worker_scope");
+        let worker = local.reserve(Some(2), &[]).unwrap();
+        assert_eq!(rejected(&worker, Project { scope: None, ..project }), "worker_scope");
     }
 
     #[test]
@@ -639,14 +794,14 @@ mod tests {
         }));
         assert!(!gate.ask(&json!({}), |_| gate.respond(None, false)));
         let command = json!({"kind":"execute","rawInput":{"command":"node check.mjs"}});
-        assert!(permitted(&command, true));
+        assert!(permitted(&command, &plain(true)));
         let mut child = command.clone();
         child["_meta"] = json!({"opencode/child-session":{"depth":1}});
-        assert!(!permitted(&child, true));
-        assert!(!permitted(&command, false));
-        assert!(!permitted(&json!({"kind":"edit","rawInput":{}}), false));
-        assert!(!permitted(&json!({"kind":"execute","title":"safe"}), true));
-        assert!(!permitted(&json!({"kind":"other"}), true));
+        assert!(!permitted(&child, &plain(true)));
+        assert!(!permitted(&command, &plain(false)));
+        assert!(!permitted(&json!({"kind":"edit","rawInput":{}}), &plain(false)));
+        assert!(!permitted(&json!({"kind":"execute","title":"safe"}), &plain(true)));
+        assert!(!permitted(&json!({"kind":"other"}), &plain(true)));
     }
 
     // Both ACP sessions see a synthetic project. Each can read only its own file.
@@ -662,7 +817,7 @@ mod tests {
         }
         std::thread::scope(|scope| {
             for (i, (file, marker)) in fixtures.into_iter().enumerate() {
-                let lease = local.reserve(Some((i + 1) as u8)).unwrap();
+                let lease = local.reserve(Some((i + 1) as u8), &[]).unwrap();
                 let root = root.clone();
                 let other = fixtures[1 - i].1;
                 scope.spawn(move || {
@@ -670,7 +825,7 @@ mod tests {
                     let path = root.join(file);
                     let answer = RefCell::new(String::new());
                     let read = Cell::new(false);
-                    let project = Some(Project { root, build: false });
+                    let project = Some(Project { root, build: false, scope: None });
                     let model = Some("opencode/muse-ember-1.1-free".to_owned());
                     let prompt = format!("Use the read tool once to read {file} in the current directory. No other tools. Reply with only the exact file contents.");
                     let result = lease.request(0, project, model, Some(prompt), None, Some(file.into()), |event| {
@@ -723,12 +878,12 @@ mod tests {
         assert!(!verify().status.success());
         let local = Local::default();
         let model = Some("opencode/muse-ember-1.1-free".to_owned());
-        let project = Some(Project { root: root.clone(), build: true });
+        let project = Some(Project { root: root.clone(), build: true, scope: None });
         let seen = RefCell::new(Vec::new());
         let command = RefCell::new(None::<String>);
         let passed = std::cell::Cell::new(false);
         let prompt = "Read cart.mjs and check.mjs using read. Fix the quantity bug using edit only in cart.mjs. Keep formatting and use item.price * item.quantity. Run exactly node check.mjs with shell. Do not run other commands. Report the result. Remember marker ORBIT73.";
-        let result = local.reserve(None).unwrap().request(0, project.clone(), model.clone(), Some(prompt.into()), None, Some("first".into()), |event| {
+        let result = local.reserve(None, &[]).unwrap().request(0, project.clone(), model.clone(), Some(prompt.into()), None, Some("first".into()), |event| {
             if let Some(t) = event.get("ask") {
                 let kind = t["kind"].as_str().unwrap_or("");
                 let paths = &t["locations"];
@@ -764,7 +919,7 @@ mod tests {
         println!("{}", String::from_utf8_lossy(&output.stdout));
         assert!(output.status.success());
         let answer = RefCell::new(String::new());
-        local.reserve(None).unwrap().request(0, project, model, Some("Reply only with the marker from my previous message. No tools.".into()),
+        local.reserve(None, &[]).unwrap().request(0, project, model, Some("Reply only with the marker from my previous message. No tools.".into()),
             Some("first".into()), Some("second".into()), |e| {
                 if let Some(text) = e.as_str() { answer.borrow_mut().push_str(text); }
                 e.get("ask").is_none()

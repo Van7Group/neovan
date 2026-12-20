@@ -9,6 +9,8 @@ let cursor: { scope: string; turn: string } | undefined;
 interface Project {
   root: string;
   mode: string;
+  // Write workers only: project-relative files or folders the agent may change.
+  scope?: string[];
   approve: (item: Approval) => Promise<boolean>;
   close: () => void;
   refresh: () => void;
@@ -95,7 +97,8 @@ export async function localChat(id: string, history: ChatMessage[], display: (te
       : turns[turns.length - 1].content;
     return invoke("local_opencode", {
       profile, model: id, prompt, stream, parent: previous, turn, ...(worker && { worker }),
-      ...(project && { root: project.root, build: project.mode === "Build" }),
+      ...(project && { root: project.root, build: project.mode === "Build",
+        ...(project.scope && { scope: project.scope }) }),
     });
   };
   try {

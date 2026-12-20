@@ -337,6 +337,7 @@ function Shell() {
       stopped: () => stopped.current,
       progress: state => setTeam({sid, state}),
       approve: (name, action) => approval.ask(root, name + " · " + model.name, action),
+      automatic: action => currentScope.current === scope && automatic(access, "Build", action),
       dismiss: approval.dismiss, refresh: () => setRevision(n => n + 1),
     }) : root && !provider.local ? runAgent({
       history, request, display, build: agent === "Build", ru: lang === "ru",

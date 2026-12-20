@@ -61,7 +61,7 @@ pub async fn project_action(
 
 const LIMIT: usize = 128 * 1024;
 
-fn allowed(name: &str) -> bool {
+pub(crate) fn allowed(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     let stem = n.split('.').next().unwrap_or("").trim_end();
     !n.is_empty() && !n.ends_with(['.', ' ']) && !n.contains([':', '\\', '/'])
