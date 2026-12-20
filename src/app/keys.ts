@@ -1,3 +1,4 @@
+import type { Rate } from "./provider";
 import { isTauri } from "./updates";
 
 // Provider API keys entered by the user in Settings. They live only in this
@@ -5,7 +6,17 @@ import { isTauri } from "./updates";
 // never sent anywhere except to the provider itself.
 
 export interface KeyRecord {
+  id: string;
   secret: string;
+  successes?: number;
+  failures?: number;
+  limited?: number;
+  input?: number;
+  output?: number;
+  lastRequestAt?: number;
+  lastModel?: string;
+  requestRate?: Rate;
+  tokenRate?: Rate;
   addedAt: number;
   requests: number;
   cooldownUntil: number;
@@ -16,46 +27,51 @@ export interface KeyRecord {
 const STORAGE_KEY = "neovan.keys.opencode.v1";
 const PTR_KEY = "neovan.keys.opencode.ptr";
 
-export const OPENCODE_BASE_URL = "https://opencode.ai/inference/openai/v1";
-
 export function loadKeys(): KeyRecord[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as KeyRecord[];
-    return Array.isArray(parsed) ? parsed.filter((k) => typeof k?.secret === "string") : [];
+    if (!Array.isArray(parsed)) return [];
+    const keys = parsed.filter((k) => typeof k?.secret === "string" && k.secret);
+    if (!keys.some(k => !k.id || "cost" in k || "allowance" in k)) return keys;
+    const migrated = keys.map(k => {
+      const { cost, allowance, ...record } = k as KeyRecord & { cost?: unknown; allowance?: unknown };
+      return { ...record, id: k.id || crypto.randomUUID() };
+    });
+    saveKeys(migrated);
+    return migrated;
   } catch {
     return [];
   }
 }
 
-export function saveKeys(keys: KeyRecord[]): void {
+export function saveKeys(keys: KeyRecord[]): boolean {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(keys));
+    return true;
   } catch {
-    // storage full/unavailable — keys stay in memory for this session only
+    return false;
   }
 }
 
 export function maskKey(secret: string): string {
-  return "…" + secret.slice(-4);
+  return secret.length > 8 ? "…" + secret.slice(-4) : "••••";
 }
 
 /** Next usable key index in a round-robin scan, or -1 when none is ready. */
-export function pickKeyIndex(keys: KeyRecord[]): number {
-  if (!keys.length) return -1;
-  let ptr = Number.parseInt(localStorage.getItem(PTR_KEY) || "0", 10);
-  if (!Number.isFinite(ptr) || ptr < 0) ptr = 0;
-  const now = Date.now();
-  for (let n = 0; n < keys.length; n++) {
-    const i = (ptr + n) % keys.length;
-    const k = keys[i];
-    if (!k.disabled && k.cooldownUntil <= now) {
+export function pickKeyIndex(eligible: boolean[]): number {
+  let ptr = 0;
+  try {
+    ptr = Number.parseInt(localStorage.getItem(PTR_KEY) || "0", 10);
+  } catch { /* storage unavailable */ }
+  if (!Number.isSafeInteger(ptr) || ptr < 0) ptr = 0;
+  for (let n = 0; n < eligible.length; n++) {
+    const i = (ptr + n) % eligible.length;
+    if (eligible[i]) {
       try {
         localStorage.setItem(PTR_KEY, String(i + 1));
-      } catch {
-        // ignore
-      }
+      } catch { /* storage unavailable */ }
       return i;
     }
   }
@@ -64,9 +80,10 @@ export function pickKeyIndex(keys: KeyRecord[]): number {
 
 /** fetch that goes through the Tauri HTTP plugin on desktop (no CORS limits). */
 export async function httpFetch(url: string, init?: RequestInit): Promise<Response> {
+  if (!url.startsWith("https://opencode.ai/")) throw new Error("Unexpected provider");
   if (isTauri()) {
     const { fetch: tauriFetch } = await import("@tauri-apps/plugin-http");
-    return (await tauriFetch(url, init)) as unknown as Response;
+    return (await tauriFetch(url, { ...init, maxRedirections: 0, connectTimeout: 15000 })) as unknown as Response;
   }
-  return fetch(url, init);
+  return fetch(url, { ...init, redirect: "error", credentials: "omit" });
 }

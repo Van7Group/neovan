@@ -1,5 +1,12 @@
 node_modules/
 .env
+.env.*
+*.key
+*.pem
+*.pfx
+/AGENTS.md
+/STATE.md
+/logs/session-journal.md
 _local/
 dist/
 _ref_opencode/

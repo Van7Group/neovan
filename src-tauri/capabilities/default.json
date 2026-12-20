@@ -11,8 +11,11 @@
     "updater:default",
     "process:default",
     {
-      "identifier": "http:allow-fetch",
-      "allow": [{ "url": "https://opencode.ai/*" }]
+      "identifier": "http:default",
+      "allow": [
+        { "url": "https://opencode.ai/console/api/v1/models" },
+        { "url": "https://opencode.ai/inference/*" }
+      ]
     }
   ]
 }

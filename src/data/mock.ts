@@ -32,17 +32,4 @@ export const initialProjects: ProjectItem[] = [
 
 export const agents = ["Build", "Plan", "Explore"];
 
-export interface ModelOption {
-  id: string;
-  name: string;
-}
-
-export const models: ModelOption[] = [
-  { id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6" },
-  { id: "gpt-5.5", name: "GPT 5.5" },
-  { id: "gemini-3.8-flash", name: "Gemini 3.8 Flash" },
-  { id: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash" },
-  { id: "muse-ember-1.1-free", name: "Muse Ember 1.1 Free" },
-];
-
 export const variants = ["Max", "High", "Medium", "Low"];

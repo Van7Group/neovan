@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   Cpu,
+  ChartColumn,
   FolderGit2,
   Info,
   Keyboard,
@@ -12,23 +13,17 @@ import {
 } from "lucide-react";
 import { useLang, type Lang } from "../../app/i18n";
 import { THEMES } from "../../themes/themes";
-import { models, variants } from "../../data/mock";
 import type { ProjectItem } from "../../types";
-import { APP_VERSION, checkForUpdates, type UpdateCheck } from "../../app/updates";
-import {
-  OPENCODE_BASE_URL,
-  httpFetch,
-  loadKeys,
-  maskKey,
-  saveKeys,
-  type KeyRecord,
-} from "../../app/keys";
+import { APP_VERSION, type UpdateCheck } from "../../app/updates";
+import type { Provider } from "../../app/useProvider";
+import { KeysPage, ModelsPage, LimitsPage } from "./ProviderPages";
 
-type PageId =
+export type PageId =
   | "general"
   | "appearance"
   | "shortcuts"
   | "providers"
+  | "limits"
   | "models"
   | "projects"
   | "about";
@@ -54,8 +49,9 @@ function Toggle({ on, onClick }: { on: boolean; onClick: () => void }) {
 interface SettingsDialogProps {
   themeId: string;
   onThemeChange: (id: string) => void;
-  modelId: string;
-  onModelChange: (id: string) => void;
+  initialPage: PageId;
+  checkForUpdates: () => Promise<UpdateCheck>;
+  provider: Provider;
   variant: string;
   onVariantChange: (v: string) => void;
   projects: ProjectItem[];
@@ -75,8 +71,9 @@ interface SettingsDialogProps {
 export default function SettingsDialog({
   themeId,
   onThemeChange,
-  modelId,
-  onModelChange,
+  initialPage,
+  checkForUpdates,
+  provider,
   variant,
   onVariantChange,
   projects,
@@ -93,7 +90,7 @@ export default function SettingsDialog({
   onClose,
 }: SettingsDialogProps) {
   const { t, lang, setLang } = useLang();
-  const [page, setPage] = useState<PageId>("general");
+  const [page, setPage] = useState<PageId>(initialPage);
 
   const GROUPS: { label: string; items: NavItem[] }[] = [
     {
@@ -108,6 +105,7 @@ export default function SettingsDialog({
       label: t("groupServer"),
       items: [
         { id: "providers", label: t("providers"), icon: Plug },
+        { id: "limits", label: t("limits"), icon: ChartColumn },
         { id: "models", label: t("modelsPage"), icon: Cpu },
         { id: "projects", label: t("projectsPage"), icon: FolderGit2 },
       ],
@@ -125,71 +123,6 @@ export default function SettingsDialog({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
-
-  const [keys, setKeys] = useState<KeyRecord[]>(() => loadKeys());
-  const [newKey, setNewKey] = useState("");
-  const [keyMsg, setKeyMsg] = useState<string | null>(null);
-
-  const persistKeys = (next: KeyRecord[]) => {
-    setKeys(next);
-    saveKeys(next);
-  };
-
-  const addKey = () => {
-    const secret = newKey.trim();
-    if (!secret) return;
-    if (keys.some((k) => k.secret === secret)) {
-      setKeyMsg(t("keyDuplicate"));
-      return;
-    }
-    persistKeys([
-      ...keys,
-      { secret, addedAt: Date.now(), requests: 0, cooldownUntil: 0, disabled: false },
-    ]);
-    setNewKey("");
-    setKeyMsg(t("keySaved"));
-  };
-
-  const testKey = async (index: number) => {
-    const rec = keys[index];
-    if (!rec) return;
-    setKeyMsg(t("keyChecking", { key: maskKey(rec.secret) }));
-    try {
-      const res = await httpFetch(`${OPENCODE_BASE_URL}/models`, {
-        headers: { Authorization: `Bearer ${rec.secret}` },
-      });
-      const next = [...keys];
-      next[index] = { ...rec, lastStatus: res.status };
-      if (res.status === 401 || res.status === 403) next[index].disabled = true;
-      persistKeys(next);
-      setKeyMsg(
-        res.ok
-          ? t("keyWorks", { key: maskKey(rec.secret) })
-          : t("keyStatus", { key: maskKey(rec.secret), status: res.status }),
-      );
-    } catch (err) {
-      setKeyMsg(
-        t("keyNetwork", {
-          key: maskKey(rec.secret),
-          error: err instanceof Error ? err.message : String(err),
-        }),
-      );
-    }
-  };
-
-  const keyStateText = (k: KeyRecord): string => {
-    const bits = [t("requestsShort", { count: k.requests })];
-    if (k.disabled) bits.push(t("keyDisabled"));
-    else if (k.cooldownUntil > Date.now())
-      bits.push(t("keyPaused", { seconds: Math.ceil((k.cooldownUntil - Date.now()) / 1000) }));
-    else bits.push(t("keyReady"));
-    bits.push(
-      t("keyAdded", {
-        date: new Date(k.addedAt).toLocaleDateString(lang === "ru" ? "ru-RU" : "en-US"),
-      }),
-    );
-    return bits.join(" · ");
-  };
 
   const [upd, setUpd] = useState<UpdateCheck | "checking" | null>(null);
   const runUpdateCheck = async () => {
@@ -237,7 +170,7 @@ export default function SettingsDialog({
               <X size={16} />
             </button>
           </div>
-          <div className="settings-scroll">
+          <div className="settings-scroll" key={page}>
             <div className="col">
               {page === "general" && (
                 <>
@@ -328,93 +261,12 @@ export default function SettingsDialog({
                 </>
               )}
 
-              {page === "providers" && (
-                <>
-                  <h3>{t("providers")}</h3>
-                  <p className="sub">{t("providersSub")}</p>
-                  <div className="set-group">
-                    <Row
-                      name="OpenCode"
-                      desc={
-                        keys.length
-                          ? t("savedKeysCount", { count: keys.length })
-                          : t("addKeyHint")
-                      }
-                    >
-                      <span
-                        className="status-dot"
-                        style={keys.some((k) => !k.disabled) ? undefined : { background: "var(--faint)" }}
-                      />
-                    </Row>
-                    {keys.map((k, i) => (
-                      <Row key={i} name={t("keyLabel", { key: maskKey(k.secret) })} desc={keyStateText(k)}>
-                        <button type="button" className="set-btn" onClick={() => void testKey(i)}>
-                          {t("test")}
-                        </button>
-                        <button
-                          type="button"
-                          className="set-btn"
-                          onClick={() => persistKeys(keys.filter((_, j) => j !== i))}
-                        >
-                          {t("delete")}
-                        </button>
-                      </Row>
-                    ))}
-                    <Row name={t("newKey")} desc={t("newKeyDesc")}>
-                      <input
-                        className="key-input"
-                        value={newKey}
-                        onChange={(e) => setNewKey(e.target.value)}
-                        placeholder="sk-…"
-                        autoComplete="off"
-                        spellCheck={false}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") addKey();
-                        }}
-                      />
-                      <button
-                        type="button"
-                        className="set-btn primary"
-                        disabled={!newKey.trim()}
-                        onClick={addKey}
-                      >
-                        {t("add")}
-                      </button>
-                    </Row>
-                  </div>
-                  {keyMsg && <p className="set-note">{keyMsg}</p>}
-                </>
-              )}
-
+              {provider.saveFailed && <p role="alert" className="set-note">{t("storageFailed")}</p>}
+              {page === "providers" && <KeysPage provider={provider} onLimits={() => setPage("limits")} />}
+              {page === "limits" && <LimitsPage provider={provider} onAdd={() => setPage("providers")} />}
               {page === "models" && (
-                <>
-                  <h3>{t("modelsPage")}</h3>
-                  <p className="sub">{t("modelsSub")}</p>
-                  <div className="set-group">
-                    <Row name={t("defaultModel")}>
-                      <select
-                        className="set-select"
-                        value={modelId}
-                        onChange={(e) => onModelChange(e.target.value)}
-                      >
-                        {models.map((m) => (
-                          <option key={m.id} value={m.id}>{m.name}</option>
-                        ))}
-                      </select>
-                    </Row>
-                    <Row name={t("defaultVariant")} desc={t("defaultVariantDesc")}>
-                      <select
-                        className="set-select"
-                        value={variant}
-                        onChange={(e) => onVariantChange(e.target.value)}
-                      >
-                        {variants.map((v) => (
-                          <option key={v} value={v}>{v}</option>
-                        ))}
-                      </select>
-                    </Row>
-                  </div>
-                </>
+                <ModelsPage provider={provider} variant={variant} onVariantChange={onVariantChange}
+                  onAdd={() => setPage("providers")} />
               )}
 
               {page === "projects" && (
@@ -436,7 +288,7 @@ export default function SettingsDialog({
                   <h3>{t("about")}</h3>
                   <p className="sub">{t("aboutSub")}</p>
                   <div className="set-group">
-                    <Row name={t("version")}><span className="kbd">{APP_VERSION} · ui-only</span></Row>
+                    <Row name={t("version")}><span className="kbd">{APP_VERSION}</span></Row>
                     <Row name={t("updates")} desc={updDesc}>
                       {upd && upd !== "checking" && upd.status === "available" ? (
                         <a className="set-btn primary" href={upd.url} target="_blank" rel="noreferrer">

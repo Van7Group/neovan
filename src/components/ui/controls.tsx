@@ -145,7 +145,7 @@ export function PickButton({
 }) {
   return (
     <button type="button" className="pick-btn" onClick={onClick} aria-expanded={open}>
-      {label}
+      <span>{label}</span>
       <ChevronDown size={13} className="chev" />
     </button>
   );

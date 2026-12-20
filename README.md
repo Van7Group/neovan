@@ -1,8 +1,9 @@
 # NeoVan
 
-Open-source UI shell inspired by the OpenCode desktop app.
+Open-source desktop chat app inspired by OpenCode.
 
-No real backend yet — sessions, messages, and settings are local demo state.
+Add your own OpenCode API key in Settings to choose a model and chat directly with the provider.
+API keys, chat history, text drafts and usage statistics are stored in the app's local profile.
 
 ## Run
 
@@ -25,8 +26,8 @@ npm run tauri build   # build the installer locally
 ```
 
 Releases are cut from version tags: pushing a `v*` tag runs
-`.github/workflows/release-desktop.yml`, which builds the signed Windows
-installer and publishes a GitHub Release (including the updater feed
+`.github/workflows/release-desktop.yml`, which builds the Windows
+installer, signs the update and publishes a GitHub Release (including the updater feed
 `latest.json`).
 
 Installed copies check that feed at startup: when a newer signed build

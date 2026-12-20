@@ -1,17 +1,23 @@
 import { useRef, useState } from "react";
-import { ArrowUp, FileText, Plus, X } from "lucide-react";
-import { agents, models, variants } from "../../data/mock";
+import { ArrowUp, Check, FileText, Plus, Search, X } from "lucide-react";
+import { agents, variants } from "../../data/mock";
 import { DropMenu, PickButton } from "../ui/controls";
 import { useLang } from "../../app/i18n";
+
+import { sourceName } from "../../app/provider";
+import type { Provider } from "../../app/useProvider";
 
 type MenuKind = "agent" | "model" | "variant" | null;
 
 interface ComposerProps {
+  draft: string;
+  setDraft: (value: string) => void;
   agent: string;
-  modelId: string;
+  provider: Provider;
+  busy: boolean;
+  openProviders: () => void;
   variant: string;
   onAgentChange: (v: string) => void;
-  onModelChange: (id: string) => void;
   onVariantChange: (v: string) => void;
   onSend: (text: string, historyText?: string) => boolean;
 }
@@ -25,17 +31,25 @@ function isTextFile(file: File): boolean {
 }
 
 export default function Composer({
+  draft,
+  setDraft,
   agent,
-  modelId,
+  provider,
+  busy,
+  openProviders,
   variant,
   onAgentChange,
-  onModelChange,
   onVariantChange,
   onSend,
 }: ComposerProps) {
   const { t } = useLang();
-  const modelName = models.find((m) => m.id === modelId)?.name ?? modelId;
-  const [draft, setDraft] = useState("");
+  const { models, selected, connections, loading } = provider;
+  const [query, setQuery] = useState("");
+  const modelName = selected ? selected.name + " · " + sourceName(selected) + (selected.ready ? "" : " · " + t("unavailable"))
+    : t(!connections.length ? "missingKey" : models.length ? "chooseModel" : loading ? "checking" : "noModels");
+  const matches = models.filter(m =>
+    [m.id, m.name, sourceName(m)].join(" ").toLowerCase().includes(query.trim().toLowerCase())
+  );
   const [files, setFiles] = useState<File[]>([]);
   const [menu, setMenu] = useState<MenuKind>(null);
   const taRef = useRef<HTMLTextAreaElement>(null);
@@ -54,6 +68,7 @@ export default function Composer({
   const removeFile = (index: number) => setFiles((prev) => prev.filter((_, i) => i !== index));
 
   const send = async () => {
+    if (busy || !selected?.ready) return;
     const text = draft.trim();
     if (!text && files.length === 0) return;
 
@@ -138,14 +153,18 @@ export default function Composer({
               <Plus size={17} />
             </button>
             <PickButton label={agent} open={menu === "agent"} onClick={() => toggle("agent")} />
-            <PickButton label={modelName} open={menu === "model"} onClick={() => toggle("model")} />
+            <PickButton label={modelName} open={menu === "model"} onClick={() => {
+              setQuery("");
+              if (!connections.length) openProviders();
+              else toggle("model");
+            }} />
             <PickButton label={variant} open={menu === "variant"} onClick={() => toggle("variant")} />
             <button
               type="button"
               className="send-btn"
               onClick={() => void send()}
               aria-label={t("send")}
-              disabled={!draft.trim() && files.length === 0}
+              disabled={busy || !selected?.ready || (!draft.trim() && files.length === 0)}
             >
               <ArrowUp size={16} strokeWidth={2.4} />
             </button>
@@ -157,10 +176,32 @@ export default function Composer({
               />
             )}
             {menu === "model" && (
-              <DropMenu
-                items={models.map((m) => ({ label: m.name, value: m.id, active: m.id === modelId }))}
-                onPick={(id) => { onModelChange(id); setMenu(null); }}
-              />
+              <div className="drop-menu model-menu" onKeyDown={e => {
+                if (e.key === "Escape") setMenu(null);
+                if (e.key === "Enter" && e.target instanceof HTMLInputElement) {
+                  const first = matches.find(m => m.ready);
+                  if (first) { provider.selectModel(first.value); setMenu(null); }
+                }
+              }}>
+                <label className="pv-search"><Search size={15} />
+                  <input autoFocus value={query} onChange={e => setQuery(e.target.value)} placeholder={t("searchModel")} />
+                </label>
+                <div className="model-results">
+                  {matches.map(m => (
+                    <button key={m.value} type="button" disabled={!m.ready} title={m.id} onClick={() => {
+                      provider.selectModel(m.value); setMenu(null); taRef.current?.focus();
+                    }}>
+                      <span>{m.name}</span>
+                      <small>{sourceName(m)}{!m.ready && " · " + t("unavailable")}</small>
+                      {m.value === selected?.value && <Check size={14} />}
+                    </button>
+                  ))}
+                  {!matches.length && <div className="palette-empty">{t(loading ? "checking" : query ? "noMatches" : "noModels")}</div>}
+                </div>
+                <button type="button" className="model-manage" onClick={() => { setMenu(null); openProviders(); }}>
+                  {t("providers")}
+                </button>
+              </div>
             )}
             {menu === "variant" && (
               <DropMenu

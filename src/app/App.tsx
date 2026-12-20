@@ -5,18 +5,13 @@ import Sidebar from "../components/layout/Sidebar";
 import SessionHeader from "../components/layout/SessionHeader";
 import MessageList from "../components/chat/MessageList";
 import Composer from "../components/chat/Composer";
-import SettingsDialog from "../components/settings/SettingsDialog";
-import { agents, initialProjects, models, variants } from "../data/mock";
+import SettingsDialog, { type PageId } from "../components/settings/SettingsDialog";
+import { agents, initialProjects, variants } from "../data/mock";
 import { DEFAULT_THEME_ID } from "../themes/themes";
-import { autoUpdateDesktop, checkForUpdates, isTauri } from "./updates";
-import {
-  OPENCODE_BASE_URL,
-  httpFetch,
-  loadKeys,
-  pickKeyIndex,
-  saveKeys,
-  type KeyRecord,
-} from "./keys";
+import { useUpdates } from "./useUpdates";
+import { restoreWorkspace, SESSION_KEY } from "./sessions";
+import { useProvider } from "./useProvider";
+import type { ChatMessage } from "./protocols";
 import type { Block, ProjectIcon, ProjectItem } from "../types";
 import { LanguageProvider, useLang } from "./i18n";
 
@@ -120,7 +115,7 @@ function Shell() {
   const { t, lang } = useLang();
   const [sideOpen, setSideOpen] = useState(true);
   const [panelOpen, setPanelOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsPage, setSettingsPage] = useState<PageId | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [autoScroll, setAutoScroll] = useState(() => loadBool(AUTOSCROLL_KEY, true));
   const [compact, setCompact] = useState(() => loadBool(COMPACT_KEY, false));
@@ -129,43 +124,58 @@ function Shell() {
     const v = Number(localStorage.getItem(FONT_SIZE_KEY));
     return v >= 13 && v <= 16 ? v : 15;
   });
-  const [projects, setProjects] = useState<ProjectItem[]>(() => {
+  const [initial] = useState(() => {
     const stored = loadProjectStyles();
-    return initialProjects.map((p) =>
+    const defaults = initialProjects.map((p) =>
       stored[p.id] ? { ...p, icon: stored[p.id].icon, dot: stored[p.id].color } : p,
     );
+    return restoreWorkspace(localStorage.getItem(SESSION_KEY), defaults);
   });
-  const [activeProjectId, setActiveProjectId] = useState(initialProjects[0].id);
-  const [activeSessionId, setActiveSessionId] = useState(initialProjects[0].sessions[0].id);
-  const [blocksBySession, setBlocksBySession] = useState<Record<string, Block[]>>({});
+  const [projects, setProjects] = useState(initial.projects);
+  const [activeProjectId, setActiveProjectId] = useState(initial.activeProjectId);
+  const [activeSessionId, setActiveSessionId] = useState(initial.activeSessionId);
+  const [blocksBySession, setBlocksBySession] = useState(initial.blocksBySession);
+  const [drafts, setDrafts] = useState(initial.drafts);
+  const [saveFailed, setSaveFailed] = useState(false);
+  const setDraft = (value: string) => setDrafts(previous => {
+    const next = { ...previous };
+    if (value) next[activeSessionId] = value;
+    else delete next[activeSessionId];
+    return next;
+  });
   const [agent, setAgent] = useState(agents[0]);
-  const [modelId, setModelId] = useState(models[0].id);
-  const [variant, setVariant] = useState(variants[0]);
+  const provider = useProvider();
+  const [variant, setVariant] = useState(() =>
+    variants.find(v => v === localStorage.getItem("neovan-variant")) ?? variants[0]);
+  useEffect(() => { localStorage.setItem("neovan-variant", variant); }, [variant]);
   const [working, setWorking] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const [themeId, setThemeId] = useState<string>(
     () => localStorage.getItem(THEME_KEY) || DEFAULT_THEME_ID,
   );
   const workingSession = useRef<string | null>(null);
-  const [update, setUpdate] = useState<{ version: string; url: string } | null>(null);
-  const [updateDismissed, setUpdateDismissed] = useState(false);
-  const [desktopMsg, setDesktopMsg] = useState<string | null>(null);
+  const updates = useUpdates(lang, working);
 
-  // Startup update check. Desktop: signed feed, downloads+installs+relaunches
-  // automatically. Browser/dev: informational GitHub check only.
   useEffect(() => {
-    const timer = setTimeout(() => {
-      void (async () => {
-        if (isTauri()) {
-          const handled = await autoUpdateDesktop((text) => setDesktopMsg(text), lang);
-          if (handled) return;
-        }
-        const r = await checkForUpdates();
-        if (r.status === "available") setUpdate({ version: r.version, url: r.url });
-      })();
-    }, 1500);
-    return () => clearTimeout(timer);
-  }, []);
+    const save = () => {
+      try {
+        localStorage.setItem(SESSION_KEY, JSON.stringify({
+          projects, activeProjectId, activeSessionId, blocksBySession, drafts,
+        }));
+        setSaveFailed(false);
+      } catch {
+        setSaveFailed(true);
+      }
+    };
+    if (!working) return save();
+    // Avoid serializing the whole history on every streamed token.
+    const timer = window.setTimeout(save, 250);
+    window.addEventListener("pagehide", save);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("pagehide", save);
+    };
+  }, [projects, activeProjectId, activeSessionId, blocksBySession, drafts, working]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = themeId;
@@ -228,10 +238,10 @@ function Shell() {
   };
 
   const send = (text: string, historyText?: string): boolean => {
-    if (working) return false;
+    if (workingSession.current || updates.installing || !provider.selected?.ready) return false;
     const sid = activeSessionId;
     workingSession.current = sid;
-    const history = [
+    const history: ChatMessage[] = [
       {
         role: "system",
         content: t("systemPrompt", { agent, variant }),
@@ -253,131 +263,35 @@ function Shell() {
     }));
     setWorking(true);
 
-    const records = loadKeys();
-    if (!records.length) {
-      setTimeout(() => {
-        setLastAssistantText(sid, t("addKeyFirst"));
-        setWorking(false);
-        workingSession.current = null;
-      }, 900);
-      return true;
-    }
-    void streamWithKeys(sid, records, history);
-    return true;
-  };
-
-  const streamWithKeys = async (
-    sid: string,
-    records: KeyRecord[],
-    history: { role: string; content: string }[],
-  ) => {
-    let received = "";
-    const finish = () => {
+    let textSoFar = "";
+    void provider.store.chat(sid, provider.selected.value, provider.keyId, history, (reply) => {
+      textSoFar = reply;
+      setLastAssistantText(sid, reply);
+    }).then(result => {
+      if (result === "ok") {
+        if (!textSoFar) setLastAssistantText(sid, t("emptyResponse"));
+      } else if (result === "interrupted") {
+        setLastAssistantText(sid, [textSoFar, t("interruptedReply")].filter(Boolean).join("\n\n"));
+      } else {
+        setLastAssistantText(sid, typeof result === "number"
+          ? t("providerHttpError", { status: result }) : t("keysUnavailable"));
+      }
+    }).catch(() => setLastAssistantText(sid, t("interruptedReply"))).finally(() => {
       setWorking(false);
       workingSession.current = null;
-    };
-    for (let attempt = 0; attempt < records.length; attempt++) {
-      const idx = pickKeyIndex(records);
-      if (idx < 0) break;
-      const rec = records[idx];
-      rec.requests++;
-
-      let res: Response;
-      try {
-        res = await httpFetch(`${OPENCODE_BASE_URL}/chat/completions`, {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${rec.secret}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({ model: modelId, messages: history, stream: true }),
-        });
-      } catch {
-        rec.cooldownUntil = Date.now() + 15_000;
-        saveKeys(records);
-        continue;
-      }
-
-      if (res.ok && res.body) {
-        rec.lastStatus = res.status;
-        saveKeys(records);
-        try {
-          const reader = res.body.getReader();
-          const decoder = new TextDecoder();
-          let buffer = "";
-          for (;;) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            buffer += decoder.decode(value, { stream: true });
-            const lines = buffer.split("\n");
-            buffer = lines.pop() ?? "";
-            for (const line of lines) {
-              const t = line.trim();
-              if (!t.startsWith("data:")) continue;
-              const payload = t.slice(5).trim();
-              if (payload === "[DONE]") continue;
-              try {
-                const json = JSON.parse(payload) as {
-                  choices?: { delta?: { content?: string } }[];
-                };
-                const delta = json.choices?.[0]?.delta?.content ?? "";
-                if (delta) {
-                  received += delta;
-                  setLastAssistantText(sid, received);
-                }
-              } catch {
-                // partial SSE line
-              }
-            }
-          }
-        } catch {
-          // connection dropped mid-stream — keep what we have
-        }
-        if (!received) setLastAssistantText(sid, t("emptyResponse"));
-        finish();
-        return;
-      }
-
-      const status = res.status;
-      rec.lastStatus = status;
-      try {
-        await res.body?.cancel();
-      } catch {
-        // ignore
-      }
-      if (status === 429) {
-        const ra = Number(res.headers.get("retry-after"));
-        rec.cooldownUntil = Date.now() + (Number.isFinite(ra) && ra > 0 ? ra : 60) * 1000;
-      } else if (status === 401 || status === 403) {
-        rec.disabled = true;
-      } else if (status >= 500) {
-        rec.cooldownUntil = Date.now() + 15_000;
-      } else {
-        saveKeys(records);
-        setLastAssistantText(sid, t("providerHttpError", { status }));
-        finish();
-        return;
-      }
-      saveKeys(records);
-    }
-
-    if (!received) {
-      setLastAssistantText(sid, t("keysUnavailable"));
-    }
-    finish();
+    });
+    return true;
   };
 
   const newSession = () => {
     const id = `s-${Date.now()}`;
-    const first = projects[0];
     setProjects((ps) =>
       ps.map((p) =>
-        p.id === first.id
+        p.id === activeProjectId
           ? { ...p, sessions: [...p.sessions, { id, title: t("newSession"), letter: "N" }] }
           : p,
       ),
     );
-    setActiveProjectId(first.id);
     setActiveSessionId(id);
   };
 
@@ -421,6 +335,7 @@ function Shell() {
 
   const deleteActiveSession = () => {
     if (working) return;
+    setDraft("");
     const sid = activeSessionId;
     const pid = activeProjectId;
     setBlocksBySession((m) => {
@@ -446,7 +361,7 @@ function Shell() {
 
   const paletteCommands: PaletteCommand[] = [
     { label: t("newSession"), hint: "Ctrl+N", run: newSession },
-    { label: t("settings"), hint: "Ctrl+,", run: () => setSettingsOpen(true) },
+    { label: t("settings"), hint: "Ctrl+,", run: () => setSettingsPage("general") },
     {
       label: sideOpen ? t("cmdHideSidebar") : t("cmdShowSidebar"),
       hint: "Ctrl+B",
@@ -469,19 +384,17 @@ function Shell() {
       } else if (k === "b") {
         e.preventDefault();
         setSideOpen((v) => !v);
-      } else if (k === "n") {
+      } else if (k === "n" || e.code === "KeyN") {
         e.preventDefault();
         newSession();
       } else if (e.code === "Comma") {
         e.preventDefault();
-        setSettingsOpen(true);
+        setSettingsPage("general");
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-    // newSession reads current state setters only; handlers stay stable enough
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [activeProjectId, lang]);
 
   return (
     <div
@@ -493,7 +406,7 @@ function Shell() {
         activeSessionId={activeSessionId}
         onNewSession={newSession}
         onOpenSession={openSession}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenSettings={() => setSettingsPage("general")}
         onProjectStyleChange={changeProjectStyle}
       />
 
@@ -515,36 +428,28 @@ function Shell() {
                 }
               />
 
-              {(desktopMsg || (update && !updateDismissed)) && (
-                <div className="update-banner">
-                  <span>
-                    {desktopMsg ?? t("updateAvailable", { version: update?.version ?? "" })}
-                  </span>
-                  {!desktopMsg && update && (
-                    <>
-                      <a href={update.url} target="_blank" rel="noreferrer">
-                        {t("openRelease")}
-                      </a>
-                      <button type="button" onClick={() => setUpdateDismissed(true)} aria-label={t("close")}>
-                        <X size={14} />
-                      </button>
-                    </>
-                  )}
-                </div>
-              )}
+              {updates.banner}
+              {saveFailed && <div className="update-banner" role="alert">
+                {lang === "ru" ? "Не удалось сохранить чаты. Скопируйте важный текст перед перезапуском."
+                  : "Chats could not be saved. Copy important text before restarting."}
+              </div>}
 
               <MessageList
                 blocks={blocks}
-                working={working}
+                working={working && workingSession.current === activeSessionId}
                 elapsed={elapsed}
                 autoScroll={autoScroll}
               />
               <Composer
+                key={activeSessionId}
+                draft={drafts[activeSessionId] ?? ""}
+                setDraft={setDraft}
                 agent={agent}
-                modelId={modelId}
+                provider={provider}
+                busy={working || updates.installing}
+                openProviders={() => setSettingsPage("providers")}
                 variant={variant}
                 onAgentChange={setAgent}
-                onModelChange={setModelId}
                 onVariantChange={setVariant}
                 onSend={send}
               />
@@ -569,12 +474,13 @@ function Shell() {
         </div>
       </div>
 
-      {settingsOpen && (
+      {settingsPage && (
         <SettingsDialog
           themeId={themeId}
           onThemeChange={setThemeId}
-          modelId={modelId}
-          onModelChange={setModelId}
+          initialPage={settingsPage}
+          checkForUpdates={updates.checkForUpdates}
+          provider={provider}
           variant={variant}
           onVariantChange={setVariant}
           projects={projects}
@@ -588,7 +494,7 @@ function Shell() {
           onMotionChange={setMotion}
           sidebarOn={sideOpen}
           onSidebarChange={setSideOpen}
-          onClose={() => setSettingsOpen(false)}
+          onClose={() => setSettingsPage(null)}
         />
       )}
 

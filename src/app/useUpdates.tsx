@@ -1,0 +1,83 @@
+import { useLayoutEffect, useRef, useState } from "react";
+import { X } from "lucide-react";
+import { useLang, type Lang } from "./i18n";
+import { isTauri, RELEASE_URL, watchUpdates, type UpdateNotice } from "./updates";
+
+const strings = {
+  en: {
+    warning: "You’ll need to reattach unsent files after restart.",
+    install: "Install and restart",
+    wait: "Wait for the response to finish.",
+    downloading: "Downloading NeoVan",
+    installing: "Installing NeoVan and restarting…",
+    failed: "Update failed. Try again.",
+    restart: "Update installed. Restart NeoVan to finish.",
+  },
+  ru: {
+    warning: "После перезапуска неотправленные файлы нужно будет прикрепить заново.",
+    install: "Установить и перезапустить",
+    wait: "Дождитесь конца ответа.",
+    downloading: "Загрузка NeoVan",
+    installing: "Устанавливаем NeoVan и перезапускаем…",
+    failed: "Не удалось обновить приложение. Попробуйте ещё раз.",
+    restart: "Обновление установлено. Перезапустите NeoVan.",
+  },
+};
+
+export function useUpdates(lang: Lang, working: boolean) {
+  const { t } = useLang();
+  const [notice, setNotice] = useState<UpdateNotice | null>(null);
+  const busy = useRef(working);
+  const watcher = useRef<ReturnType<typeof watchUpdates> | null>(null);
+
+  useLayoutEffect(() => {
+    const task = watchUpdates(setNotice, () => busy.current);
+    watcher.current = task;
+    return () => {
+      task.stop();
+      watcher.current = null;
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    busy.current = working;
+    if (working) watcher.current?.markActivity();
+  }, [working]);
+
+  const checkForUpdates = () => watcher.current!.checkForUpdates();
+  const installing = notice?.phase === "installing";
+  if (!notice) return { banner: null, checkForUpdates, installing };
+
+  const s = strings[lang];
+  const { version, phase, percent } = notice;
+  const desktop = isTauri();
+  const offer = phase === "available" || phase === "failed";
+  const message = {
+    available: t("updateAvailable", { version }) + (desktop ? "." : ""),
+    checking: t("checking"),
+    downloading: `${s.downloading} ${version}…${percent == null ? "" : ` ${percent}%`}`,
+    installing: s.installing,
+    failed: s.failed,
+    restart: s.restart,
+  }[phase];
+
+  const banner = (
+    <div className="update-banner" role="status">
+      <span>{message} {desktop && offer && (working ? s.wait : s.warning)}</span>
+      {offer && (desktop ? (
+        <button type="button" className="set-btn primary" disabled={working}
+          onClick={() => watcher.current?.install()}>
+          {s.install}
+        </button>
+      ) : (
+        <a href={RELEASE_URL} target="_blank" rel="noreferrer">{t("openRelease")}</a>
+      ))}
+      {(offer || phase === "restart") && (
+        <button type="button" aria-label={t("close")} onClick={() => watcher.current?.dismiss()}>
+          <X size={14} />
+        </button>
+      )}
+    </div>
+  );
+  return { banner, checkForUpdates, installing };
+}
