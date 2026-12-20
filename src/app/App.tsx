@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { isTauri } from "./updates";
+import { localChat, stopLocal } from "./localOpenCode";
 import { runAgent } from "./agent";
 import { useApproval, FileBrowser } from "./ProjectTools";
 import { useEffect, useRef, useState } from "react";
@@ -167,11 +168,11 @@ function Shell() {
     });
   };
   const [agent, setAgent] = useState(agents[0]);
-  const provider = useProvider();
+  const [working, setWorking] = useState(false);
+  const provider = useProvider(working);
   const [variant, setVariant] = useState(() =>
     variants.find(v => v === localStorage.getItem("neovan-variant")) ?? variants[0]);
   useEffect(() => { localStorage.setItem("neovan-variant", variant); }, [variant]);
-  const [working, setWorking] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const [themeId, setThemeId] = useState<string>(
     () => localStorage.getItem(THEME_KEY) || DEFAULT_THEME_ID,
@@ -299,13 +300,20 @@ function Shell() {
 
     let textSoFar = "";
     const model = provider.selected;
+    let step = 0;
     const request = (onText: (value: string) => void) =>
-      provider.store.chat(sid, model.value, provider.keyId, history, onText);
+      provider.local ? localChat(model.id, history, onText, () => stopped.current, provider.profile, sid, root ? {
+        root, mode: agent,
+        approve: action => approval.ask(root, model.name, action),
+        close: approval.dismiss,
+        refresh: () => setRevision(n => n + 1),
+      } : undefined)
+        : provider.store.chat(sid, model.value, provider.keyId, history, onText, step++ === 0);
     const display = (reply: string) => {
       textSoFar = reply;
       setLastAssistantText(sid, reply);
     };
-    const task = root ? runAgent({
+    const task = root && !provider.local ? runAgent({
       history, request, display, build: agent === "Build", ru: lang === "ru",
       stopped: () => stopped.current,
       approve: action => approval.ask(root, model.name, action),
@@ -315,28 +323,21 @@ function Shell() {
         return output;
       },
     }) : request(display);
-    const rateLimitMessage = () => {
-      const now = Date.now();
-      const until = provider.store.snapshot().connections
-        .map(c => c.record)
-        .filter(k => k.cooldownUntil > now && k.lastModel === model.name)
-        .map(k => k.cooldownUntil)
-        .sort((a, b) => a - b)[0];
-      if (!until) return t("rateLimitedWait");
-      const time = new Date(until).toLocaleString(lang === "ru" ? "ru-RU" : "en-US", {
-        month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false,
-      });
-      return t("rateLimited", { time });
-    };
     void task.then(result => {
       if (result === "ok") {
         if (!textSoFar) setLastAssistantText(sid, t("emptyResponse"));
       } else if (result === "interrupted") {
         setLastAssistantText(sid, [textSoFar, t("interruptedReply")].filter(Boolean).join("\n\n"));
       } else if (result === "cancelled") {
-        setLastAssistantText(sid, [textSoFar, stopped.current ? t("stoppedReply") : t("interruptedReply")].filter(Boolean).join("\n\n"));
+        setLastAssistantText(sid, [textSoFar, stopped.current || provider.local ? t("stoppedReply") : t("interruptedReply")].filter(Boolean).join("\n\n"));
       } else {
-        const message = result === 429 ? rateLimitMessage()
+        const message = typeof result === "object"
+          ? t(result.clientHint ? "clientLimit" : result.free ? "freeLimit" : "rateLimited") + " " + t(result.estimated ? "localPause" : "retryTime", {
+            time: new Date(result.until).toLocaleString(lang === "ru" ? "ru-RU" : "en-US"),
+          })
+          : result === "localError" ? t("localReplyError")
+          : result === 403 ? t("deniedModel")
+          : result === 401 ? t("invalidKey")
           : typeof result === "number" ? t("providerHttpError", { status: result }) : t("keysUnavailable");
         setLastAssistantText(sid, [textSoFar, message].filter(Boolean).join("\n"));
       }
@@ -403,6 +404,7 @@ function Shell() {
 
   const clearSessionById = (sid: string) => {
     if (working && workingSession.current === sid) return;
+    if (provider.local && !working && sid === activeSessionId) stopLocal();
     setBlocksBySession((m) => {
       const next = { ...m };
       delete next[sid];
@@ -415,6 +417,7 @@ function Shell() {
   const deleteSessionById = (pid: string, sid: string) => {
     if (working && workingSession.current === sid) return;
     const wasActive = sid === activeSessionId;
+    if (wasActive && provider.local && !working) stopLocal();
     if (wasActive) setDraft("");
     setBlocksBySession((m) => {
       const next = { ...m };
@@ -543,12 +546,14 @@ function Shell() {
               />
               {working && <button className="set-btn stop-agent" onClick={() => {
                 stopped.current = true;
+                if (provider.local) stopLocal();
                 provider.store.stopChat();
               }}>{lang === "ru" ? "Остановить после текущей операции" : "Stop after current operation"}</button>}
               <Composer
                 key={activeSessionId}
                 draft={drafts[activeSessionId] ?? ""}
                 setDraft={setDraft}
+                projectOpen={!!root}
                 agent={agent}
                 provider={provider}
                 busy={working || updates.installing}

@@ -13,6 +13,7 @@ interface ComposerProps {
   draft: string;
   setDraft: (value: string) => void;
   agent: string;
+  projectOpen: boolean;
   provider: Provider;
   busy: boolean;
   openProviders: () => void;
@@ -34,6 +35,7 @@ export default function Composer({
   draft,
   setDraft,
   agent,
+  projectOpen,
   provider,
   busy,
   openProviders,
@@ -42,11 +44,16 @@ export default function Composer({
   onVariantChange,
   onSend,
 }: ComposerProps) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
+  const unavailable = (pause?: { until: number; estimated?: boolean }) => pause
+    ? t(pause.estimated ? "localPause" : "pausedUntil", {
+      time: new Date(pause.until).toLocaleString(lang === "ru" ? "ru-RU" : "en-US"),
+    }) : t("unavailable");
   const { models, selected, connections, loading } = provider;
+  const hasSource = provider.local || connections.length > 0;
   const [query, setQuery] = useState("");
-  const modelName = selected ? selected.name + " (" + sourceName(selected) + ")" + (selected.ready ? "" : ", " + t("unavailable"))
-    : t(!connections.length ? "missingKey" : models.length ? "chooseModel" : loading ? "checking" : "noModels");
+  const modelName = selected ? selected.name + " (" + sourceName(selected) + ")" + (selected.ready ? "" : ", " + unavailable(selected.pause))
+    : t(!hasSource ? "missingKey" : models.length ? "chooseModel" : loading ? "checking" : "noModels");
   const matches = models.filter(m =>
     [m.id, m.name, sourceName(m)].join(" ").toLowerCase().includes(query.trim().toLowerCase())
   );
@@ -73,7 +80,7 @@ export default function Composer({
     if (!text && files.length === 0) return;
 
     if (!selected?.ready) {
-      if (!connections.length || !models.length) openProviders();
+      if (!hasSource || !models.length) openProviders();
       else { setQuery(""); setMenu("model"); }
       return;
     }
@@ -157,19 +164,22 @@ export default function Composer({
             >
               <Plus size={17} />
             </button>
-            <PickButton label={agent} open={menu === "agent"} onClick={() => toggle("agent")} />
+            {provider.local && <span className="pv-muted" style={{ whiteSpace: "nowrap" }}>
+              {provider.profile ? "ACP #" + provider.profile : "ACP"}
+            </span>}
+            {(!provider.local || projectOpen) && <PickButton label={agent} open={menu === "agent"} onClick={() => toggle("agent")} />}
             <PickButton label={modelName} open={menu === "model"} onClick={() => {
               setQuery("");
-              if (!connections.length) openProviders();
+              if (!hasSource) openProviders();
               else toggle("model");
             }} />
-            <PickButton label={variant} open={menu === "variant"} onClick={() => toggle("variant")} />
+            {!provider.local && <PickButton label={variant} open={menu === "variant"} onClick={() => toggle("variant")} />}
             <button
               type="button"
               className="send-btn"
               onClick={() => void send()}
-              aria-label={t(selected?.ready ? "send" : connections.length ? "chooseModel" : "missingKey")}
-              title={t(selected?.ready ? "send" : connections.length ? "chooseModel" : "missingKey")}
+              aria-label={t(selected?.ready ? "send" : hasSource ? "chooseModel" : "missingKey")}
+              title={t(selected?.ready ? "send" : hasSource ? "chooseModel" : "missingKey")}
               disabled={busy || (!draft.trim() && files.length === 0)}
             >
               <ArrowUp size={16} strokeWidth={2.4} />
@@ -198,7 +208,7 @@ export default function Composer({
                       provider.selectModel(m.value); setMenu(null); taRef.current?.focus();
                     }}>
                       <span>{m.name}</span>
-                      <small>{sourceName(m)}{!m.ready && ", " + t("unavailable")}</small>
+                      <small>{sourceName(m)}{!m.ready && ", " + unavailable(m.pause)}</small>
                       {m.value === selected?.value && <Check size={14} />}
                     </button>
                   ))}

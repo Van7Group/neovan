@@ -1,0 +1,160 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { localCatalog, localChat, stopLocal } from "../src/app/localOpenCode.ts";
+
+const model = "opencode/muse-ember-1.1-free";
+const history = [{role:"system", content:"direct only"}, {role:"user", content:"hello"}];
+
+function native(invoke) {
+  globalThis.window = { __TAURI_INTERNALS__: {
+    transformCallback: () => 1,
+    invoke(name, args) {
+      assert.equal(name, "local_opencode");
+      return invoke(args);
+    },
+  }};
+}
+
+test("ACP catalog and chat use no stored provider credentials and stream in order", async () => {
+  native(async args => {
+    if (args.model) assert.deepEqual(Object.keys(args).sort(), ["model","parent","profile","prompt","stream","turn"]);
+    assert.equal(args.profile,0);
+    if (!args.model) return [{id:model, name:"Muse"}];
+    assert.equal(args.model,model);
+    assert.equal(args.prompt,"hello");
+    args.stream.onmessage("one");
+    args.stream.onmessage(" two");
+  });
+  const [entry] = await localCatalog();
+  assert.equal(entry.value,"acp:" + model);
+  const replies = [];
+  assert.equal(await localChat(entry.id, history, s => replies.push(s), () => false),"ok");
+  assert.deepEqual(replies,["one","one two"]);
+});
+
+test("ACP never retries a rejected prompt or forwards the direct provider system prompt", async () => {
+  const prompts = [];
+  native(async args => { prompts.push(args.prompt); throw Error("private"); });
+  const turns = [...history, { role:"assistant", content:"ok" }, { role:"user", content:"again" }];
+  assert.equal(await localChat(model,turns,()=>{},()=>false),"localError");
+  assert.equal(prompts.length,1);
+  assert.doesNotMatch(prompts[0],/direct only/);
+  assert.match(prompts[0],/again/);
+});
+
+test("ACP cancellation ignores late text and calls the native stop command", async () => {
+  let rendered = false;
+  native(async args => { args.stream.onmessage("late"); });
+  assert.equal(await localChat(model,history,()=>{rendered=true},()=>true),"cancelled");
+  assert.equal(rendered,false);
+  let command;
+  window.__TAURI_INTERNALS__.invoke = async name => { command = name; };
+  stopLocal();
+  assert.equal(command,"stop_opencode");
+});
+
+test("explicit profile change keeps visible dialogue and sends nothing during discovery", async () => {
+  const calls = [];
+  native(async ({profile, prompt}) => {
+    calls.push({profile, prompt});
+    return [{id:model, name:"Muse"}];
+  });
+  const turns = [...history,{role:"assistant",content:"first reply"},{role:"user",content:"continue"}];
+  await localChat(model,history,()=>{},()=>false,2);
+  await localCatalog(4);
+  assert.deepEqual(calls,[{profile:2,prompt:"hello"},{profile:4,prompt:null}]);
+  await localChat(model,turns,()=>{},()=>false,4);
+  assert.equal(calls[2].profile,4);
+  assert.deepEqual(JSON.parse(calls[2].prompt.split("\n")[1]),turns.slice(1));
+});
+
+test("ACP sends only new text while live, restores once after idle, and isolates chats", async () => {
+  const calls = [];
+  native(async args => {
+    calls.push(args);
+    if (calls.length === 3) throw "restore";
+    args.stream.onmessage("ok");
+  });
+  const turns = [...history];
+  const send = async chat => {
+    assert.equal(await localChat(model,turns,()=>{},()=>false,2,chat),"ok");
+    turns.push({role:"assistant",content:"ok"},{role:"user",content:"question " + turns.length});
+  };
+  await send("A");
+  await send("A");
+  assert.equal(calls[1].parent,calls[0].turn);
+  assert.equal(calls[1].prompt,"question 2");
+  await send("A");
+  assert.equal(calls[2].parent,calls[1].turn);
+  assert.equal(calls[3].parent,null);
+  assert.notEqual(calls[3].stream,calls[2].stream);
+  assert.match(calls[3].prompt,/hello/);
+  await send("B");
+  assert.equal(calls[4].parent,null);
+  await send("A");
+  assert.equal(calls[5].parent,null);
+});
+
+test("native Build passes the selected folder, previews tools and handles a one-time decision", async () => {
+  const decisions = [], previews = [], calls = [];
+  let output = "";
+  window.__TAURI_INTERNALS__.invoke = async (name,args) => {
+    if (name === "answer_opencode") { decisions.push(args); return true; }
+    assert.equal(name,"local_opencode");
+    calls.push(args);
+    const tools = [
+      {kind:"read",rawInput:{path:"a.ts"}},
+      {kind:"edit",rawInput:{path:"a.ts"},content:[{type:"diff",path:"a.ts",oldText:"a",newText:"b"}]},
+      {kind:"execute",rawInput:{command:"npm test"}},
+    ];
+    for (const [i,tool] of tools.entries()) {
+      args.stream.onmessage({permission:i,tool:{...tool,toolCallId:String(i)}});
+      await new Promise(r=>setImmediate(r));
+      assert.deepEqual(decisions[i],{id:i,allow:true});
+      args.stream.onmessage({finished:String(i),status:"completed"});
+    }
+    args.stream.onmessage("done");
+  };
+  const project = {root:"D:/fixture",mode:"Build",approve:async p=>{previews.push(p);return true;},refresh(){},close(){}};
+  const result = await localChat(model,history,s=>{output=s;},()=>false,0,"p",project);
+  assert.equal(result,"ok");
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].prompt,"hello");
+  assert.equal(calls[0].root,project.root);
+  assert.equal(calls[0].build,true);
+  assert.deepEqual(previews.map(p=>p.kind),["read","write","run"]);
+  assert.equal(previews[1].before,"a");
+  assert.equal(previews[1].text,"b");
+  assert.equal(previews[2].text,"npm test");
+  assert.match(output,/done/);
+});
+
+test("Plan rejects shell execution and project scope never crosses folders", async () => {
+  const calls = [];
+  let answer;
+  window.__TAURI_INTERNALS__.invoke = async (name,args) => {
+    if (name === "answer_opencode") { answer=args; return; }
+    calls.push(args);
+    if (calls.length === 1) return args.stream.onmessage("ok");
+    args.stream.onmessage({permission:42,tool:{kind:"execute",rawInput:{command:"npm test"}}});
+    await new Promise(r=>setImmediate(r));
+    throw "denied";
+  };
+  const project = {root:"D:/a",mode:"Plan",approve:async()=>assert.fail(),refresh(){},close(){}};
+  await localChat(model,history,()=>{},()=>false,0,"s",project);
+  const more=[...history,{role:"assistant",content:"ok"},{role:"user",content:"next"}];
+  const result=await localChat(model,more,()=>{},()=>false,0,"s",{...project,root:"D:/b"});
+  assert.equal(result,"cancelled");
+  assert.equal(calls[1].parent,null);
+  assert.equal(calls[1].build,false);
+  assert.deepEqual(answer,{id:42,allow:false});
+});
+
+test("a generation error is never retried on another profile", async () => {
+  let calls = 0;
+  native(async args => { if (++calls === 2) throw "rejected"; args.stream.onmessage("ok"); });
+  await localChat(model,history,()=>{},()=>false,3,"current");
+  const next = [...history,{role:"assistant",content:"ok"},{role:"user",content:"continue"}];
+  assert.equal(await localChat(model,next,()=>{},()=>false,3,"current"),"localError");
+  assert.equal(calls,2);
+});

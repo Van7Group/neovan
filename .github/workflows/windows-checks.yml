@@ -22,9 +22,9 @@ jobs:
       - name: Collect Windows test runner
         shell: pwsh
         run: |
-          $runner = @(Get-ChildItem src-tauri/target/debug/deps/neovan_lib-*.exe)
-          if ($runner.Count -ne 1) { throw "Expected one test runner" }
-          Copy-Item -LiteralPath $runner[0].FullName -Destination neovan-tests.exe
+          $runner = @(cargo test --manifest-path src-tauri/Cargo.toml --lib --no-run --message-format=json | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.reason -eq "compiler-artifact" -and $_.profile.test -and $_.executable } | Select-Object -ExpandProperty executable)
+          if ($LASTEXITCODE -ne 0 -or $runner.Count -ne 1) { throw "Expected one test runner" }
+          Copy-Item -LiteralPath $runner[0] -Destination neovan-tests.exe
       - uses: actions/upload-artifact@v4
         with:
           name: windows-tests

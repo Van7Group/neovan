@@ -124,47 +124,93 @@ test("deletion while catalog is in flight never restores an old key", async () =
   assert.equal(JSON.parse(memory.get(saved)).length,1);
 });
 
-test("only eligible keys receive a turn, 429 moves once, local statistics survive restart", async () => {
-  let calls = 0;
-  globalThis.fetch = async (url,init) => {
-    if (url === CATALOG) return Response.json({opencode:list(standard,init.headers.Authorization.endsWith("a")?"another":"shared")});
-    assert.equal(url,standard+"/chat/completions");
-    calls++;
-    return calls === 1 ? new Response(null,{status:429,headers:{"retry-after":"60"}}) : reply();
+test("Auto stops on a client restriction across seven keys, isolates routes and restores the pause", async () => {
+  let posts = 0;
+  globalThis.fetch = async url => {
+    if (url === CATALOG) return Response.json(catalog);
+    posts++;
+    return posts === 1 ? Response.json({error:{name:"RateLimit.FreeUsageLimitError",message:"Free models work in OpenCode (https://opencode.ai)"}},
+      {status:429,headers:{"retry-after":"3600"}}) : reply();
   };
-  for (const id of ["a","b","c"]) store.add(id);
+  for (let i = 0; i < 7; i++) store.add("fixture-" + i);
   await wait();
-  const value = rows()[1].models[0].value;
-  let result;
-  assert.equal(await store.chat("session",value,"",[],v=>result=v),"ok");
-  assert.equal(calls,2);
-  assert.equal(result,"ok");
-  assert.equal(rows()[0].record.requests,0);
-  assert.equal(rows()[1].record.limited,1);
-  assert.ok(rows()[1].record.cooldownUntil > Date.now());
-  const r = new ProviderStore().snapshot().connections[2].record;
-  assert.deepEqual([r.input,r.output,r.requestRate.remaining,r.successes],[4,5,0,1]);
-  assert.equal(await store.chat("session",value,rows()[1].record.id,[],()=>{}),"unavailable");
-  assert.equal(calls,2);
+  const [a,b] = rows()[0].models;
+  const send = (value, id = "") => store.chat("s", value, id, [], () => {});
+  const pause = await send(a.value);
+  assert.equal(pause.clientHint,true);
+  assert.ok(pause.until > Date.now() + 3500000);
+  store = new ProviderStore();
+  store.refresh();
+  await wait();
+  assert.deepEqual(await send(a.value),pause);
+  assert.deepEqual(await send(a.value,rows()[0].record.id),pause);
+  assert.equal(posts,1);
+  assert.deepEqual(rows().map(c=>c.record.requests),[1,0,0,0,0,0,0]);
+  assert.equal(rows()[0].record.limited,1);
+  assert.equal(rows()[0].record.cooldownUntil,0);
+  assert.deepEqual(chatModels(rows(),Date.now()).map(m=>m.ready),[0,7]);
+  assert.deepEqual(chatModels(rows(),pause.until).map(m=>m.ready),[7,7]);
+  assert.equal(await send(b.value,rows()[0].record.id),"ok");
+  const r = new ProviderStore().snapshot().connections[0].record;
+  assert.deepEqual([r.messages,r.requests,r.input,r.output,r.requestRate.remaining,r.successes],[2,2,4,5,0,1]);
+  assert.equal(r.modelPauses[a.value].until,pause.until);
 });
 
-test("repeated 429s stop after two keys instead of burning the whole pool", async () => {
-  let calls = 0;
+test("ordinary 429 leaves six other keys available without replaying the message", async () => {
+  let posts = 0;
   globalThis.fetch = async url => {
-    if (url === CATALOG) return Response.json({opencode:list(standard)});
-    calls++;
-    return new Response(null, {status:429, headers:{"retry-after":"3600"}});
+    if (url === CATALOG) return Response.json(catalog);
+    posts++;
+    return Response.json({error:{code:"RateLimit.FreeUsageLimitError"}},{status:429});
   };
-  for (const id of ["a","b","c"]) store.add(id);
+  for (let i=0;i<7;i++) store.add("fixture-" + i);
   await wait();
   const value = rows()[0].models[0].value;
-  assert.equal(await store.chat("s", value, "", [], () => {}), 429);
-  assert.equal(calls, 2);
-  const records = rows().map(c => c.record);
-  assert.equal(records.filter(r => r.limited === 1).length, 2);
-  const untouched = records.filter(r => r.requests === 0);
-  assert.equal(untouched.length, 1);
-  assert.ok(untouched[0].cooldownUntil <= Date.now());
+  const result = await store.chat("s",value,"",[],()=>{});
+  assert.equal(result.free,true);
+  assert.equal(result.clientHint,false);
+  assert.equal(posts,1);
+  assert.deepEqual(chatModels(rows(),Date.now()).map(m=>m.ready),[6,7]);
+  assert.equal(chatModels([rows()[0]],Date.now())[0].pause.until,result.until);
+});
+
+for (const status of [401,403,503]) test("single attempt on HTTP " + status, async () => {
+  let posts = 0;
+  globalThis.fetch = async url => {
+    if (url === CATALOG) return Response.json(catalog);
+    posts++;
+    return new Response(null,{status});
+  };
+  for (let i=0;i<7;i++) store.add("fixture-" + i);
+  await wait();
+  assert.equal(await store.chat("s",rows()[0].models[0].value,"",[],()=>{}),status);
+  assert.equal(posts,1);
+  assert.equal(rows()[0].record.disabled,status===401);
+  assert.equal(rows()[0].record.cooldownUntil > Date.now(),status===503);
+});
+
+test("agent steps count as separate attempts but one message for the first key", async () => {
+  globalThis.fetch = async url => url===CATALOG ? Response.json(catalog) : reply();
+  store.add("a"); store.add("b");
+  await wait();
+  for (const first of [true,false]) {
+    assert.equal(await store.chat("s",rows()[0].models[0].value,"",[],()=>{},first),"ok");
+  }
+  assert.deepEqual(rows().map(c=>[c.record.messages,c.record.requests]),[[1,1],[0,1]]);
+});
+
+test("legacy 429 migrates only to the unique matching model", async () => {
+  memory.set(saved,JSON.stringify([{id:"id",secret:"fixture",requests:7,lastStatus:429,
+    cooldownUntil:Date.now()+60000,lastModel:"shared"}]));
+  store = new ProviderStore();
+  globalThis.fetch = async () => Response.json({opencode:{models:{
+    ...list(standard).models,...list(standard,"other").models,
+  }}});
+  store.refresh();
+  await wait();
+  assert.deepEqual(chatModels(rows(),Date.now()).map(m=>[m.id,m.ready]),[["other",1],["shared",0]]);
+  assert.equal(rows()[0].record.requests,7);
+  assert.equal(rows()[0].record.messages,undefined);
 });
 
 test("discovery and chat only call catalog and chat endpoints, honoring the selected key", async () => {

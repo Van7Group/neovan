@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { localCatalog, stopLocal } from "./localOpenCode";
 import { chatModels } from "./provider";
 import { ProviderStore } from "./providerStore";
 
-export function useProvider() {
+export function useProvider(working: boolean) {
   const [store] = useState(() => new ProviderStore());
   const { connections, saveFailed } = useSyncExternalStore(store.subscribe, store.snapshot);
   const [now, setNow] = useState(Date.now);
@@ -11,7 +12,34 @@ export function useProvider() {
     return connections.find(c => c.record.id === saved)?.record.id ?? "";
   });
   const [choice, selectModel] = useState(() => localStorage.getItem("neovan-model") ?? "");
-  useEffect(() => store.start(), [store]);
+  const [localModels, setLocalModels] = useState<ReturnType<typeof chatModels>>([]);
+  const [localChoice, setLocalChoice] = useState("");
+  const [checkingLocal, setChecking] = useState(false);
+  const [localFailed, setFailed] = useState(false);
+  const local = localModels.length > 0;
+  const [profile, setProfile] = useState(0);
+  const toggleLocal = async (target: number) => {
+    if (working || checkingLocal) return;
+    if (local && profile === target) {
+      stopLocal();
+      setFailed(false);
+      setLocalModels([]);
+      setLocalChoice("");
+      setProfile(0);
+      return;
+    }
+    setChecking(true);
+    setFailed(false);
+    try {
+      const list = await localCatalog(target);
+      if (!list.length) throw Error("empty");
+      setProfile(target);
+      setLocalModels(list);
+      setLocalChoice((list.find(m => m.value === localChoice) ?? list.find(m => m.id === "opencode/muse-ember-1.1-free") ?? list[0]).value);
+    } catch { setFailed(true); }
+    finally { setChecking(false); }
+  };
+  useEffect(() => local ? undefined : store.start(), [store, local]);
   useEffect(() => {
     try {
       localStorage.setItem("neovan-model", choice);
@@ -22,15 +50,18 @@ export function useProvider() {
   // Recompute availability when the next pause expires.
   useEffect(() => {
     const current = Date.now();
-    const expiries = connections.map(c => c.record.cooldownUntil).filter(t => t > now);
+    const expiries = connections.flatMap(({ record }) => [
+      record.cooldownUntil, ...Object.values(record.modelPauses ?? {}).map(p => p.until),
+    ]).filter(t => t > now);
     if (!expiries.length) return;
     const timer = setTimeout(() => setNow(Date.now()), Math.min(2_147_483_647, Math.min(...expiries) - current + 20));
     return () => clearTimeout(timer);
   }, [connections, now]);
 
   const scoped = useMemo(() => connections.filter(c => !keyId || c.record.id === keyId), [connections, keyId]);
-  const models = useMemo(() => chatModels(scoped, Date.now()), [scoped, now]);
-  const selected = models.find(m => m.value === choice);
+  const direct = useMemo(() => chatModels(scoped, Date.now()), [scoped, now]);
+  const models = local ? localModels : direct;
+  const selected = checkingLocal ? undefined : models.find(m => m.value === (local ? localChoice : choice));
   const loading = scoped.some(c => c.refreshing);
   const remove = (id: string) => {
     if (id === keyId) {
@@ -39,7 +70,8 @@ export function useProvider() {
     }
     store.remove(id);
   };
-  return { store, saveFailed, connections, scoped, models, keyId, setKeyId, selected, selectModel, loading, remove };
+  return { store, saveFailed, connections, scoped, models, keyId, setKeyId, selected, selectModel: local ? setLocalChoice : selectModel, loading, remove,
+    local, profile, working, toggleLocal, checkingLocal, localFailed };
 }
 
 export type Provider = ReturnType<typeof useProvider>;

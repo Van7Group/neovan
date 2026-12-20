@@ -11,7 +11,8 @@ type NativeAction = Exclude<Action, { tool: "edit" | "write" }>
   | { tool: "write"; path: string; before: string | null; content: string };
 
 export interface Approval {
-  kind: "write" | "run" | "share";
+  kind: "write" | "run" | "share" | "read";
+  native?: boolean;
   label: string;
   text: string;
   before?: string | null;

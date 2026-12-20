@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { ArrowRight, Check, ChevronDown, RefreshCw, Search, Trash2 } from "lucide-react";
+import { invoke } from "@tauri-apps/api/core";
+import { isTauri } from "../../app/updates";
 import { useLang } from "../../app/i18n";
 import { maskKey, type KeyRecord } from "../../app/keys";
 import {
@@ -52,7 +54,7 @@ function useFormat() {
   const locale = lang === "ru" ? "ru-RU" : "en-US";
   return {
     time: (ts: number) => new Date(ts).toLocaleString(locale, {
-      month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false,
+      month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
     }),
     number: (value?: number) => value === undefined ? "—" : value.toLocaleString(locale),
     problem: (status: number) => status === 0 ? t("networkProblem")
@@ -70,6 +72,7 @@ function KeyState({ c, now }: { c: Connection; now: number }) {
     : catalogError !== undefined ? t("checkFailed", { error: problem(catalogError) })
     : !models ? t("checking")
     : k.cooldownUntil > now ? t("pausedUntil", { time: time(k.cooldownUntil) })
+    : !ok && models.some(m => m.route) ? t("unavailable")
     : ok ? t("keyReady") : t("noModels");
   return <span className={"key-state" + (ok && catalogError === undefined ? " ready" : "")}>{label}</span>;
 }
@@ -82,8 +85,95 @@ export function KeysPage({ provider, onLimits }: { provider: Provider; onLimits:
   const [duplicate, setDuplicate] = useState(false);
   const [confirm, setConfirm] = useState("");
   const { connections, store } = provider;
+  const [profiles, setProfiles] = useState<number[]>([]);
+  const [target, setTarget] = useState(provider.profile);
+  const [names, setNames] = useState<Record<number,string>>({});
+  const [editing, setEditing] = useState<"new" | "rename" | null>(null);
+  const [name, setName] = useState("");
+  const [pending, setPending] = useState(false);
+  const [notice, setNotice] = useState<"profileWait" | "profileDone" | "profileError" | "profileLoginError" | null>(null);
+  const busy = provider.working || provider.checkingLocal || pending;
+  const active = provider.local && target === provider.profile;
+  const profileName = (id: number) => !id ? t("localTemp") : id === 1 ? t("localMain")
+    : "#" + id + (id <= 5 ? " · acc" + id : names[id] ? " · " + names[id] : "");
+  useEffect(() => {
+    if (!isTauri()) return;
+    void invoke<number[]>("opencode_profiles").then(ids => {
+      if (Array.isArray(ids)) setProfiles(prev => [...new Set([...ids, ...prev])]);
+    }).catch(() => setNotice("profileError"));
+    void invoke<Record<number,string>>("profile_names").then(labels => {
+      if (labels) setNames(prev => ({...labels, ...prev}));
+    }).catch(() => setNotice("profileError"));
+  }, []);
+  const saveProfile = async () => {
+    if (busy || !editing || !name.trim()) return;
+    setPending(true);
+    setNotice(null);
+    try {
+      let id = target;
+      if (editing === "new") {
+        id = await invoke<number>("create_profile", { name: name.trim() });
+        setProfiles(prev => [...new Set([...prev, id])]);
+        setTarget(id);
+      } else {
+        await invoke("rename_profile", { profile: id, name: name.trim() });
+      }
+      setNames(prev => ({ ...prev, [id]: name.trim() }));
+      setEditing(null);
+    } catch { setNotice("profileError"); }
+    finally { setPending(false); }
+  };
+  const login = async () => {
+    if (busy || active || target < 6) return;
+    setPending(true);
+    setNotice("profileWait");
+    try {
+      await invoke("login_profile", { profile: target });
+      setNotice("profileDone");
+    } catch { setNotice("profileLoginError"); }
+    finally { setPending(false); }
+  };
   return <>
     <h3>{t("providers")}</h3>
+    {isTauri() && <section className="set-group">
+      <label className="set-row">
+        <span className="info name">{t("localProfile")}</span>
+        <select className="set-select" aria-label={t("localProfile")} value={target}
+          disabled={busy || !!editing}
+          onChange={event => { setNotice(null); setTarget(Number(event.target.value)); }}>
+          {[...new Set([0, ...profiles, provider.profile])].map(id =>
+            <option key={id} value={id}>{profileName(id)}</option>)}
+        </select>
+      </label>
+      <div className="set-row">
+        {editing ? <form className="pv-line" onSubmit={event => {event.preventDefault(); void saveProfile();}}>
+          <input autoFocus className="key-input" aria-label={t("profileName")} placeholder={t("profileName")}
+            autoComplete="off" value={name} maxLength={40} disabled={busy} onChange={e => setName(e.target.value)} />
+          <button className="set-btn primary" disabled={busy || !name.trim()}>{t(editing === "new" ? "add" : "rename")}</button>
+          <button className="set-btn" type="button" disabled={busy} onClick={() => {setEditing(null);setNotice(null);}}>{t("cancel")}</button>
+        </form> : <div className="pv-line">
+          <button className="set-btn" disabled={busy} onClick={() => {setName("");setNotice(null);setEditing("new");}}>{t("profileCreate")}</button>
+          {target >= 6 && <>
+            <button className="set-btn" disabled={busy} onClick={() => {setName(names[target] ?? "");setNotice(null);setEditing("rename");}}>{t("rename")}</button>
+            <button className="set-btn" disabled={busy || active} onClick={login}>{t("profileLogin")}</button>
+            {active && <span className="pv-muted">{t("profileDisconnect")}</span>}
+          </>}
+        </div>}
+      </div>
+      {notice && <div className="set-row" role="status">{t(notice)}</div>}
+      <div className="set-row">
+        <div className="info">
+          <div className="name">{t("localTitle")}</div>
+          <div className="desc">{t("localHint")}</div>
+          {provider.local && <strong>{t("localActive", {profile: profileName(provider.profile)})}</strong>}
+          {provider.localFailed && <p role="alert">{t("localFailed")}</p>}
+        </div>
+        <button className="set-btn" disabled={busy || !!editing} onClick={() => {setNotice(null); void provider.toggleLocal(target);}}>
+          {t(provider.checkingLocal ? "checking" : !provider.local ? "localStart" : target === provider.profile ? "localStop" : "localSwitch")}
+        </button>
+      </div>
+    </section>}
+    {provider.local && <LocalModels provider={provider} />}
     <p className="sub">{t("providersSub")}</p>
     <form className="pv-line key-form" onSubmit={event => {
       event.preventDefault();
@@ -128,12 +218,28 @@ export function KeysPage({ provider, onLimits }: { provider: Provider; onLimits:
   </>;
 }
 
+function LocalModels({ provider }: { provider: Provider }) {
+  const { t } = useLang();
+  return <label className="set-row">
+    <span className="info name">{t("localTitle")} · {provider.models.length}</span>
+    <select className="set-select" aria-label={t("defaultModel")} value={provider.selected?.value ?? ""}
+      onChange={e => provider.selectModel(e.target.value)}>
+      {provider.models.map(m => <option key={m.value} value={m.value}>{m.name}</option>)}
+    </select>
+  </label>;
+}
+
 export function ModelsPage({ provider, onAdd, variant, onVariantChange }: Props & {
   variant: string; onVariantChange: (v: string) => void;
 }) {
   const { t } = useLang();
   const [query, setQuery] = useState("");
   const { scoped, models, keyId, selected, selectModel } = provider;
+  if (provider.local) return <>
+    <h3>{t("modelsPage")}</h3>
+    <p className="sub">{t("localHint")}</p>
+    <LocalModels provider={provider} />
+  </>;
   const catalog = new Map<string, ListedModel>();
   for (const c of scoped) for (const m of c.models ?? []) catalog.set(m.value, m);
   const items = [...catalog.values()].filter(m =>
@@ -189,7 +295,7 @@ export function ModelsPage({ provider, onAdd, variant, onVariantChange }: Props 
 function UsageCharts({ rows }: { rows: Connection[] }) {
   const { t } = useLang();
   const { number } = useFormat();
-  const sum = (field: "requests" | "failures" | "limited" | "input" | "output" | "successes") => {
+  const sum = (field: "messages" | "requests" | "failures" | "limited" | "input" | "output" | "successes") => {
     const values = rows.map(c => c.record[field]).filter(x => x !== undefined);
     return values.length ? values.reduce((n, x) => n + x, 0) : 0;
   };
@@ -223,6 +329,7 @@ function UsageCharts({ rows }: { rows: Connection[] }) {
       <span className="pv-donut-label">{t("successRate")}</span>
     </div>
     <div className="pv-bars">
+      {bar(t("sentMessages"), sum("messages"), ratio(sum("messages"), requests), "in")}
       <div className="pv-bar-row">
         <span>{t("requests")}</span>
         <span className="pv-track">
@@ -279,6 +386,9 @@ export function LimitsPage({ provider, onAdd }: Props) {
           {!!k.lastRequestAt && <div className="pv-muted">
             {t("lastCall")}, {time(k.lastRequestAt)}, {k.lastModel}, {problem(k.lastStatus ?? 0)}
           </div>}
+          {Object.entries(k.modelPauses ?? {}).filter(([, p]) => p.until > now).map(([value, p]) =>
+            <div key={value} className="pv-muted">{p.name} · {t(p.clientHint ? "clientLimit" : p.free ? "freeLimit" : "rateLimited")}{" "}
+              {t(p.estimated ? "localPause" : "retryTime", { time: time(p.until) })}</div>)}
           <Remaining rate={k.requestRate} label={t("leftRequests")} now={now} />
           <Remaining rate={k.tokenRate} label={t("leftTokens")} now={now} />
           {rows.length > 1 && <details>

@@ -10,7 +10,9 @@ API keys, chat history, text drafts and usage statistics are stored in the app's
 Choose **Open folder** on Windows to work with a directory. Reopen it after restarting to grant access again.
 Plan and Explore can list and read files. Build can also propose UTF-8 edits and PowerShell commands.
 Review each change before saving and each command before running. PowerShell runs with your account privileges
-and can access paths outside the project. Review tool output before sharing it with the selected model.
+and can access paths outside the project.
+For native ACP tools, connect local OpenCode in **Settings → Providers** and open a trusted folder.
+Review requests before allowing access. Approved tool results go directly to the selected model.
 
 ## Run
 

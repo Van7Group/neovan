@@ -19,11 +19,13 @@ export function useApproval() {
   const { lang } = useLang();
   const ru = lang === "ru";
   const title = {
+    read: ru ? "Разрешить чтение проекта?" : "Allow project read?",
     share: ru ? "Отправить результат модели?" : "Share result with model?",
     write: ru ? "Сохранить изменения?" : "Save changes?",
     run: ru ? "Выполнить команду?" : "Run command?",
   };
   const confirm = {
+    read: ru ? "Разрешить один раз" : "Allow once",
     share: ru ? "Отправить" : "Share",
     write: ru ? "Сохранить" : "Save",
     run: ru ? "Выполнить" : "Run",
@@ -39,6 +41,9 @@ export function useApproval() {
       <h3 id="approval-title">{title[prompt.kind]}</h3>
       <div className="project-path">{prompt.root}</div>
       <strong>{prompt.label}</strong>
+      {prompt.native && <p>{prompt.model} · {ru
+        ? "OpenCode передаст результат инструмента модели. Разрешение действует один раз."
+        : "OpenCode will send the tool result to the model. Permission applies once."}</p>}
       {prompt.kind === "run" && <p>{ru
         ? "PowerShell получит права вашей учётной записи, включая доступ вне проекта."
         : "PowerShell runs with your account permissions, including access outside the project."}</p>}
@@ -56,7 +61,7 @@ export function useApproval() {
       </footer>
     </section>
   </div>;
-  return { ask, dialog, pending };
+  return { ask, dialog, pending, dismiss: () => { if (pending.current) decide(false); } };
 }
 
 export function FileBrowser({ root, revision }: { root: string; revision: number }) {

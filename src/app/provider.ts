@@ -1,5 +1,5 @@
 import type { Protocol } from "./protocols";
-import type { KeyRecord } from "./keys";
+import type { KeyRecord, ModelPause } from "./keys";
 
 export const CATALOG = "https://opencode.ai/console/api/v1/models";
 export type Rate = { remaining: number; limit?: number; resetsAt?: number };
@@ -72,17 +72,36 @@ export function readCatalog(raw: unknown): ListedModel[] {
 }
 
 export function available(c: Connection, m: ListedModel, now: number) {
-  return !!m.route && !c.record.disabled && c.record.cooldownUntil <= now;
+  return !!m.route && !c.record.disabled && c.record.cooldownUntil <= now
+    && (c.record.modelPauses?.[m.value]?.until ?? 0) <= now;
+}
+
+// A client restriction can affect the whole route. Ordinary limits belong
+// only to the responding key. Show the earliest retry when all keys wait.
+export function modelPause(connections: Connection[], value: string, now: number) {
+  let first: ModelPause | undefined;
+  let client: ModelPause | undefined;
+  let ready = false;
+  for (const c of connections) {
+    if (c.record.disabled) continue;
+    const pause = c.record.modelPauses?.[value];
+    if (pause?.clientHint && pause.until > (client?.until ?? now)) client = pause;
+    if (!c.models?.some(m => m.value === value && m.route)) continue;
+    if (pause && pause.until > now) {
+      if (!first || pause.until < first.until) first = pause;
+    } else if (c.record.cooldownUntil <= now) ready = true;
+  }
+  return client ?? (ready ? undefined : first);
 }
 
 export function chatModels(connections: Connection[], now: number) {
-  const options = new Map<string, ListedModel & { ready: number }>();
+  const options = new Map<string, ListedModel & { ready: number; pause?: ModelPause }>();
   for (const c of connections) {
     if (c.record.disabled) continue;
     for (const m of c.models ?? []) {
       if (!m.route) continue;
-      const option = options.get(m.value) ?? { ...m, ready: 0 };
-      if (available(c, m, now)) option.ready++;
+      const option = options.get(m.value) ?? { ...m, ready: 0, pause: modelPause(connections, m.value, now) };
+      if (!option.pause && available(c, m, now)) option.ready++;
       options.set(m.value, option);
     }
   }

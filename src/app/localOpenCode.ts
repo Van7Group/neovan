@@ -1,0 +1,122 @@
+import { Channel, invoke } from "@tauri-apps/api/core";
+import type { ChatMessage } from "./protocols";
+import type { Outcome } from "./providerStore";
+import type { chatModels } from "./provider";
+import type { Approval } from "./agent";
+
+let cursor: { scope: string; turn: string } | undefined;
+
+interface Project {
+  root: string;
+  mode: string;
+  approve: (item: Approval) => Promise<boolean>;
+  close: () => void;
+  refresh: () => void;
+}
+
+interface Tool {
+  toolCallId: string;
+  kind: string;
+  title?: string;
+  rawInput: { command?: string; cwd?: string; path?: string };
+  content?: { type: string; path: string; oldText?: string; newText?: string }[];
+}
+
+type Event = string | { permission: number; tool: Tool } | { finished: string; status: string };
+
+export async function localCatalog(profile = 0): Promise<ReturnType<typeof chatModels>> {
+  cursor = undefined;
+  const rows = await invoke<{ id: string; name: string }[]>("local_opencode", {
+    profile, model: null, prompt: null, stream: new Channel<Event>(),
+  });
+  return rows.map(({ id, name }) => ({
+    id, name, value: "acp:" + id, kind: "chat", provider: profile ? `OpenCode · ACP #${profile}` : "OpenCode · ACP", ready: 1,
+  }));
+}
+
+function preview(tool: Tool): Approval {
+  const input = tool.rawInput;
+  const label = tool.kind + " · " + (input.path || tool.title || tool.toolCallId);
+  if (tool.kind === "execute") {
+    return { kind: "run", label: input.cwd || "PowerShell", text: input.command!, native: true };
+  }
+  if (tool.kind === "read" || tool.kind === "search") {
+    return { kind: "read", label, text: JSON.stringify(input, null, 2), native: true };
+  }
+  const changes = tool.content?.filter(c => c.type === "diff") ?? [];
+  const change = changes[0];
+  if (changes.length === 1 && typeof change.newText === "string") {
+    return { kind: "write", label: change.path, before: change.oldText, text: change.newText, native: true };
+  }
+  return { kind: "write", label, text: JSON.stringify({ input, changes }, null, 2), native: true };
+}
+
+export async function localChat(id: string, history: ChatMessage[], display: (text: string) => void,
+  stopped: () => boolean, profile = 0, chat = "", project?: Project): Promise<Outcome> {
+  let text = "";
+  const scope = JSON.stringify([profile, id, chat, project?.root, project?.mode]);
+  const parent = chat && cursor?.scope === scope && history.length > 2 ? cursor.turn : null;
+  cursor = undefined;
+  const turn = crypto.randomUUID();
+  const tools = new Map<string, Tool>();
+  let closed = false;
+  const handle = async (event: Event) => {
+    if (closed || stopped()) return;
+    if (typeof event === "string") {
+      display(text += event);
+      return;
+    }
+    if ("finished" in event) {
+      const tool = tools.get(event.finished);
+      if (!tool) return;
+      tools.delete(event.finished);
+      const name = tool.rawInput.path || tool.title || tool.kind;
+      text += (text && !text.endsWith("\n") ? "\n" : "") +
+        (event.status === "completed" ? "✓ " : "✗ ") + name + "\n";
+      display(text);
+      if (!["read", "search"].includes(tool.kind)) project?.refresh();
+      return;
+    }
+    const { permission, tool } = event;
+    let allow = false;
+    if (project && (project.mode === "Build" || ["read", "search"].includes(tool.kind))) {
+      allow = await project.approve(preview(tool));
+    }
+    if (closed || stopped()) return;
+    if (allow) tools.set(tool.toolCallId, tool);
+    await invoke("answer_opencode", { id: permission, allow });
+  };
+  const submit = (previous: string | null) => {
+    const stream = new Channel<Event>();
+    stream.onmessage = event => { void handle(event).catch(() => stopLocal()); };
+    const turns = history.filter(m => m.role !== "system");
+    const prompt = !previous && turns.length > 1
+      ? "Continue the conversation. Answer the last user message.\n" + JSON.stringify(turns)
+      : turns[turns.length - 1].content;
+    return invoke("local_opencode", {
+      profile, model: id, prompt, stream, parent: previous, turn,
+      ...(project && { root: project.root, build: project.mode === "Build" }),
+    });
+  };
+  try {
+    try {
+      await submit(parent);
+    } catch (error) {
+      if (!parent || error !== "restore" || stopped() || text) throw error;
+      await submit(null);
+    }
+    if (stopped()) return "cancelled";
+    if (chat && text) cursor = { scope, turn };
+    return "ok";
+  } catch (error) {
+    return stopped() || error === "denied" ? "cancelled" : "localError";
+  } finally {
+    closed = true;
+    project?.close();
+  }
+}
+
+export function stopLocal() {
+  cursor = undefined;
+  void invoke("stop_opencode").catch(() => {});
+}
