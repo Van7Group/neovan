@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { MessageSquare, Search, Settings as SettingsIcon, SquarePen, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import { MessageSquare, Plus, Search, Settings as SettingsIcon, SquarePen, X } from "lucide-react";
 import type { ProjectIcon, ProjectItem } from "../../types";
 import { ProjectIconMenu, ProjectTile } from "../ui/controls";
 import { useLang } from "../../app/i18n";
@@ -7,6 +7,7 @@ import { useLang } from "../../app/i18n";
 interface SidebarProps {
   projects: ProjectItem[];
   activeSessionId: string;
+  onCreateProject: (name: string) => void;
   onNewSession: () => void;
   onOpenSession: (project: ProjectItem, sessionId: string) => void;
   onOpenSettings: () => void;
@@ -16,6 +17,7 @@ interface SidebarProps {
 export default function Sidebar({
   projects,
   activeSessionId,
+  onCreateProject,
   onNewSession,
   onOpenSession,
   onOpenSettings,
@@ -26,6 +28,15 @@ export default function Sidebar({
   const [query, setQuery] = useState("");
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [pickerFor, setPickerFor] = useState<string | null>(null);
+
+  const [creating, setCreating] = useState(false);
+  useEffect(() => {
+    const project = projects.find(p => p.sessions.some(s => s.id === activeSessionId));
+    if (project) setCollapsed(c => c[project.id] ? { ...c, [project.id]: false } : c);
+    setQuery("");
+    setSearchOpen(false);
+    setCreating(false);
+  }, [activeSessionId]);
 
   const q = query.trim().toLowerCase();
   const visible = projects
@@ -80,7 +91,15 @@ export default function Sidebar({
       </nav>
 
       <div className="side-scroll">
-        <div className="recent-label">{t("recent")}</div>
+        <div className="projects-label">
+          {t("projectsPage")}
+          <button className="tb-icon" aria-label={t("newProject")} title={t("newProject")}
+            onClick={() => { closeSearch(); setCreating(!creating); }}><Plus size={16} /></button>
+        </div>
+        {creating && <ProjectForm onSave={onCreateProject} onCancel={() => setCreating(false)} />}
+        {!projects.length && !creating && <button className="session-row create-project"
+          onClick={() => setCreating(true)}>{t("newProject")}</button>}
+        {q && !visible.length && <div className="palette-empty">{t("noMatches")}</div>}
         {visible.map((p) => (
           <div key={p.id}>
             <div className="proj-head">
@@ -133,4 +152,24 @@ export default function Sidebar({
       </div>
     </aside>
   );
+}
+
+export function ProjectForm({ name = "", onSave, onCancel }: {
+  name?: string;
+  onSave: (name: string) => void;
+  onCancel: () => void;
+}) {
+  const { t } = useLang();
+  const [value, setValue] = useState(name);
+  return <form className="project-form" onSubmit={e => {
+    e.preventDefault();
+    if (value.trim()) onSave(value.trim());
+  }} onKeyDown={e => {
+    if (e.key === "Escape") { e.stopPropagation(); onCancel(); }
+  }}>
+    <input autoFocus maxLength={80} placeholder={t("projectName")} aria-label={t("projectName")}
+      value={value} onChange={e => setValue(e.target.value)} />
+    <button className="set-btn primary" disabled={!value.trim()}>{t(name ? "rename" : "add")}</button>
+    <button type="button" className="tb-icon" onClick={onCancel} aria-label={t("cancel")}><X size={14}/></button>
+  </form>;
 }

@@ -93,7 +93,7 @@ export function KeysPage({ provider, onLimits }: { provider: Provider; onLimits:
         setDuplicate(false);
       } else setDuplicate(true);
     }}>
-      <strong>OpenCode</strong>
+      <strong>opencode.ai</strong>
       <input className="key-input" type="password" value={draft} spellCheck={false} autoComplete="off"
         onChange={e => { setDraft(e.target.value); setDuplicate(false); }}
         placeholder={t("newKey")} aria-label={t("newKey")} />

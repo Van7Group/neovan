@@ -1,6 +1,6 @@
 import type { Update } from "@tauri-apps/plugin-updater";
 
-export const APP_VERSION = "0.3.6";
+export const APP_VERSION = "0.3.7";
 const REPO = "Van7Group/neovan";
 export const RELEASE_URL = `https://github.com/${REPO}/releases/latest`;
 const CHECK_INTERVAL = 15 * 60_000;
@@ -55,14 +55,13 @@ async function browserCheck(signal: AbortSignal): Promise<UpdateCheck> {
     : { status: "latest", version };
 }
 
-type Trigger = "startup" | "periodic" | "manual" | "install";
+type Trigger = "periodic" | "manual" | "install";
 
 /** One schedule for the automatic checks, Settings and the install button. */
 export function watchUpdates(notify: (notice: UpdateNotice | null) => void, working: () => boolean) {
   const lifetime = new AbortController();
   const { signal } = lifetime;
-  const startup = Date.now() + 1_500;
-  let due = startup;
+  let due = Date.now() + 1_500;
   let pending: Promise<UpdateCheck> | null = null;
   let installRequested = false;
   let dismissed = "";
@@ -77,7 +76,6 @@ export function watchUpdates(notify: (notice: UpdateNotice | null) => void, work
     let native: Update | null = null;
     const started = activity;
     const requested = trigger === "install" ? offered : "";
-    const unattended = trigger === "startup" && !started && !working();
     const canInstall = () => !signal.aborted && !working() && activity === started;
     if (requested) show({ version: requested, phase: "checking" });
     try {
@@ -101,7 +99,7 @@ export function watchUpdates(notify: (notice: UpdateNotice | null) => void, work
 
       const { version } = result;
       offered = version;
-      if (!native || (!unattended && requested !== version) || !canInstall()) {
+      if (!native || requested !== version || !canInstall()) {
         show({ version, phase: "available" });
         return result;
       }
@@ -135,7 +133,7 @@ export function watchUpdates(notify: (notice: UpdateNotice | null) => void, work
       }
       return result;
     } catch (error) {
-      if (requested || (native && unattended)) show({ version: offered, phase: "failed" });
+      if (requested) show({ version: offered, phase: "failed" });
       return { status: "error", message: error instanceof Error ? error.message : String(error) };
     } finally {
       await native?.close().catch(() => {});
@@ -161,7 +159,7 @@ export function watchUpdates(notify: (notice: UpdateNotice | null) => void, work
       window.clearTimeout(timer);
       timer = window.setTimeout(whenDue, Math.min(CHECK_INTERVAL, due - now));
     } else if (navigator.onLine) {
-      void run(due === startup && now - startup < CHECK_TIMEOUT ? "startup" : "periodic");
+      void run("periodic");
     }
   }
 

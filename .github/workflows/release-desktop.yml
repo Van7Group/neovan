@@ -31,7 +31,7 @@ jobs:
             NeoVan desktop release.
 
             ## Install
-            Download the setup `.exe` below and run it. Installed copies check this feed at startup and update themselves automatically.
+            Download the setup `.exe` below and run it. NeoVan checks for updates in the background. Choose Install and restart when ready.
 
             ## Windows SmartScreen
             The installer is not code-signed yet, so Windows may show a blue SmartScreen warning on first launch ("Windows protected your PC"). This is expected for a new open-source build without a paid signing certificate and download reputation — not a virus warning.

@@ -74,13 +74,16 @@ function setup(t, web = false) {
   return { watcher, notices, events, tick, fake, timers };
 }
 
-test("unattended startup installs after 1.5s", async t => {
-  const { tick, events, notices } = setup(t);
+test("startup only checks, downloads require a click", async t => {
+  const { tick, events, notices, watcher } = setup(t);
   await tick(1499);
   assert.deepEqual(events, []);
   await tick(1);
-  assert.deepEqual(events, ["check", "download", "install", "relaunch", "close"]);
-  assert.equal(notices[1].percent, 40);
+  assert.deepEqual(events, ["check", "close"]);
+  assert.equal(notices.at(-1).phase, "available");
+  await watcher.install();
+  assert.deepEqual(events.slice(2), ["check", "download", "install", "relaunch", "close"]);
+  assert.ok(notices.some(n => n?.percent === 40));
 });
 
 test("startup activity prevents auto-install, repeated checks respect dismiss per version", async t => {
@@ -104,6 +107,8 @@ test("starting a chat during download defers installation until requested while 
   const { tick, events, notices, watcher, fake } = setup(t);
   fake.duringDownload = () => window.dispatchEvent(new Event("input"));
   await tick(1500);
+  events.length = 0;
+  await watcher.install();
   assert.deepEqual(events, ["check", "download", "close"]);
   assert.equal(notices.at(-1).phase, "available");
   fake.busy = true;
@@ -157,6 +162,8 @@ test("unmount during download releases the native resource and never installs", 
   const { tick, events, fake, watcher, timers } = setup(t);
   fake.duringDownload = () => watcher.stop();
   await tick(1_500);
+  events.length = 0;
+  await watcher.install();
   assert.equal(timers.size, 0);
   assert.deepEqual(events, ["check", "download", "close"]);
 });

@@ -2,7 +2,7 @@
 
 Open-source desktop chat app inspired by OpenCode.
 
-Add your own OpenCode API key in Settings to choose a model and chat directly with the provider.
+Connect a provider in Settings and choose a chat model.
 API keys, chat history, text drafts and usage statistics are stored in the app's local profile.
 
 ## Run
@@ -13,7 +13,7 @@ npm run dev     # development server
 npm run build   # production build into dist/ (then serve dist/ statically)
 ```
 
-Requires Node.js 18+.
+Use Node.js 22.13+ for development and tests.
 
 ## Desktop app & updates
 
@@ -30,8 +30,7 @@ Releases are cut from version tags: pushing a `v*` tag runs
 installer, signs the update and publishes a GitHub Release (including the updater feed
 `latest.json`).
 
-Installed copies check that feed at startup: when a newer signed build
-exists they download it, install it and relaunch automatically.
+Installed copies check for updates in the background. Select Install and restart to update.
 
 Provider API keys are entered in Settings → Providers and stored only on
 that device (never in this repository). The chat then talks to the
@@ -61,7 +60,7 @@ src/
     chat/                   MessageList, Composer
     settings/               SettingsDialog
     ui/                     shared controls (chips, menus, token ring)
-  data/mock.ts              demo projects/sessions/messages (generic)
+  data/mock.ts              chat modes and variants
   themes/                   generated theme CSS + metadata
   types.ts
 scripts/gen-themes.py       theme generator

@@ -68,10 +68,15 @@ export default function Composer({
   const removeFile = (index: number) => setFiles((prev) => prev.filter((_, i) => i !== index));
 
   const send = async () => {
-    if (busy || !selected?.ready) return;
+    if (busy) return;
     const text = draft.trim();
     if (!text && files.length === 0) return;
 
+    if (!selected?.ready) {
+      if (!connections.length || !models.length) openProviders();
+      else { setQuery(""); setMenu("model"); }
+      return;
+    }
     const display = text || t("attachedFiles");
     let history = display;
     if (files.length > 0) {
@@ -163,8 +168,9 @@ export default function Composer({
               type="button"
               className="send-btn"
               onClick={() => void send()}
-              aria-label={t("send")}
-              disabled={busy || !selected?.ready || (!draft.trim() && files.length === 0)}
+              aria-label={t(selected?.ready ? "send" : connections.length ? "chooseModel" : "missingKey")}
+              title={t(selected?.ready ? "send" : connections.length ? "chooseModel" : "missingKey")}
+              disabled={busy || (!draft.trim() && files.length === 0)}
             >
               <ArrowUp size={16} strokeWidth={2.4} />
             </button>

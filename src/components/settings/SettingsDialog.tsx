@@ -1,3 +1,4 @@
+import { ProjectForm } from "../layout/Sidebar";
 import { useEffect, useState } from "react";
 import {
   Cpu,
@@ -55,6 +56,9 @@ interface SettingsDialogProps {
   variant: string;
   onVariantChange: (v: string) => void;
   projects: ProjectItem[];
+  onCreateProject: (name: string) => void;
+  onRenameProject: (id: string, name: string) => void;
+  onOpenProject: (project: ProjectItem) => void;
   autoScroll: boolean;
   onAutoScrollChange: (v: boolean) => void;
   fontSize: number;
@@ -76,7 +80,7 @@ export default function SettingsDialog({
   provider,
   variant,
   onVariantChange,
-  projects,
+  projects, onCreateProject, onRenameProject, onOpenProject,
   autoScroll,
   onAutoScrollChange,
   fontSize,
@@ -90,6 +94,7 @@ export default function SettingsDialog({
   onClose,
 }: SettingsDialogProps) {
   const { t, lang, setLang } = useLang();
+  const [editingProject, setEditingProject] = useState("");
   const [page, setPage] = useState<PageId>(initialPage);
 
   const GROUPS: { label: string; items: NavItem[] }[] = [
@@ -273,10 +278,17 @@ export default function SettingsDialog({
                 <>
                   <h3>{t("projectsPage")}</h3>
                   <p className="sub">{t("projectsSub")}</p>
+                  {editingProject === "new"
+                    ? <ProjectForm onSave={onCreateProject} onCancel={() => setEditingProject("")} />
+                    : <button className="set-btn" onClick={() => setEditingProject("new")}>{t("newProject")}</button>}
                   <div className="set-group">
-                    {projects.map((p) => (
+                    {projects.map((p) => editingProject === p.id
+                      ? <ProjectForm key={p.id} name={p.name} onCancel={() => setEditingProject("")}
+                          onSave={name => { onRenameProject(p.id, name); setEditingProject(""); }} />
+                      : (
                       <Row key={p.id} name={p.name} desc={t("sessionsCount", { count: p.sessions.length })}>
-                        <span className="status-dot" style={{ background: p.dot }} />
+                        <button className="set-btn" onClick={() => setEditingProject(p.id)}>{t("rename")}</button>
+                        <button className="set-btn" onClick={() => onOpenProject(p)}>{t("openProject")}</button>
                       </Row>
                     ))}
                   </div>

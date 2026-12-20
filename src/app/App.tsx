@@ -6,7 +6,7 @@ import SessionHeader from "../components/layout/SessionHeader";
 import MessageList from "../components/chat/MessageList";
 import Composer from "../components/chat/Composer";
 import SettingsDialog, { type PageId } from "../components/settings/SettingsDialog";
-import { agents, initialProjects, variants } from "../data/mock";
+import { agents, variants } from "../data/mock";
 import { DEFAULT_THEME_ID } from "../themes/themes";
 import { useUpdates } from "./useUpdates";
 import { restoreWorkspace, SESSION_KEY } from "./sessions";
@@ -20,18 +20,6 @@ const AUTOSCROLL_KEY = "neovan-autoscroll";
 const FONT_SIZE_KEY = "neovan-font-size";
 const COMPACT_KEY = "neovan-compact";
 const MOTION_KEY = "neovan-motion";
-const PROJECT_STYLE_KEY = "neovan-project-styles";
-
-type StoredProjectStyles = Record<string, { icon: ProjectIcon; color: string }>;
-
-function loadProjectStyles(): StoredProjectStyles {
-  try {
-    return JSON.parse(localStorage.getItem(PROJECT_STYLE_KEY) || "{}") as StoredProjectStyles;
-  } catch {
-    return {};
-  }
-}
-
 function loadBool(key: string, fallback: boolean): boolean {
   const v = localStorage.getItem(key);
   return v === null ? fallback : v === "1";
@@ -124,25 +112,30 @@ function Shell() {
     const v = Number(localStorage.getItem(FONT_SIZE_KEY));
     return v >= 13 && v <= 16 ? v : 15;
   });
-  const [initial] = useState(() => {
-    const stored = loadProjectStyles();
-    const defaults = initialProjects.map((p) =>
-      stored[p.id] ? { ...p, icon: stored[p.id].icon, dot: stored[p.id].color } : p,
-    );
-    return restoreWorkspace(localStorage.getItem(SESSION_KEY), defaults);
-  });
+  const [initial] = useState(() => restoreWorkspace(localStorage.getItem(SESSION_KEY)));
   const [projects, setProjects] = useState(initial.projects);
   const [activeProjectId, setActiveProjectId] = useState(initial.activeProjectId);
   const [activeSessionId, setActiveSessionId] = useState(initial.activeSessionId);
   const [blocksBySession, setBlocksBySession] = useState(initial.blocksBySession);
   const [drafts, setDrafts] = useState(initial.drafts);
   const [saveFailed, setSaveFailed] = useState(false);
-  const setDraft = (value: string) => setDrafts(previous => {
-    const next = { ...previous };
-    if (value) next[activeSessionId] = value;
-    else delete next[activeSessionId];
-    return next;
-  });
+  const createProject = (name: string, sid: string = crypto.randomUUID()) => {
+    const id = crypto.randomUUID();
+    const session = { id: sid, title: t("newSession"), letter: "N" };
+    setProjects(ps => [...ps, { id, name, dot: "#4f83cc", icon: "folder", sessions: [session] }]);
+    setActiveProjectId(id);
+    setActiveSessionId(sid);
+    setSettingsPage(null);
+  };
+  const setDraft = (value: string) => {
+    if (value && !activeProjectId) createProject(t("chats"), activeSessionId);
+    setDrafts(previous => {
+      const next = { ...previous };
+      if (value) next[activeSessionId] = value;
+      else delete next[activeSessionId];
+      return next;
+    });
+  };
   const [agent, setAgent] = useState(agents[0]);
   const provider = useProvider();
   const [variant, setVariant] = useState(() =>
@@ -167,12 +160,15 @@ function Shell() {
         setSaveFailed(true);
       }
     };
-    if (!working) return save();
+    if (!working && !drafts[activeSessionId]) return save();
     // Avoid serializing the whole history on every streamed token.
     const timer = window.setTimeout(save, 250);
+    const onHide = () => { if (document.hidden) save(); };
+    document.addEventListener("visibilitychange", onHide);
     window.addEventListener("pagehide", save);
     return () => {
       window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onHide);
       window.removeEventListener("pagehide", save);
     };
   }, [projects, activeProjectId, activeSessionId, blocksBySession, drafts, working]);
@@ -219,7 +215,7 @@ function Shell() {
 
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0];
   const activeTitle =
-    activeProject.sessions.find((s) => s.id === activeSessionId)?.title ?? t("sessionFallback");
+    activeProject?.sessions.find((s) => s.id === activeSessionId)?.title ?? t("sessionFallback");
   const blocks = blocksBySession[activeSessionId] ?? [];
 
   // Rough context estimate: ~4 chars per token (label only, not a bill).
@@ -240,6 +236,7 @@ function Shell() {
   const send = (text: string, historyText?: string): boolean => {
     if (workingSession.current || updates.installing || !provider.selected?.ready) return false;
     const sid = activeSessionId;
+    if (!activeProjectId) createProject(t("chats"), sid);
     workingSession.current = sid;
     const history: ChatMessage[] = [
       {
@@ -284,7 +281,8 @@ function Shell() {
   };
 
   const newSession = () => {
-    const id = `s-${Date.now()}`;
+    if (!activeProjectId) return createProject(t("chats"));
+    const id = crypto.randomUUID();
     setProjects((ps) =>
       ps.map((p) =>
         p.id === activeProjectId
@@ -304,9 +302,6 @@ function Shell() {
     setProjects((ps) =>
       ps.map((p) => (p.id === projectId ? { ...p, icon, dot: color } : p)),
     );
-    const stored = loadProjectStyles();
-    stored[projectId] = { icon, color };
-    localStorage.setItem(PROJECT_STYLE_KEY, JSON.stringify(stored));
   };
 
   const renameActiveSession = (title: string) => {
@@ -343,20 +338,13 @@ function Shell() {
       delete next[sid];
       return next;
     });
-    const freshId = `s-${Date.now()}`;
-    setProjects((ps) =>
-      ps.map((p) => {
-        if (p.id !== pid) return p;
-        let sessions = p.sessions.filter((s) => s.id !== sid);
-        if (sessions.length === 0) {
-          sessions = [{ id: freshId, title: t("newSession"), letter: "N" }];
-        }
-        return { ...p, sessions };
-      }),
-    );
-    const project = projects.find((p) => p.id === pid);
-    const remaining = project?.sessions.filter((s) => s.id !== sid) ?? [];
-    setActiveSessionId(remaining[0]?.id ?? freshId);
+    const next = projects.map(p => p.id === pid
+      ? { ...p, sessions: p.sessions.filter(s => s.id !== sid) } : p
+    ).filter(p => p.sessions.length);
+    setProjects(next);
+    const project = next.find(p => p.id === pid) ?? next[0];
+    setActiveProjectId(project?.id ?? "");
+    setActiveSessionId(project?.sessions[0]?.id ?? "unsaved");
   };
 
   const paletteCommands: PaletteCommand[] = [
@@ -378,10 +366,11 @@ function Shell() {
     const onKey = (e: KeyboardEvent) => {
       if (!e.ctrlKey && !e.metaKey) return;
       const k = e.key.toLowerCase();
-      if (k === "p") {
+      if (settingsPage) return;
+      if (k === "p" || e.code === "KeyP") {
         e.preventDefault();
         setPaletteOpen((v) => !v);
-      } else if (k === "b") {
+      } else if (k === "b" || e.code === "KeyB") {
         e.preventDefault();
         setSideOpen((v) => !v);
       } else if (k === "n" || e.code === "KeyN") {
@@ -394,16 +383,17 @@ function Shell() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [activeProjectId, lang]);
+  }, [activeProjectId, lang, settingsPage]);
 
   return (
     <div
       className={`app${sideOpen ? "" : " no-side"}${compact ? " compact" : ""}${motion ? "" : " no-motion"}`}
     >
-      <Titlebar sideOpen={sideOpen} onToggleSide={() => setSideOpen((v) => !v)} />
+      <Titlebar onMenu={() => setPaletteOpen(true)} sideOpen={sideOpen} onToggleSide={() => setSideOpen((v) => !v)} />
       <Sidebar
         projects={projects}
         activeSessionId={activeSessionId}
+        onCreateProject={createProject}
         onNewSession={newSession}
         onOpenSession={openSession}
         onOpenSettings={() => setSettingsPage("general")}
@@ -414,7 +404,7 @@ function Shell() {
         <div className="card">
           <div className="card-flex">
             <div className="card-main">
-              <SessionHeader
+              {activeProject && <SessionHeader key={"header-" + activeSessionId}
                 project={activeProject}
                 title={activeTitle}
                 contextLabel={contextLabel}
@@ -426,7 +416,7 @@ function Shell() {
                 onProjectStyleChange={(icon, color) =>
                   changeProjectStyle(activeProject.id, icon, color)
                 }
-              />
+              />}
 
               {updates.banner}
               {saveFailed && <div className="update-banner" role="alert">
@@ -458,15 +448,18 @@ function Shell() {
             {panelOpen && (
               <aside className="side-panel">
                 <div className="sp-head">
-                  <span className="sp-title">{t("sessionChanges")}</span>
+                  <span className="sp-title">{t("sessionDetails")}</span>
                   <button type="button" className="x" onClick={() => setPanelOpen(false)} aria-label={t("closePanel")}>
                     <X size={14} />
                   </button>
                 </div>
                 <div className="sp-body">
-                  {t("noFileChanges")}
-                  <br />
-                  {t("changesAppearHere")}
+                  <p>{activeTitle}</p>
+                  <p>{t("messagesCount", { count: blocks.length })}</p>
+                  <p>{t("contextEstimate", { count: contextTokens })}</p>
+                  <button className="set-btn" onClick={() => setSettingsPage("models")}>
+                    {provider.selected?.name ?? t("chooseModel")}
+                  </button>
                 </div>
               </aside>
             )}
@@ -484,6 +477,9 @@ function Shell() {
           variant={variant}
           onVariantChange={setVariant}
           projects={projects}
+          onCreateProject={createProject}
+          onOpenProject={p => { openSession(p, p.sessions[0].id); setSettingsPage(null); }}
+          onRenameProject={(id, name) => setProjects(ps => ps.map(p => p.id === id ? { ...p, name } : p))}
           autoScroll={autoScroll}
           onAutoScrollChange={setAutoScroll}
           fontSize={fontSize}

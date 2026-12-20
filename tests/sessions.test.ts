@@ -1,32 +1,35 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { initialProjects } from "../src/data/mock.ts";
 import { restoreWorkspace } from "../src/app/sessions.ts";
 
-test("restores the active project, renamed session and draft without reviving deleted chats", () => {
-  const saved = restoreWorkspace(null, initialProjects);
-  saved.projects = structuredClone(initialProjects);
-  saved.projects[1].sessions = [{ id: "new", title: "Design", letter: "D" }];
-  saved.activeProjectId = "website";
-  saved.activeSessionId = "new";
-  saved.drafts = { new: "draft", landing: "removed" };
-  saved.blocksBySession = {
-    landing: [{ type: "user", text: "removed" }],
-    new: [{ type: "user", text: "hello" }, { type: "assistant", text: "reply" }],
-  };
-  const restored = restoreWorkspace(JSON.stringify(saved), initialProjects);
-  assert.equal(restored.activeProjectId, "website");
-  assert.equal(restored.activeSessionId, "new");
-  assert.deepEqual(restored.projects, saved.projects);
-  assert.deepEqual(restored.drafts, { new: "draft" });
-  assert.deepEqual(restored.blocksBySession, { new: saved.blocksBySession.new });
+const project = { id: "my-app", name: "my-app", icon: "folder", dot: "#abcdef", sessions: [
+  { id: "welcome", title: "Welcome", letter: "W" },
+  { id: "login-bug", title: "Fix the login bug", letter: "F" },
+] };
+
+test("fresh profiles and untouched legacy workspaces start empty", () => {
+  for (const raw of [null, "{", "null", "{}", '{"projects":[null]}', JSON.stringify({ projects: [project] })]) {
+    assert.deepEqual(restoreWorkspace(raw).projects, []);
+  }
 });
 
-test("invalid data falls back safely and stale selection stays in the same project", () => {
-  const initial = restoreWorkspace(null, initialProjects);
-  for (const raw of ["{", "null", "{}", '{"projects":[null]}']) {
-    assert.deepEqual(restoreWorkspace(raw, initialProjects), initial);
-  }
-  const raw = JSON.stringify({ ...initial, activeProjectId: "website", activeSessionId: "deleted" });
-  assert.equal(restoreWorkspace(raw, initialProjects).activeSessionId, "landing");
+test("migration keeps edited chats, messages and drafts, discarding orphaned data", () => {
+  const saved = {
+    projects: [project], activeProjectId: project.id, activeSessionId: "login-bug",
+    blocksBySession: { welcome: [{type: "user", text: "hello"}] },
+    drafts: { "login-bug": "draft", removed: "deleted" },
+  };
+  const restored = restoreWorkspace(JSON.stringify(saved));
+  assert.deepEqual(restored.blocksBySession, saved.blocksBySession);
+  assert.deepEqual(restored.drafts, { "login-bug": "draft" });
+  assert.equal(restored.activeSessionId, "login-bug");
+  const renamed = { ...project, sessions: [{ ...project.sessions[0], title: "Edited" }] };
+  assert.deepEqual(restoreWorkspace(JSON.stringify({ projects: [renamed] })).projects, [renamed]);
+});
+
+test("user projects survive reload and stale selections fall back to the first session", () => {
+  const custom = { ...project, id: "p", name: "Design", sessions: [{ id: "s", title: "Plan", letter: "P" }] };
+  const workspace = restoreWorkspace(JSON.stringify({ projects: [project, custom], activeSessionId: "removed" }));
+  assert.deepEqual(workspace.projects, [custom]);
+  assert.equal(workspace.activeSessionId, "s");
 });
