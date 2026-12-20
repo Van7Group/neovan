@@ -439,3 +439,16 @@ svg { flex: none; }
 .access-menu p { padding: 8px 9px; font-size: 12px; line-height: 1.4; color: var(--dim); }
 .composer-row { flex-wrap: wrap; }
 .composer-row:has(.access-toggle) > .model-pick { flex: 1 1 100px; }
+
+.team-hint { order: -1; flex: 0 0 100%; font-size: 12px; color: var(--dim); line-height: 1.4; padding: 4px 3px; }
+.team-panel { max-height: 50%; overflow: auto; padding: 12px; border-bottom: 1px solid var(--border); font-size: 13px; }
+.team-panel header { display: flex; flex-wrap: wrap; gap: 5px 10px; justify-content: space-between; margin-bottom: 6px; }
+.team-panel header span, .team-panel small, .team-panel p { color: var(--dim); font-size: 12px; }
+.team-panel summary { display: flex; cursor: pointer; gap: 8px; padding: 8px 5px; border-radius: 7px; overflow-wrap: anywhere; }
+.team-panel summary:hover { background: var(--hover); }
+.team-panel summary svg { flex: none; margin-top: 2px; }
+.team-panel small { display: block; margin-top: 2px; }
+.team-panel p, .team-panel pre { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; margin: 6px; user-select: text; }
+.team-panel [data-status=done] svg { color: #64bb91; }
+.team-panel [data-status=running] svg { animation: spin 1.5s linear infinite; color: var(--primary); }
+.team-panel [data-status=failed] svg { color: #e68073; }

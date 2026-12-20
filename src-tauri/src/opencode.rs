@@ -4,13 +4,12 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     path::PathBuf,
     process::{Child, ChildStdin, Command, Stdio},
-    sync::{mpsc, Arc, Mutex, Weak},
+    sync::{atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering}, mpsc, Arc, Mutex, Weak},
     time::{Duration, Instant},
 };
 
 #[derive(Default)]
 struct Gate {
-    sequence: std::sync::atomic::AtomicU32,
     pending: Mutex<Option<(u32, mpsc::Sender<bool>)>>,
 }
 
@@ -26,7 +25,9 @@ impl Gate {
     }
 
     fn ask(&self, tool: &Value, send: impl FnOnce(Value) -> bool) -> bool {
-        let id = self.sequence.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // IDs must also be unique across gates, even with simultaneous prompts.
+        static NEXT: AtomicU32 = AtomicU32::new(1);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel();
         {
             let Ok(mut slot) = self.pending.lock() else { return false };
@@ -41,8 +42,10 @@ impl Gate {
 }
 
 #[tauri::command]
-pub fn answer_opencode(state: tauri::State<'_, Local>, id: u32, allow: bool) -> bool {
-    state.0.gate.respond(Some(id), allow)
+pub fn answer_opencode(
+    state: tauri::State<'_, Local>, id: u32, allow: bool, worker: Option<u8>,
+) -> bool {
+    state.channel(worker).is_ok_and(|pool| pool.gate.respond(Some(id), allow))
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -79,6 +82,9 @@ const IDLE: Duration = Duration::from_secs(300);
 
 #[derive(Default)]
 struct Pool {
+    explore: bool,
+    busy: AtomicBool,
+    epoch: AtomicU64,
     gate: Gate,
     engine: Mutex<Option<Engine>>,
     // Stop must not wait for a blocked read on the RPC thread.
@@ -86,7 +92,25 @@ struct Pool {
 }
 
 #[derive(Clone)]
-pub struct Local(Arc<Pool>);
+pub struct Local(Arc<Pool>, [Arc<Pool>; 2]);
+
+// Reserve before spawn_blocking so queued requests cannot outlive Stop.
+struct Lease {
+    pool: Arc<Pool>,
+    epoch: u64,
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        self.pool.busy.store(false, Ordering::Release);
+    }
+}
+
+impl Lease {
+    fn current(&self) -> bool {
+        self.pool.epoch.load(Ordering::Acquire) == self.epoch
+    }
+}
 
 impl Default for Local {
     fn default() -> Self {
@@ -101,25 +125,51 @@ impl Default for Local {
                 }
             };
         });
-        Self(pool)
+        Self(pool, std::array::from_fn(|_| Arc::new(Pool { explore: true, ..Pool::default() })))
     }
 }
 
 impl Local {
+    fn channel(&self, worker: Option<u8>) -> Result<&Arc<Pool>, String> {
+        match worker {
+            None => Ok(&self.0),
+            Some(n @ 1..=2) => Ok(&self.1[usize::from(n - 1)]),
+            _ => Err("worker".into()),
+        }
+    }
+
+    fn reserve(&self, worker: Option<u8>) -> Result<Lease, String> {
+        let pool = self.channel(worker)?;
+        let epoch = pool.epoch.load(Ordering::Acquire);
+        if pool.busy.swap(true, Ordering::AcqRel) { return Err("busy".into()); }
+        Ok(Lease { pool: Arc::clone(pool), epoch })
+    }
+
     pub fn stop(&self) {
-        self.0.gate.respond(None, false);
-        if let Ok(current) = self.0.current.lock() {
+        for pool in [&self.0, &self.1[0], &self.1[1]] {
+            pool.stop();
+        }
+    }
+}
+
+impl Pool {
+    fn stop(&self) {
+        self.epoch.fetch_add(1, Ordering::AcqRel);
+        self.gate.respond(None, false);
+        if let Ok(current) = self.current.lock() {
             if let Some(child) = current.upgrade() {
                 if let Ok(mut c) = child.lock() {
                     let _ = c.kill();
                 }
             }
         }
-        if let Ok(mut slot) = self.0.engine.try_lock() {
+        if let Ok(mut slot) = self.engine.try_lock() {
             slot.take();
         }
     }
+}
 
+impl Lease {
     fn request(
         &self,
         profile: u8,
@@ -130,8 +180,18 @@ impl Local {
         turn: Option<String>,
         emit: impl Fn(Value) -> bool,
     ) -> Result<Value, String> {
-        let mut slot = self.0.engine.try_lock().map_err(|_| "busy")?;
-        let live = slot
+        if !self.current() { return Err("closed".into()); }
+        if self.pool.explore && (
+            !project.as_ref().is_some_and(|p| !p.build)
+            || parent.is_some()
+            || !model.as_ref().is_some_and(|s| !s.trim().is_empty())
+            || !prompt.as_ref().is_some_and(|s| !s.trim().is_empty())
+            || !turn.as_ref().is_some_and(|s| !s.trim().is_empty())
+        ) {
+            return Err("worker_scope".into());
+        }
+        let mut slot = self.pool.engine.try_lock().map_err(|_| "busy")?;
+        let live = !self.pool.explore && slot
             .as_ref()
             .is_some_and(|e| e.profile == profile && e.project == project && e.alive());
         // "restore" is only returned before submitting anything to the model.
@@ -146,14 +206,17 @@ impl Local {
         }
         if !live {
             slot.take();
-            *slot = Some(Engine::start(profile, project, &self.0)?);
+            *slot = Some(Engine::start(profile, project, self)?);
         }
         let engine = slot.as_mut().ok_or("closed")?;
-        let result = engine.submit(model, prompt, parent.is_some(), turn, emit);
+        let result = if self.current() {
+            engine.submit(model, prompt, parent.is_some(), turn, emit)
+        } else { Err("closed".into()) };
         engine.last = Instant::now();
-        if result.is_err() {
+        if self.pool.explore || result.is_err() || !self.current() {
             slot.take();
         }
+        if !self.current() { return Err("closed".into()); }
         result
     }
 }
@@ -174,17 +237,19 @@ pub async fn local_opencode(
     folders: tauri::State<'_, crate::project::Folders>,
     root: Option<PathBuf>,
     build: Option<bool>,
+    worker: Option<u8>,
     stream: tauri::ipc::Channel<Value>,
 ) -> Result<Value, String> {
     let project = if let Some(root) = root {
         folders.granted(&root)?;
         Some(Project { root, build: build == Some(true) })
     } else { None };
-    let local = state.inner().clone();
+    let lease = state.reserve(worker)?;
     tauri::async_runtime::spawn_blocking(move || {
-        local.request(profile, project, model, prompt, parent, turn, |chunk| {
+        lease.request(profile, project, model, prompt, parent, turn, |chunk| {
+            if !lease.current() { return false; }
             if let Some(tool) = chunk.get("ask") {
-                return local.0.gate.ask(tool, |event| stream.send(event).is_ok());
+                return lease.pool.gate.ask(tool, |event| lease.current() && stream.send(event).is_ok());
             }
             stream.send(chunk).is_ok()
         })
@@ -229,7 +294,7 @@ impl Engine {
         self.turn.as_deref() == Some(expected) && self.model.as_deref() == model
     }
 
-    fn start(profile: u8, project: Option<Project>, pool: &Pool) -> Result<Self, String> {
+    fn start(profile: u8, project: Option<Project>, lease: &Lease) -> Result<Self, String> {
         let exe = crate::engine::executable()?;
         let temp = tempfile::tempdir().map_err(|_| "temp")?;
         let root = temp.path();
@@ -253,7 +318,10 @@ impl Engine {
             .stderr(Stdio::null());
         // No inherited API keys. Pass only what the Windows toolchain needs.
         let shell = system.join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-        let permission = if project.is_some() {
+        let permission = if lease.pool.explore {
+            json!({"*":"deny","read":"ask","glob":"ask","grep":"ask",
+                "external_directory":"deny","task":"deny","subagent":"deny"})
+        } else if project.is_some() {
             json!({"*":"ask","external_directory":"deny","task":"deny","subagent":"deny",
                 "webfetch":"deny","websearch":"deny"})
         } else {
@@ -295,11 +363,12 @@ impl Engine {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x08000000);
         }
+        if !lease.current() { return Err("closed".into()); }
         let mut child = cmd.spawn().map_err(|_| "launch")?;
         let input = child.stdin.take().ok_or("pipe")?;
         let output = child.stdout.take().ok_or("pipe")?;
         let child = Arc::new(Mutex::new(child));
-        *pool.current.lock().map_err(|_| "busy")? = Arc::downgrade(&child);
+        *lease.pool.current.lock().map_err(|_| "busy")? = Arc::downgrade(&child);
         let (tx, rx) = mpsc::sync_channel(16);
         std::thread::spawn(move || {
             let mut reader = BufReader::new(output);
@@ -331,6 +400,8 @@ impl Engine {
             turn: None,
             models: Vec::new(),
         };
+        // Stop may have raced with cmd.spawn before the child was registered.
+        if !lease.current() { return Err("closed".into()); }
         engine.call(
             "initialize",
             json!({"protocolVersion":1,"clientCapabilities":{}}),
@@ -488,6 +559,68 @@ impl Engine {
 mod tests {
     use super::*;
     #[test]
+    fn worker_slots_are_bounded_and_stop_cancels_queued_calls() {
+        let local = Local::default();
+        assert!(local.reserve(Some(0)).is_err());
+        assert!(local.reserve(Some(3)).is_err());
+        let main = local.reserve(None).unwrap();
+        let first = local.reserve(Some(1)).unwrap();
+        let second = local.reserve(Some(2)).unwrap();
+        assert!(!main.pool.explore && first.pool.explore && second.pool.explore);
+        assert!(local.reserve(Some(1)).is_err());
+        local.stop();
+        for lease in [&main, &first, &second] {
+            assert!(!lease.current());
+            assert_eq!(lease.request(0, None, None, None, None, None, |_| true).unwrap_err(), "closed");
+        }
+        drop(first);
+        assert!(local.reserve(Some(1)).unwrap().current());
+        assert!(local.reserve(Some(2)).is_err());
+    }
+
+    #[test]
+    fn workers_need_a_read_only_project_and_fresh_prompt() {
+        let local = Local::default();
+        let lease = local.reserve(Some(1)).unwrap();
+        let folder = |build| Some(Project { root: PathBuf::from("fixture"), build });
+        let text = Some("demo".to_owned());
+        let reject = |project, model, prompt, parent| {
+            assert_eq!(lease.request(0, project, model, prompt, parent, text.clone(), |_| true)
+                .unwrap_err(), "worker_scope");
+        };
+        reject(None, text.clone(), text.clone(), None);
+        reject(folder(true), text.clone(), text.clone(), None);
+        reject(folder(false), text.clone(), text.clone(), text.clone());
+        reject(folder(false), None, text.clone(), None);
+        reject(folder(false), text.clone(), Some(" ".into()), None);
+        for kind in ["read", "search", "execute", "edit", "move", "delete", "think"] {
+            let tool = json!({"kind":kind,"rawInput":{"command":"node check.mjs"}});
+            assert_eq!(permitted(&tool, false), matches!(kind, "read" | "search"));
+        }
+    }
+
+    #[test]
+    fn worker_permissions_cannot_cross_slots_and_stop_rejects_all() {
+        let local = Local::default();
+        let one = &local.channel(Some(1)).unwrap().gate;
+        let two = &local.channel(Some(2)).unwrap().gate;
+        let id = |event: &Value| Some(event["permission"].as_u64().unwrap() as u32);
+        assert!(one.ask(&json!({}), |first| {
+            assert!(two.ask(&json!({}), |second| {
+                assert!(!one.respond(id(&second), true));
+                assert!(!two.respond(id(&first), true));
+                assert!(one.respond(id(&first), true));
+                two.respond(id(&second), true)
+            }));
+            true
+        }));
+        assert!(!one.ask(&json!({}), |_| {
+            assert!(!two.ask(&json!({}), |_| { local.stop(); true }));
+            true
+        }));
+    }
+
+    #[test]
     fn rate_limit_needs_structured_status() {
         assert_eq!(rpc_failure(&json!({"data":{"statusCode":429}})), "rate_limited");
         assert_eq!(rpc_failure(&json!({"data":{"error":{"data":{"statusCode":"429"}}}})), "rate_limited");
@@ -516,6 +649,62 @@ mod tests {
         assert!(!permitted(&json!({"kind":"other"}), true));
     }
 
+    // Both ACP sessions see a synthetic project. Each can read only its own file.
+    #[test]
+    #[ignore = "contacts a real model through two temporary Explore processes"]
+    fn live_explore_pair() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        let local = Local::default();
+        let fixtures = [("alpha.txt", "PEBBLE843"), ("beta.txt", "CEDAR572")];
+        for (file, marker) in fixtures {
+            fs::write(root.join(file), marker).unwrap();
+        }
+        std::thread::scope(|scope| {
+            for (i, (file, marker)) in fixtures.into_iter().enumerate() {
+                let lease = local.reserve(Some((i + 1) as u8)).unwrap();
+                let root = root.clone();
+                let other = fixtures[1 - i].1;
+                scope.spawn(move || {
+                    use std::cell::{Cell, RefCell};
+                    let path = root.join(file);
+                    let answer = RefCell::new(String::new());
+                    let read = Cell::new(false);
+                    let project = Some(Project { root, build: false });
+                    let model = Some("opencode/muse-ember-1.1-free".to_owned());
+                    let prompt = format!("Use the read tool once to read {file} in the current directory. No other tools. Reply with only the exact file contents.");
+                    let result = lease.request(0, project, model, Some(prompt), None, Some(file.into()), |event| {
+                        if let Some(tool) = event.get("ask") {
+                            let allowed = tool["kind"] == "read"
+                                && !read.get()
+                                && tool["locations"].as_array().is_some_and(|a| a.len() == 1)
+                                && tool["locations"][0]["path"].as_str()
+                                    .is_some_and(|p| std::path::Path::new(p) == path.as_path());
+                            println!("Explore {file} read permission: {allowed}");
+                            return lease.pool.gate.ask(tool, |msg| {
+                                let id = msg["permission"].as_u64().unwrap() as u32;
+                                read.set(allowed);
+                                lease.pool.gate.respond(Some(id), allowed)
+                            });
+                        }
+                        if let Some(chunk) = event.as_str() { answer.borrow_mut().push_str(chunk); }
+                        true
+                    });
+                    result.unwrap();
+                    assert!(read.get());
+                    assert!(answer.borrow().contains(marker));
+                    assert!(!answer.borrow().contains(other));
+                    assert!(lease.pool.engine.lock().unwrap().is_none());
+                    println!("Explore {file} verified {marker}, process released");
+                });
+            }
+        });
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
+        for (file, marker) in fixtures {
+            assert_eq!(fs::read_to_string(root.join(file)).unwrap(), marker);
+        }
+    }
+
     // Opt in explicitly. Uses a temporary profile and a synthetic directory.
     #[test]
     #[ignore = "contacts a real model through the bundled CLI"]
@@ -539,7 +728,7 @@ mod tests {
         let command = RefCell::new(None::<String>);
         let passed = std::cell::Cell::new(false);
         let prompt = "Read cart.mjs and check.mjs using read. Fix the quantity bug using edit only in cart.mjs. Keep formatting and use item.price * item.quantity. Run exactly node check.mjs with shell. Do not run other commands. Report the result. Remember marker ORBIT73.";
-        let result = local.request(0, project.clone(), model.clone(), Some(prompt.into()), None, Some("first".into()), |event| {
+        let result = local.reserve(None).unwrap().request(0, project.clone(), model.clone(), Some(prompt.into()), None, Some("first".into()), |event| {
             if let Some(t) = event.get("ask") {
                 let kind = t["kind"].as_str().unwrap_or("");
                 let paths = &t["locations"];
@@ -575,7 +764,7 @@ mod tests {
         println!("{}", String::from_utf8_lossy(&output.stdout));
         assert!(output.status.success());
         let answer = RefCell::new(String::new());
-        local.request(0, project, model, Some("Reply only with the marker from my previous message. No tools.".into()),
+        local.reserve(None).unwrap().request(0, project, model, Some("Reply only with the marker from my previous message. No tools.".into()),
             Some("first".into()), Some("second".into()), |e| {
                 if let Some(text) = e.as_str() { answer.borrow_mut().push_str(text); }
                 e.get("ask").is_none()

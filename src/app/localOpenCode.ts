@@ -52,11 +52,11 @@ function preview(tool: Tool): Approval {
 }
 
 export async function localChat(id: string, history: ChatMessage[], display: (text: string) => void,
-  stopped: () => boolean, profile = 0, chat = "", project?: Project): Promise<Outcome> {
+  stopped: () => boolean, profile = 0, chat = "", project?: Project, worker?: 1 | 2): Promise<Outcome> {
   let text = "";
   const scope = JSON.stringify([profile, id, chat, project?.root, project?.mode]);
-  const parent = chat && cursor?.scope === scope && history.length > 2 ? cursor.turn : null;
-  cursor = undefined;
+  const parent = !worker && chat && cursor?.scope === scope && history.length > 2 ? cursor.turn : null;
+  if (!worker) cursor = undefined;
   const turn = crypto.randomUUID();
   const tools = new Map<string, Tool>();
   let closed = false;
@@ -84,7 +84,7 @@ export async function localChat(id: string, history: ChatMessage[], display: (te
     }
     if (closed || stopped()) return;
     if (allow) tools.set(tool.toolCallId, tool);
-    await invoke("answer_opencode", { id: permission, allow });
+    await invoke("answer_opencode", { id: permission, allow, ...(worker && { worker }) });
   };
   const submit = (previous: string | null) => {
     const stream = new Channel<Event>();
@@ -94,7 +94,7 @@ export async function localChat(id: string, history: ChatMessage[], display: (te
       ? "Continue the conversation. Answer the last user message.\n" + JSON.stringify(turns)
       : turns[turns.length - 1].content;
     return invoke("local_opencode", {
-      profile, model: id, prompt, stream, parent: previous, turn,
+      profile, model: id, prompt, stream, parent: previous, turn, ...(worker && { worker }),
       ...(project && { root: project.root, build: project.mode === "Build" }),
     });
   };
@@ -106,7 +106,7 @@ export async function localChat(id: string, history: ChatMessage[], display: (te
       await submit(null);
     }
     if (stopped()) return "cancelled";
-    if (chat && text) cursor = { scope, turn };
+    if (!worker && chat && text) cursor = { scope, turn };
     return "ok";
   } catch (error) {
     if (stopped() || error === "denied") return "cancelled";

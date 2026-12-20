@@ -1,6 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { isTauri } from "./updates";
 import { localChat, stopLocal } from "./localOpenCode";
+import { runTeam } from "./team";
+import { TeamPanel } from "./TeamPanel";
+import type { Progress } from "./orchestrator";
 import { automatic, type PermissionMode } from "./access";
 import { runAgent, type Approval } from "./agent";
 import { useApproval, FileBrowser } from "./ProjectTools";
@@ -168,7 +171,8 @@ function Shell() {
       return next;
     });
   };
-  const [agent, setAgent] = useState(agents[0]);
+  const [selectedAgent, setAgent] = useState(agents[0]);
+  const [team, setTeam] = useState<{ sid: string; state: Progress }>();
   const [working, setWorking] = useState(false);
   const provider = useProvider(working);
   const [variant, setVariant] = useState(() =>
@@ -250,6 +254,7 @@ function Shell() {
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0];
   const root = activeProject?.root;
   const connected = root && granted.includes(root);
+  const agent = selectedAgent === "Orchestrator" && (!root || !provider.local) ? "Build" : selectedAgent;
   const scope = JSON.stringify([activeSessionId, root, connected, agent, provider.local, provider.profile,
     provider.selected?.value, provider.keyId]);
   const [grant, setGrant] = useState<{ scope: string; mode: PermissionMode }>();
@@ -325,7 +330,15 @@ function Shell() {
       textSoFar = reply;
       setLastAssistantText(sid, reply);
     };
-    const task = root && !provider.local ? runAgent({
+    const coordinated = root && provider.local && agent === "Orchestrator";
+    if (coordinated) setPanelOpen(true);
+    const task = coordinated ? runTeam({
+      root, model: model.id, profile: provider.profile, history, display,
+      stopped: () => stopped.current,
+      progress: state => setTeam({sid, state}),
+      approve: (name, action) => approval.ask(root, name + " · " + model.name, action),
+      dismiss: approval.dismiss, refresh: () => setRevision(n => n + 1),
+    }) : root && !provider.local ? runAgent({
       history, request, display, build: agent === "Build", ru: lang === "ru",
       stopped: () => stopped.current,
       approve,
@@ -419,6 +432,7 @@ function Shell() {
   const clearSessionById = (sid: string) => {
     if (working && workingSession.current === sid) return;
     if (sid === activeSessionId) setGrant(undefined);
+    setTeam(old => old?.sid === sid ? undefined : old);
     if (provider.local && !working && sid === activeSessionId) stopLocal();
     setBlocksBySession((m) => {
       const next = { ...m };
@@ -561,6 +575,7 @@ function Shell() {
               />
               {working && <button className="set-btn stop-agent" onClick={() => {
                 stopped.current = true;
+                approval.dismiss();
                 if (provider.local) stopLocal();
                 provider.store.stopChat();
               }}>{lang === "ru" ? "Остановить после текущей операции" : "Stop after current operation"}</button>}
@@ -590,6 +605,7 @@ function Shell() {
                     <X size={14} />
                   </button>
                 </div>
+                {team?.sid === activeSessionId && <TeamPanel state={team.state} />}
                 {root && connected && <FileBrowser key={root} root={root} revision={revision} />}
                 {!connected && <button className="set-btn panel-folder" onClick={pickFolder}>
                   {lang === "ru" ? "Открыть папку" : "Open folder"}

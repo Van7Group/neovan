@@ -1,11 +1,11 @@
 {
   "name": "neovan",
   "private": true,
-  "version": "0.5.1",
+  "version": "0.6.0-alpha.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "test": "node --experimental-strip-types --test tests/protocols.test.ts tests/provider.test.mjs tests/providerError.test.mjs tests/localOpenCode.test.mjs tests/updates.test.mjs tests/sessions.test.ts tests/agent.test.ts tests/access.test.mjs tests/profileUsage.test.mjs",
+    "test": "node --experimental-strip-types --test tests/protocols.test.ts tests/provider.test.mjs tests/providerError.test.mjs tests/localOpenCode.test.mjs tests/updates.test.mjs tests/sessions.test.ts tests/agent.test.ts tests/access.test.mjs tests/profileUsage.test.mjs tests/orchestrator.test.mjs",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "tauri": "tauri"

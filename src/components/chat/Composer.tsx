@@ -178,6 +178,9 @@ export default function Composer({
             >
               <Plus size={17} />
             </button>
+            {agent === "Orchestrator" && <div className="team-hint">{ru
+              ? "До двух агентов изучат файлы. Основной агент проверит выводы и запросит разрешение на действия. Расход лимита выше."
+              : "Up to two agents inspect files. The lead checks findings and asks before actions. Uses extra requests."}</div>}
             {hasSource && <button type="button" className="connection-chip" onClick={openProviders} title={t("providers")}>
               {provider.local ? provider.profile ? "ACP #" + provider.profile : "ACP" : "API"}
             </button>}
@@ -221,7 +224,7 @@ export default function Composer({
 
             {menu === "agent" && (
               <DropMenu
-                items={agents.map((a) => ({ label: a, active: a === agent }))}
+                items={(provider.local && projectOpen ? [...agents, "Orchestrator"] : agents).map((a) => ({ label: a, active: a === agent }))}
                 onPick={(label) => { onAgentChange(label); setMenu(null); }}
               />
             )}
