@@ -7,6 +7,7 @@ export interface SessionItem {
 export type ProjectIcon = "code" | "globe" | "terminal" | "folder" | "book" | "chart";
 
 export interface ProjectItem {
+  root?: string;
   id: string;
   name: string;
   dot: string;

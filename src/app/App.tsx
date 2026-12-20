@@ -1,3 +1,7 @@
+import { invoke } from "@tauri-apps/api/core";
+import { isTauri } from "./updates";
+import { runAgent } from "./agent";
+import { useApproval, FileBrowser } from "./ProjectTools";
 import { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import Titlebar from "../components/layout/Titlebar";
@@ -119,13 +123,39 @@ function Shell() {
   const [blocksBySession, setBlocksBySession] = useState(initial.blocksBySession);
   const [drafts, setDrafts] = useState(initial.drafts);
   const [saveFailed, setSaveFailed] = useState(false);
-  const createProject = (name: string, sid: string = crypto.randomUUID()) => {
+  const [granted, setGranted] = useState<string[]>([]);
+  const [folderError, setFolderError] = useState("");
+  const [revision, setRevision] = useState(0);
+  const picking = useRef(false);
+  const stopped = useRef(false);
+  const approval = useApproval();
+  const createProject = (name: string, sid: string = crypto.randomUUID(), root?: string) => {
     const id = crypto.randomUUID();
     const session = { id: sid, title: t("newSession"), letter: "N" };
-    setProjects(ps => [...ps, { id, name, dot: "#4f83cc", icon: "folder", sessions: [session] }]);
+    setProjects(ps => [...ps, { id, name, root, dot: "#4f83cc", icon: "folder", sessions: [session] }]);
     setActiveProjectId(id);
     setActiveSessionId(sid);
     setSettingsPage(null);
+  };
+  const pickFolder = async () => {
+    if (picking.current) return;
+    picking.current = true;
+    setFolderError("");
+    try {
+      const root = await invoke<string | null>("pick_project");
+      if (!root) return;
+      const project = projects.find(p => p.root === root);
+      if (project) {
+        setActiveProjectId(project.id);
+        setActiveSessionId(project.id === activeProjectId ? activeSessionId : project.sessions[0].id);
+      } else {
+        createProject(root.split(/[\\/]/).pop() || root, undefined, root);
+      }
+      setGranted(paths => paths.includes(root) ? paths : [...paths, root]);
+      setPanelOpen(true);
+      setRevision(n => n + 1);
+    } catch (e) { setFolderError(String(e)); }
+    finally { picking.current = false; }
   };
   const setDraft = (value: string) => {
     if (value && !activeProjectId) createProject(t("chats"), activeSessionId);
@@ -214,6 +244,8 @@ function Shell() {
   }, [working]);
 
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0];
+  const root = activeProject?.root;
+  const connected = root && granted.includes(root);
   const activeTitle =
     activeProject?.sessions.find((s) => s.id === activeSessionId)?.title ?? t("sessionFallback");
   const blocks = blocksBySession[activeSessionId] ?? [];
@@ -235,6 +267,8 @@ function Shell() {
 
   const send = (text: string, historyText?: string): boolean => {
     if (workingSession.current || updates.installing || !provider.selected?.ready) return false;
+    if (root && !connected) { void pickFolder(); return false; }
+    stopped.current = false;
     const sid = activeSessionId;
     if (!activeProjectId) createProject(t("chats"), sid);
     workingSession.current = sid;
@@ -261,17 +295,32 @@ function Shell() {
     setWorking(true);
 
     let textSoFar = "";
-    void provider.store.chat(sid, provider.selected.value, provider.keyId, history, (reply) => {
+    const model = provider.selected;
+    const request = (onText: (value: string) => void) =>
+      provider.store.chat(sid, model.value, provider.keyId, history, onText);
+    const display = (reply: string) => {
       textSoFar = reply;
       setLastAssistantText(sid, reply);
-    }).then(result => {
+    };
+    const task = root ? runAgent({
+      history, request, display, build: agent === "Build", ru: lang === "ru",
+      stopped: () => stopped.current,
+      approve: action => approval.ask(root, model.name, action),
+      perform: async action => {
+        const output = await invoke<string | null>("project_action", { root, action });
+        if (action.tool === "write" || action.tool === "run") setRevision(n => n + 1);
+        return output;
+      },
+    }) : request(display);
+    void task.then(result => {
       if (result === "ok") {
         if (!textSoFar) setLastAssistantText(sid, t("emptyResponse"));
       } else if (result === "interrupted") {
         setLastAssistantText(sid, [textSoFar, t("interruptedReply")].filter(Boolean).join("\n\n"));
       } else {
-        setLastAssistantText(sid, typeof result === "number"
-          ? t("providerHttpError", { status: result }) : t("keysUnavailable"));
+        const message = typeof result === "number"
+          ? t("providerHttpError", { status: result }) : t("keysUnavailable");
+        setLastAssistantText(sid, [textSoFar, message].filter(Boolean).join("\n"));
       }
     }).catch(() => setLastAssistantText(sid, t("interruptedReply"))).finally(() => {
       setWorking(false);
@@ -366,7 +415,7 @@ function Shell() {
     const onKey = (e: KeyboardEvent) => {
       if (!e.ctrlKey && !e.metaKey) return;
       const k = e.key.toLowerCase();
-      if (settingsPage) return;
+      if (settingsPage || approval.pending.current) return;
       if (k === "p" || e.code === "KeyP") {
         e.preventDefault();
         setPaletteOpen((v) => !v);
@@ -393,6 +442,7 @@ function Shell() {
       <Sidebar
         projects={projects}
         activeSessionId={activeSessionId}
+        onPickFolder={isTauri() ? pickFolder : undefined}
         onCreateProject={createProject}
         onNewSession={newSession}
         onOpenSession={openSession}
@@ -419,6 +469,17 @@ function Shell() {
               />}
 
               {updates.banner}
+              {folderError && <div className="update-banner" role="alert"><span>{folderError}</span>
+                <button onClick={() => setFolderError("")}><X size={14}/></button></div>}
+              {root && <div className="folder-status">
+                <span className="project-path" title={root}>{root}</span>
+                {!connected && <button className="set-btn" onClick={pickFolder}>
+                  {lang === "ru" ? "Открыть папку снова" : "Reopen folder"}
+                </button>}
+                {connected && <button className="set-btn" onClick={() => setPanelOpen(v => !v)}>
+                  {lang === "ru" ? "Файлы" : "Files"}
+                </button>}
+              </div>}
               {saveFailed && <div className="update-banner" role="alert">
                 {lang === "ru" ? "Не удалось сохранить чаты. Скопируйте важный текст перед перезапуском."
                   : "Chats could not be saved. Copy important text before restarting."}
@@ -430,6 +491,10 @@ function Shell() {
                 elapsed={elapsed}
                 autoScroll={autoScroll}
               />
+              {working && <button className="set-btn stop-agent" onClick={() => {
+                stopped.current = true;
+                provider.store.stopChat();
+              }}>{lang === "ru" ? "Остановить после текущей операции" : "Stop after current operation"}</button>}
               <Composer
                 key={activeSessionId}
                 draft={drafts[activeSessionId] ?? ""}
@@ -453,6 +518,7 @@ function Shell() {
                     <X size={14} />
                   </button>
                 </div>
+                {root && connected && <FileBrowser key={root} root={root} revision={revision} />}
                 <div className="sp-body">
                   <p>{activeTitle}</p>
                   <p>{t("messagesCount", { count: blocks.length })}</p>
@@ -467,6 +533,7 @@ function Shell() {
         </div>
       </div>
 
+      {approval.dialog}
       {settingsPage && (
         <SettingsDialog
           themeId={themeId}

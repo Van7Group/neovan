@@ -1,6 +1,6 @@
 import type { Update } from "@tauri-apps/plugin-updater";
 
-export const APP_VERSION = "0.3.7";
+export const APP_VERSION = "0.4.0";
 const REPO = "Van7Group/neovan";
 export const RELEASE_URL = `https://github.com/${REPO}/releases/latest`;
 const CHECK_INTERVAL = 15 * 60_000;

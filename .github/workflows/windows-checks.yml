@@ -1,7 +1,8 @@
 name: Windows project checks
 on:
   push:
-    branches: [codex/project-agent]
+    branches: ['codex/**']
+    paths: ['src-tauri/**', '.github/workflows/windows-checks.yml']
 permissions:
   contents: read
 jobs:

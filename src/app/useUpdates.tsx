@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { X } from "lucide-react";
+import { Download, X } from "lucide-react";
 import { useLang, type Lang } from "./i18n";
 import { isTauri, RELEASE_URL, watchUpdates, type UpdateNotice } from "./updates";
 
@@ -62,7 +62,9 @@ export function useUpdates(lang: Lang, working: boolean) {
   }[phase];
 
   const banner = (
-    <div className="update-banner" role="status">
+    <div className="update-banner release-notice" role="status">
+      <Download size={17} />
+      {phase === "downloading" && percent != null && <progress value={percent} max={100} />}
       <span>{message} {desktop && offer && (working ? s.wait : s.warning)}</span>
       {offer && (desktop ? (
         <button type="button" className="set-btn primary" disabled={working}

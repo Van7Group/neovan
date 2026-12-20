@@ -5,6 +5,13 @@ Open-source desktop chat app inspired by OpenCode.
 Connect a provider in Settings and choose a chat model.
 API keys, chat history, text drafts and usage statistics are stored in the app's local profile.
 
+## Local projects
+
+Choose **Open folder** on Windows to work with a directory. Reopen it after restarting to grant access again.
+Plan and Explore can list and read files. Build can also propose UTF-8 edits and PowerShell commands.
+Review each change before saving and each command before running. PowerShell runs with your account privileges
+and can access paths outside the project. Review tool output before sharing it with the selected model.
+
 ## Run
 
 ```sh

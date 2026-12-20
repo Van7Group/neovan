@@ -69,6 +69,8 @@ export class ProviderStore {
   private sessions = new Map<string, string>();
   private active?: { id: string; controller: AbortController };
 
+  stopChat() { this.active?.controller.abort(); }
+
   snapshot = () => this.state;
   subscribe = (listener: Listener) => {
     this.listeners.add(listener);

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { MessageSquare, Plus, Search, Settings as SettingsIcon, SquarePen, X } from "lucide-react";
+import { FolderOpen, MessageSquare, Plus, Search, Settings as SettingsIcon, SquarePen, X } from "lucide-react";
 import type { ProjectIcon, ProjectItem } from "../../types";
 import { ProjectIconMenu, ProjectTile } from "../ui/controls";
 import { useLang } from "../../app/i18n";
@@ -7,6 +7,7 @@ import { useLang } from "../../app/i18n";
 interface SidebarProps {
   projects: ProjectItem[];
   activeSessionId: string;
+  onPickFolder?: () => void;
   onCreateProject: (name: string) => void;
   onNewSession: () => void;
   onOpenSession: (project: ProjectItem, sessionId: string) => void;
@@ -17,13 +18,14 @@ interface SidebarProps {
 export default function Sidebar({
   projects,
   activeSessionId,
+  onPickFolder,
   onCreateProject,
   onNewSession,
   onOpenSession,
   onOpenSettings,
   onProjectStyleChange,
 }: SidebarProps) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
@@ -62,6 +64,9 @@ export default function Sidebar({
           <SquarePen size={16} />
           {t("newSession")}
         </button>
+        {onPickFolder && <button type="button" className="open-folder" onClick={onPickFolder}>
+          <FolderOpen size={16} />{lang === "ru" ? "Открыть папку" : "Open folder"}
+        </button>}
         {searchOpen ? (
           <div className="side-search">
             <Search size={16} />
@@ -124,7 +129,7 @@ export default function Sidebar({
               </span>
               <button
                 type="button"
-                className="proj-name-btn"
+                className="proj-name-btn" title={p.root ?? p.name}
                 onClick={() => setCollapsed((c) => ({ ...c, [p.id]: !c[p.id] }))}
               >
                 {p.name}
