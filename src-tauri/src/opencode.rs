@@ -292,7 +292,7 @@ impl Lease {
         }
         if !live {
             slot.take();
-            *slot = Some(Engine::start(profile, project, self)?);
+            *slot = Some(retry_start(|| Engine::start(profile, project.clone(), self), || self.current())?);
         }
         let engine = slot.as_mut().ok_or("closed")?;
         let result = if self.current() {
@@ -364,6 +364,15 @@ struct Engine {
     // Tools refused during the current prompt because they left the worker's files.
     refused: u8,
     pid: u32,
+}
+
+// Engine start (initialize and session/new) sends nothing to a model, so a cold start that
+// stalls or loses its process may be retried once. Prompts are never replayed.
+fn retry_start<T>(mut start: impl FnMut() -> Result<T, String>, current: impl Fn() -> bool) -> Result<T, String> {
+    match start() {
+        Err(error) if (error == "timeout" || error == "exited") && current() => start(),
+        result => result,
+    }
 }
 
 // Timing of each ACP call, printed by live tests only.
@@ -803,6 +812,22 @@ mod tests {
             assert!(!two.ask(&json!({}), |_| { local.stop(); true }));
             true
         }));
+    }
+
+    #[test]
+    fn only_a_stalled_or_lost_start_is_retried_once() {
+        for (first, calls, expected) in [("timeout", 2, Ok(7)), ("exited", 2, Ok(7)), ("denied", 1, Err("denied")),
+            ("rate_limited", 1, Err("rate_limited")), ("launch", 1, Err("launch"))] {
+            let mut n = 0;
+            let result = retry_start(|| { n += 1; if n == 1 { Err(first.to_string()) } else { Ok(7) } }, || true);
+            assert_eq!((n, result.map_err(|e| e)), (calls, expected.map_err(str::to_owned)));
+        }
+        let mut n = 0;
+        assert_eq!(retry_start(|| { n += 1; Err::<u8, _>("timeout".to_string()) }, || true).unwrap_err(), "timeout");
+        assert_eq!(n, 2);
+        n = 0;
+        assert!(retry_start(|| { n += 1; Err::<u8, _>("timeout".to_string()) }, || false).is_err());
+        assert_eq!(n, 1, "Stop must not start a new engine");
     }
 
     #[test]
