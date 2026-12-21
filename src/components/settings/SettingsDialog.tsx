@@ -61,6 +61,7 @@ interface SettingsDialogProps {
   projects: ProjectItem[];
   onCreateProject: (name: string) => void;
   onRemoveProject: (id: string) => void;
+  onAssignFolder?: (id: string) => void;
   onRenameProject: (id: string, name: string) => void;
   onOpenProject: (project: ProjectItem) => void;
   autoScroll: boolean;
@@ -84,7 +85,7 @@ export default function SettingsDialog({
   provider,
   variant,
   onVariantChange,
-  projects, onCreateProject, onRemoveProject, onRenameProject, onOpenProject,
+  projects, onCreateProject, onRemoveProject, onRenameProject, onOpenProject, onAssignFolder,
   autoScroll,
   onAutoScrollChange,
   fontSize,
@@ -303,7 +304,8 @@ export default function SettingsDialog({
                       ? <ProjectForm key={p.id} name={p.name} onCancel={() => setEditingProject("")}
                           onSave={name => { onRenameProject(p.id, name); setEditingProject(""); }} />
                       : (
-                      <Row key={p.id} name={p.name} desc={t("sessionsCount", { count: p.sessions.length })}>
+                      <Row key={p.id} name={p.name} desc={p.root || t("sessionsCount", { count: p.sessions.length })}>
+                        {onAssignFolder && <button className="set-btn" onClick={() => onAssignFolder(p.id)}>{t(p.root ? "changeFolder" : "assignFolder")}</button>}
                         <button className="set-btn" onClick={() => setEditingProject(p.id)}>{t("rename")}</button>
                         <button className="set-btn" onClick={() => onOpenProject(p)}>{t("openProject")}</button>
                         <button className="pv-icon" title={t("removeProject")} aria-label={t("removeProject") + " · " + p.name}

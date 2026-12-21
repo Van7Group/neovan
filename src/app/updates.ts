@@ -1,6 +1,6 @@
 import type { Update } from "@tauri-apps/plugin-updater";
 
-export const APP_VERSION = "0.6.1";
+export const APP_VERSION = "0.6.2";
 const REPO = "Van7Group/neovan";
 export const RELEASE_URL = `https://github.com/${REPO}/releases/latest`;
 const CHECK_INTERVAL = 15 * 60_000;
@@ -36,8 +36,10 @@ export function isTauri(): boolean {
 
 export interface UpdateNotice {
   version: string;
-  phase: "available" | "checking" | "downloading" | "installing" | "failed" | "restart";
+  phase: "available" | "checking" | "downloading" | "preparing" | "ready" | "installing" | "failed" | "restart";
   percent?: number;
+  bytes?: number;
+  total?: number;
 }
 
 async function browserCheck(signal: AbortSignal): Promise<UpdateCheck> {
@@ -66,6 +68,12 @@ export function watchUpdates(notify: (notice: UpdateNotice | null) => void, work
   let installRequested = false;
   let dismissed = "";
   let offered = "";
+  // The native handle owns the verified download. Closing it discards the bytes.
+  let staged: Update | null = null;
+  function discard() {
+    void staged?.close().catch(() => {});
+    staged = null;
+  }
   let activity = 0;
   const markActivity = () => { activity++; };
   const show = (notice: UpdateNotice | null) => {
@@ -77,10 +85,13 @@ export function watchUpdates(notify: (notice: UpdateNotice | null) => void, work
     const started = activity;
     const requested = trigger === "install" ? offered : "";
     const canInstall = () => !signal.aborted && !working() && activity === started;
-    if (requested) show({ version: requested, phase: "checking" });
+    if (requested && !staged) show({ version: requested, phase: "checking" });
     try {
       let result: UpdateCheck;
-      if (isTauri()) {
+      if (requested && staged?.version === requested) {
+        native = staged;
+        result = { status: "available", version: requested, url: RELEASE_URL };
+      } else if (isTauri()) {
         const updater = await import("@tauri-apps/plugin-updater");
         native = await updater.check({ timeout: CHECK_TIMEOUT });
         result = native
@@ -90,6 +101,7 @@ export function watchUpdates(notify: (notice: UpdateNotice | null) => void, work
         result = await browserCheck(signal);
       }
       if (signal.aborted) return result;
+      if (result.status !== "available" || result.version !== staged?.version) discard();
       if (trigger === "manual") dismissed = "";
       if (result.status !== "available" || result.version === dismissed) {
         offered = "";
@@ -100,29 +112,36 @@ export function watchUpdates(notify: (notice: UpdateNotice | null) => void, work
       const { version } = result;
       offered = version;
       if (!native || requested !== version || !canInstall()) {
-        show({ version, phase: "available" });
+        show({ version, phase: staged ? "ready" : "available" });
         return result;
       }
 
       // The user can start typing while the package downloads. In that case
       // leave the app running and ask before starting the Windows installer.
-      show({ version, phase: "downloading" });
-      let total = 0;
-      let bytes = 0;
-      let percent = 0;
-      await native.download((event) => {
-        if (event.event === "Started") total = event.data.contentLength ?? 0;
-        if (event.event !== "Progress" || !total) return;
-        bytes += event.data.chunkLength;
-        const next = Math.min(100, Math.round(bytes * 100 / total));
-        if (next === percent) return;
-        percent = next;
-        show({ version, phase: "downloading", percent });
-      }, { timeout: 5 * 60_000 });
+      if (native !== staged) {
+        show({ version, phase: "downloading" });
+        let total = 0;
+        let bytes = 0;
+        let last = -1;
+        await native.download((event) => {
+          if (event.event === "Started") total = event.data.contentLength ?? 0;
+          if (event.event === "Finished") show({ version, phase: "preparing" });
+          if (event.event !== "Progress") return;
+          bytes += event.data.chunkLength;
+          const percent = total ? Math.min(100, Math.floor(bytes * 100 / total)) : undefined;
+          const step = percent ?? Math.floor(bytes / 1_000_000);
+          if (last === step) return;
+          last = step;
+          show({ version, phase: "downloading", percent, bytes, total });
+        }, { timeout: 5 * 60_000 });
+      }
+      if (signal.aborted) return result;
       if (!canInstall()) {
-        show({ version, phase: "available" });
+        staged = native;
+        show({ version, phase: "ready" });
         return result;
       }
+      staged = null;
       show({ version, phase: "installing" });
       await native.install();
       try {
@@ -136,7 +155,7 @@ export function watchUpdates(notify: (notice: UpdateNotice | null) => void, work
       if (requested) show({ version: offered, phase: "failed" });
       return { status: "error", message: error instanceof Error ? error.message : String(error) };
     } finally {
-      await native?.close().catch(() => {});
+      if (native !== staged) await native?.close().catch(() => {});
     }
   }
 
@@ -164,7 +183,7 @@ export function watchUpdates(notify: (notice: UpdateNotice | null) => void, work
   }
 
   let timer = window.setTimeout(whenDue, 1_500);
-  for (const event of ["pointerdown", "keydown", "click", "input", "drop", "paste", "wheel"]) {
+  for (const event of ["pointerdown", "keydown", "click", "input", "drop", "paste"]) {
     window.addEventListener(event, markActivity, { capture: true, passive: true, signal });
   }
   window.addEventListener("focus", whenDue, { signal });
@@ -186,10 +205,12 @@ export function watchUpdates(notify: (notice: UpdateNotice | null) => void, work
       installRequested = false;
     },
     dismiss() {
+      discard();
       dismissed = offered;
       show(null);
     },
     stop() {
+      discard();
       lifetime.abort();
       window.clearTimeout(timer);
     },

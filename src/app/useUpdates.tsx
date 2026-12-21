@@ -5,6 +5,7 @@ import { isTauri, RELEASE_URL, watchUpdates, type UpdateNotice } from "./updates
 
 const strings = {
   en: {
+    ready: "Update downloaded. Ready to install.",
     warning: "You’ll need to reattach unsent files after restart.",
     install: "Install and restart",
     wait: "Wait for the response to finish.",
@@ -14,6 +15,7 @@ const strings = {
     restart: "Update installed. Restart NeoVan to finish.",
   },
   ru: {
+    ready: "Обновление загружено и готово к установке.",
     warning: "После перезапуска неотправленные файлы нужно будет прикрепить заново.",
     install: "Установить и перезапустить",
     wait: "Дождитесь конца ответа.",
@@ -50,12 +52,17 @@ export function useUpdates(lang: Lang, working: boolean) {
 
   const s = strings[lang];
   const { version, phase, percent } = notice;
+  const mb = (n: number) => (n / 1_000_000).toLocaleString(lang, { maximumFractionDigits: 1 });
+  const size = notice.bytes ? " · " + mb(notice.bytes) + (notice.total ? " / " + mb(notice.total) : "")
+    + (lang === "ru" ? " МБ" : " MB") : "";
   const desktop = isTauri();
-  const offer = phase === "available" || phase === "failed";
+  const offer = phase === "ready" || phase === "available" || phase === "failed";
   const message = {
     available: t("updateAvailable", { version }) + (desktop ? "." : ""),
+    ready: s.ready,
     checking: t("checking"),
-    downloading: `${s.downloading} ${version}…${percent == null ? "" : ` ${percent}%`}`,
+    downloading: `${s.downloading} ${version}…${percent == null ? "" : ` ${percent}%`}` + size,
+    preparing: lang === "ru" ? "Подготовка пакета…" : "Preparing update…",
     installing: s.installing,
     failed: s.failed,
     restart: s.restart,

@@ -147,15 +147,34 @@ function Shell() {
     setActiveSessionId(sid);
     setSettingsPage(null);
   };
-  const pickFolder = async () => {
+  const pickFolder = async (target?: string) => {
     if (picking.current) return;
+    if (target && workingSession.current) {
+      setSettingsPage(null);
+      setFolderError(lang === "ru" ? "Сначала дождитесь завершения работы агента." : "Wait for the agent to finish first.");
+      return;
+    }
     picking.current = true;
     setFolderError("");
     try {
       const root = await invoke<string | null>("pick_project");
       if (!root) return;
       const project = projects.find(p => p.root === root);
-      if (project) {
+      if (target) {
+        const current = projects.find(p => p.id === target);
+        if (!current || workingSession.current) return;
+        setSettingsPage(null);
+        if (project && project.id !== target) {
+          setFolderError(lang === "ru" ? "Папка уже назначена проекту «" + project.name + "»." : "Folder already assigned to " + project.name + ".");
+          return;
+        }
+        if (current.root !== root) {
+          if (provider.local) stopLocal();
+          setGrant(undefined);
+          setProjects(ps => ps.map(p => p.id === target ? { ...p, root } : p));
+        }
+        openSession(current, current.id === activeProjectId ? activeSessionId : current.sessions[0].id);
+      } else if (project) {
         setActiveProjectId(project.id);
         setActiveSessionId(project.id === activeProjectId ? activeSessionId : project.sessions[0].id);
       } else {
@@ -164,7 +183,7 @@ function Shell() {
       setGranted(paths => paths.includes(root) ? paths : [...paths, root]);
       setPanelOpen(true);
       setRevision(n => n + 1);
-    } catch (e) { setFolderError(String(e)); }
+    } catch (e) { setSettingsPage(null); setFolderError(String(e)); }
     finally { picking.current = false; }
   };
   const setDraft = (value: string) => {
@@ -308,7 +327,7 @@ function Shell() {
 
   const send = (text: string, historyText?: string): boolean => {
     if (workingSession.current || updates.installing || !provider.selected?.ready) return false;
-    if (root && !connected) { void pickFolder(); return false; }
+    if (root && !connected) { void pickFolder(activeProjectId); return false; }
     stopped.current = false;
     const sid = activeSessionId;
     if (!activeProjectId) createProject(t("chats"), sid);
@@ -564,13 +583,14 @@ function Shell() {
       <Sidebar
         projects={projects}
         activeSessionId={activeSessionId}
-        onPickFolder={isTauri() ? pickFolder : undefined}
+        onPickFolder={isTauri() ? () => pickFolder() : undefined}
         onCreateProject={createProject}
         onNewSession={newSession}
         onOpenSession={openSession}
         onOpenSettings={() => setSettingsPage("general")}
         onProjectStyleChange={changeProjectStyle}
         onNewSessionInProject={newSessionInProject}
+        onAssignFolder={isTauri() ? pickFolder : undefined}
         onRemoveProject={setRemoveId} onRenameProject={renameProject}
         onRenameSession={renameSessionById}
         onClearSession={clearSessionById}
@@ -602,7 +622,7 @@ function Shell() {
                 <button onClick={() => setFolderError("")}><X size={14}/></button></div>}
               {root && <div className="folder-status">
                 <span className="project-path" title={root}>{root}</span>
-                {!connected && <button className="set-btn" onClick={pickFolder}>
+                {!connected && <button className="set-btn" onClick={() => pickFolder(activeProjectId)}>
                   {lang === "ru" ? "Открыть папку снова" : "Reopen folder"}
                 </button>}
                 {connected && <button className="set-btn" onClick={() => setPanelOpen(v => !v)}>
@@ -658,8 +678,8 @@ function Shell() {
                 </div>
                 {chatRuns.length > 0 && <TeamPanel key={chatRuns[0].id} runs={chatRuns} />}
                 {root && connected && <FileBrowser key={root} root={root} revision={revision} />}
-                {!connected && <button className="set-btn panel-folder" onClick={pickFolder}>
-                  {lang === "ru" ? "Открыть папку" : "Open folder"}
+                {!connected && isTauri() && <button className="set-btn panel-folder" onClick={() => pickFolder(activeProjectId || undefined)}>
+                  {activeProject && !root ? t("assignFolder") : lang === "ru" ? "Открыть папку" : "Open folder"}
                 </button>}
               </aside>
             )}
@@ -693,6 +713,7 @@ function Shell() {
           projects={projects}
           onCreateProject={createProject}
           onOpenProject={p => { openSession(p, p.sessions[0].id); setSettingsPage(null); }}
+          onAssignFolder={isTauri() ? pickFolder : undefined}
           onRemoveProject={setRemoveId} onRenameProject={renameProject}
           autoScroll={autoScroll}
           onAutoScrollChange={setAutoScroll}

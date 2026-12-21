@@ -245,7 +245,7 @@ svg { flex: none; }
 .set-row + .set-row { border-top: 1px solid var(--border); }
 .set-row .info { flex: 1; min-width: 0; }
 .set-row .name { font-size: 13.5px; font-weight: 500; overflow-wrap: anywhere; }
-.set-row .desc { font-size: 12.5px; line-height: 1.5; color: var(--dim); margin-top: 4px; }
+.set-row .desc { overflow-wrap: anywhere; font-size: 12.5px; line-height: 1.5; color: var(--dim); margin-top: 4px; }
 
 .settings-scroll .project-form { margin-bottom: 14px; }
 .ctx-backdrop { position: fixed; inset: 0; z-index: 115; }

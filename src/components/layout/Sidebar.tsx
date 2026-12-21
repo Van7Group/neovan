@@ -7,6 +7,7 @@ import { useLang } from "../../app/i18n";
 interface SidebarProps {
   projects: ProjectItem[];
   activeSessionId: string;
+  onAssignFolder?: (id: string) => void;
   onPickFolder?: () => void;
   onCreateProject: (name: string) => void;
   onNewSession: () => void;
@@ -28,7 +29,7 @@ type CtxMenu =
 export default function Sidebar({
   projects,
   activeSessionId,
-  onPickFolder,
+  onAssignFolder, onPickFolder,
   onCreateProject,
   onNewSession,
   onOpenSession,
@@ -256,6 +257,10 @@ export default function Sidebar({
                   <SquarePen size={14} />
                   {t("newSession")}
                 </button>
+                {onAssignFolder && <button type="button" onClick={() => { closeCtx(); onAssignFolder(ctxMenu.pid); }}>
+                  <FolderOpen size={15} />
+                  {t(projects.find(p => p.id === ctxMenu.pid)?.root ? "changeFolder" : "assignFolder")}
+                </button>}
                 <button type="button" onClick={() => { setRenamingProject(ctxMenu.pid); closeCtx(); }}>
                   <PencilLine size={14} />
                   {t("rename")}

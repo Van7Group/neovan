@@ -49,6 +49,7 @@ function setup(t, web = false) {
           emit({ event: "Started", data: { contentLength: 100 } });
           emit({ event: "Progress", data: { chunkLength: 40 } });
           await fake.duringDownload();
+          emit({ event: "Finished" });
         },
         async close() { events.push("close"); },
         async install() { events.push("install"); },
@@ -83,7 +84,8 @@ test("startup only checks, downloads require a click", async t => {
   assert.equal(notices.at(-1).phase, "available");
   await watcher.install();
   assert.deepEqual(events.slice(2), ["check", "download", "install", "relaunch", "close"]);
-  assert.ok(notices.some(n => n?.percent === 40));
+  assert.ok(notices.some(n => n?.percent === 40 && n.bytes === 40 && n.total === 100));
+  assert.ok(notices.some(n => n?.phase === "preparing"));
 });
 
 test("startup activity prevents auto-install, repeated checks respect dismiss per version", async t => {
@@ -109,17 +111,17 @@ test("starting a chat during download defers installation until requested while 
   await tick(1500);
   events.length = 0;
   await watcher.install();
-  assert.deepEqual(events, ["check", "download", "close"]);
-  assert.equal(notices.at(-1).phase, "available");
+  assert.deepEqual(events, ["check", "download"]);
+  assert.equal(notices.at(-1).phase, "ready");
   fake.busy = true;
   watcher.install();
   await flush();
-  assert.equal(events.length, 3);
+  assert.equal(events.length, 2);
   fake.busy = false;
   fake.duringDownload = () => {};
   watcher.install();
   await flush();
-  assert.deepEqual(events.slice(3), ["check", "download", "install", "relaunch", "close"]);
+  assert.deepEqual(events.slice(2), ["install", "relaunch", "close"]);
 });
 
 test("no install for a different version or a failed download", async t => {
@@ -186,4 +188,28 @@ test("install click waits for a concurrent check and duplicate clicks are ignore
   const check = watcher.checkForUpdates();
   await Promise.all([check, watcher.install(), watcher.install()]);
   assert.deepEqual(events, ["check", "close", "check", "close", "check", "download", "install", "relaunch", "close"]);
+});
+
+test("scrolling does not interrupt installation", async t => {
+  const { tick, watcher, events, fake } = setup(t);
+  fake.duringDownload = () => window.dispatchEvent(new Event("wheel"));
+  await tick(1500);
+  await watcher.install();
+  assert.deepEqual(events.slice(-4), ["download", "install", "relaunch", "close"]);
+});
+
+test("recheck retains a downloaded package until superseded or dismissed", async t => {
+  const { watcher, events, fake, notices } = setup(t);
+  fake.duringDownload = () => watcher.markActivity();
+  await watcher.checkForUpdates();
+  await watcher.install();
+  await watcher.checkForUpdates();
+  assert.equal(notices.at(-1).phase, "ready");
+  fake.version = "2.0.0";
+  await watcher.checkForUpdates();
+  assert.equal(notices.at(-1).phase, "available");
+  assert.equal(events.filter(e => e === "close").length, 4);
+  await watcher.install();
+  watcher.dismiss();
+  assert.equal(events.at(-1), "close");
 });
