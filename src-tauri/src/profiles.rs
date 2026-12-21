@@ -3,9 +3,9 @@ use std::{
     env, fs,
     io::Write,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
     sync::atomic::{AtomicBool, Ordering},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 // Profile IDs, never paths or shell arguments, cross the IPC boundary.
@@ -113,34 +113,6 @@ pub fn configure(cmd: &mut Command, profile: u8) -> Result<(), String> {
     Ok(())
 }
 
-// Extract the OpenCode account email from `opencode auth list`. Other providers are ignored.
-fn account_email(output: &str) -> Option<String> {
-    let mut plain = String::with_capacity(output.len());
-    let mut chars = output.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\u{1b}' {
-            // Skip an ANSI escape sequence such as ESC [ 1 ; 32 m.
-            if chars.peek() == Some(&'[') {
-                chars.next();
-                while let Some(&n) = chars.peek() {
-                    chars.next();
-                    if n.is_ascii_alphabetic() { break; }
-                }
-            }
-            continue;
-        }
-        plain.push(c);
-    }
-    plain.lines().find_map(|line| {
-        let words: Vec<&str> = line.split_whitespace()
-            .map(|w| w.trim_matches(|c: char| !c.is_ascii_alphanumeric() && !"@._%+-".contains(c)))
-            .filter(|w| !w.is_empty()).collect();
-        if words.first().map(|w| w.eq_ignore_ascii_case("opencode")) != Some(true) { return None; }
-        if words.get(1).is_some_and(|w| w.eq_ignore_ascii_case("go")) { return None; }
-        words.iter().copied().find(|w| valid_email(w)).map(str::to_owned)
-    })
-}
-
 fn valid_email(word: &str) -> bool {
     let Some((user, host)) = word.split_once('@') else { return false };
     word.len() <= 100 && !user.is_empty()
@@ -149,51 +121,34 @@ fn valid_email(word: &str) -> bool {
         && host.chars().all(|c| c.is_ascii_alphanumeric() || ".-".contains(c))
 }
 
-fn lookup_email(profile: u8) -> Option<String> {
-    let exe = crate::engine::executable().ok()?;
-    let work = tempfile::tempdir().ok()?;
-    let mut cmd = Command::new(exe);
-    cmd.env_clear().current_dir(work.path()).args(["auth", "list"])
-        .env("OPENCODE_DISABLE_AUTOUPDATE", "1").env("NO_COLOR", "1")
-        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-    for key in ["SystemRoot", "PATH", "TEMP", "TMP", "COMSPEC", "PATHEXT"] {
-        if let Some(value) = env::var_os(key) { cmd.env(key, value); }
-    }
-    configure(&mut cmd, profile).ok()?;
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
-    let mut child = cmd.spawn().ok()?;
-    let mut stdout = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
-        let mut text = String::new();
-        let _ = std::io::Read::read_to_string(&mut std::io::Read::take(&mut stdout, 65_536), &mut text);
-        text
-    });
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while child.try_wait().ok()?.is_none() {
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return None;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    account_email(&reader.join().ok()?)
+fn database(profile: u8) -> Option<PathBuf> {
+    let path = match profile {
+        1 => PathBuf::from(env::var_os("USERPROFILE")?).join(".local/share/opencode/opencode.db"),
+        _ => profile_root(profile)?.join("data/opencode/opencode.db"),
+    };
+    path.is_file().then_some(path)
+}
+
+// OpenCode labels its own sign-in credential with the account email. Read-only, no CLI:
+// `opencode auth list` starts a background service that outlives the call.
+fn read_email(db: &Path) -> Option<String> {
+    use rusqlite::{Connection, OpenFlags};
+    let conn = Connection::open_with_flags(db,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX).ok()?;
+    conn.busy_timeout(Duration::from_secs(2)).ok()?;
+    let label: String = conn.query_row(
+        "SELECT label FROM credential WHERE integration_id = 'opencode' AND active = 1 \
+         ORDER BY time_updated DESC LIMIT 1", [], |row| row.get(0)).ok()?;
+    let label = label.trim();
+    valid_email(label).then(|| label.to_owned())
 }
 
 // Account emails stay on this device. They label profiles instead of folder names.
 #[tauri::command]
 pub async fn profile_emails() -> BTreeMap<u8, String> {
-    let ids = opencode_profiles();
-    tauri::async_runtime::spawn_blocking(move || {
-        let handles: Vec<_> = ids.into_iter()
-            .map(|id| (id, std::thread::spawn(move || lookup_email(id)))).collect();
-        handles.into_iter()
-            .filter_map(|(id, handle)| Some((id, handle.join().ok()??))).collect()
-    }).await.unwrap_or_default()
+    tauri::async_runtime::spawn_blocking(|| opencode_profiles().into_iter()
+        .filter_map(|id| Some((id, read_email(&database(id)?)?))).collect())
+        .await.unwrap_or_default()
 }
 
 static LOGIN: AtomicBool = AtomicBool::new(false);
@@ -249,21 +204,30 @@ mod tests {
     }
 
     #[test]
-    fn account_email_comes_only_from_the_opencode_row() {
-        let table = "\u{1b}[1mCredentials\u{1b}[0m\n  OpenCode    user.name+x@example.com   stored\n  OpenRouter  OpenRouter   stored\n";
-        assert_eq!(account_email(table).as_deref(), Some("user.name+x@example.com"));
-        assert_eq!(account_email("\u{25cf}  OpenCode \u{1b}[90mdev@example.org\u{1b}[0m"), Some("dev@example.org".into()));
-        assert_eq!(account_email("OpenRouter other@example.com stored"), None);
-        assert_eq!(account_email("OpenCode Go go@example.com"), None);
-        assert_eq!(account_email("OpenCode api stored"), None);
-        assert_eq!(account_email("OpenCode a@b stored"), None);
-        assert_eq!(account_email("OpenCode @example.com"), None);
-        assert_eq!(account_email(""), None);
+    fn account_email_comes_only_from_the_active_opencode_credential() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("opencode.db");
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch("CREATE TABLE credential (id TEXT, integration_id TEXT, label TEXT, value TEXT, \
+            connector_id TEXT, method_id TEXT, active INTEGER, time_created INTEGER, time_updated INTEGER);").unwrap();
+        assert_eq!(read_email(&db), None);
+        let add = |integration: &str, label: &str, active: i32, at: i32| conn.execute(
+            "INSERT INTO credential (integration_id, label, value, active, time_updated) VALUES (?1, ?2, 'secret', ?3, ?4)",
+            rusqlite::params![integration, label, active, at]).unwrap();
+        add("openrouter", "other@example.com", 1, 9);
+        add("opencode", "old@example.com", 0, 8);
+        assert_eq!(read_email(&db), None);
+        add("opencode", "user.name+x@example.com", 1, 5);
+        assert_eq!(read_email(&db).as_deref(), Some("user.name+x@example.com"));
+        add("opencode", "not an email", 1, 7);
+        assert_eq!(read_email(&db), None);
+        assert_eq!(read_email(&dir.path().join("missing.db")), None);
+        for bad in ["a@b", "@example.com", "a@.example.com", "a b@example.com"] { assert!(!valid_email(bad)); }
     }
 
-    // Reads the owner's real profiles through the bundled CLI. Prints counts only.
+    // Reads the owner's real profiles read-only. Prints counts only.
     #[test]
-    #[ignore = "runs the bundled CLI against this machine's OpenCode profiles"]
+    #[ignore = "reads this machine's OpenCode profiles"]
     fn live_profile_emails() {
         let ids = opencode_profiles();
         let found = tauri::async_runtime::block_on(profile_emails());
