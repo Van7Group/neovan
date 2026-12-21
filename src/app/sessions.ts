@@ -1,8 +1,10 @@
 import type { Block, ProjectItem } from "../types";
+import type { Job, Progress } from "./orchestrator";
 
 export const SESSION_KEY = "neovan-sessions-v1";
 
 export interface Workspace {
+  runs: TeamRun[];
   projects: ProjectItem[];
   activeProjectId: string;
   activeSessionId: string;
@@ -19,7 +21,7 @@ const samples = new Map([
 
 export function restoreWorkspace(raw: string | null): Workspace {
   const empty: Workspace = {
-    projects: [], activeProjectId: "", activeSessionId: "unsaved", blocksBySession: {}, drafts: {},
+    runs: [], projects: [], activeProjectId: "", activeSessionId: "unsaved", blocksBySession: {}, drafts: {},
   };
   if (!raw) return empty;
   try {
@@ -49,8 +51,83 @@ export function restoreWorkspace(raw: string | null): Workspace {
     if (!projects.length) return empty;
     const active = projects.find(p => p.id === saved.activeProjectId) ?? projects[0];
     const session = active.sessions.find(s => s.id === saved.activeSessionId) ?? active.sessions[0];
-    return { projects, activeProjectId: active.id, activeSessionId: session.id, blocksBySession, drafts };
+    return { projects, runs: restoreRuns(saved.runs, seen), activeProjectId: active.id, activeSessionId: session.id, blocksBySession, drafts };
   } catch {
     return empty;
   }
+}
+
+export interface TeamRun {
+  id: string;
+  sid: string;
+  startedAt: number;
+  title: string;
+  phase: Progress["phase"] | "interrupted";
+  jobs: Job[];
+}
+
+// Newest first. A progress update replaces the existing snapshot, never a chat message.
+export function recordRun(previous: TeamRun[], run: TeamRun): TeamRun[] {
+  let count = 0;
+  return [run, ...previous.filter(r => r.id !== run.id && (r.sid !== run.sid || ++count < 10))].slice(0, 50);
+}
+
+function restoreJob(job: Job): Job | undefined {
+  if (!job || typeof job.title !== "string" || typeof job.task !== "string" ||
+      !["edit", "explore"].includes(job.kind) ||
+      !["queued", "running", "done", "failed", "cancelled"].includes(job.status) ||
+      !Array.isArray(job.files) || job.files.length > 10 ||
+      !job.files.every(path => typeof path === "string" && path.length <= 200)) return;
+  return {
+    title: job.title.slice(0, 120), task: job.task.slice(0, 3000), kind: job.kind,
+    files: job.files, report: typeof job.report === "string" ? job.report.slice(0, 6020) : undefined,
+    status: job.status === "running" || job.status === "queued" ? "cancelled" : job.status,
+  };
+}
+
+function restoreRuns(runs: TeamRun[] | undefined, sessions: Set<string>) {
+  let result: TeamRun[] = [];
+  if (!Array.isArray(runs)) return result;
+  for (const r of runs.slice(0, 50).reverse()) {
+    if (!r || !sessions.has(r.sid) || typeof r.id !== "string" || !r.id || r.id.length > 100 ||
+        typeof r.title !== "string" || !Number.isSafeInteger(r.startedAt) || r.startedAt < 0 ||
+        r.startedAt > 8640000000000000 || !Array.isArray(r.jobs) || r.jobs.length > 4 ||
+        !["planning", "exploring", "reviewing", "done", "failed", "cancelled", "interrupted"].includes(r.phase)) continue;
+    const jobs = r.jobs.map(restoreJob);
+    if (!jobs.every((j): j is Job => !!j)) continue;
+    const phase = ["planning", "exploring", "reviewing"].includes(r.phase) ? "interrupted" : r.phase;
+    result = recordRun(result, { id: r.id, sid: r.sid, title: r.title.slice(0, 100), startedAt: r.startedAt, phase, jobs });
+  }
+  return result;
+}
+
+// Prefer messages and drafts over older reports if the WebView quota is exhausted.
+export function saveWorkspace(workspace: Workspace, storage: Pick<Storage, "setItem">) {
+  let runs = workspace.runs;
+  for (;;) {
+    try {
+      storage.setItem(SESSION_KEY, JSON.stringify({ ...workspace, runs }));
+      return runs;
+    } catch (error) {
+      if (!(error instanceof Error) || error.name !== "QuotaExceededError" || !runs.length) throw error;
+      runs = runs.slice(0, Math.floor(runs.length / 2));
+    }
+  }
+}
+
+export function removeProject(workspace: Workspace, id: string): Workspace {
+  const target = workspace.projects.find(project => project.id === id);
+  if (!target) return workspace;
+  const projects = workspace.projects.filter(project => project.id !== id);
+  const sessions = new Set(target.sessions.map(session => session.id));
+  const drafts = { ...workspace.drafts };
+  const blocksBySession = { ...workspace.blocksBySession };
+  for (const sid of sessions) {
+    delete drafts[sid];
+    delete blocksBySession[sid];
+  }
+  const active = workspace.activeProjectId === id;
+  return { projects, drafts, blocksBySession, runs: workspace.runs.filter(run => !sessions.has(run.sid)),
+    activeProjectId: active ? projects[0]?.id ?? "" : workspace.activeProjectId,
+    activeSessionId: active ? projects[0]?.sessions[0]?.id ?? "unsaved" : workspace.activeSessionId };
 }

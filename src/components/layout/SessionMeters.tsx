@@ -1,0 +1,94 @@
+import { useState, useEffect, useRef } from "react";
+import { Gauge, ArrowRight } from "lucide-react";
+import type { Provider } from "../../app/useProvider";
+import { useLang } from "../../app/i18n";
+import type { Rate } from "../../app/provider";
+import { TokenRing } from "../ui/controls";
+
+export interface MeterProps {
+  provider: Provider;
+  tokens: number;
+  messages: number;
+  onLimits: () => void;
+}
+function fresh(rate: Rate | undefined, now: number) {
+  return rate && (!rate.resetsAt || rate.resetsAt > now) ? rate : undefined;
+}
+
+export function SessionMeters({ provider, tokens, messages, onLimits }: MeterProps) {
+  const { t, lang } = useLang();
+  const ru = lang === "ru";
+  const fmt = (v: number) => v.toLocaleString(ru ? "ru-RU" : "en-US");
+  const [menu, setMenu] = useState<"context" | "limits" | null>(null);
+  const box = useRef<HTMLDivElement>(null);
+  const [clock, tick] = useState(0);
+  const now = Date.now();
+  const {selected, local, scoped, profile, usage} = provider;
+  const max = selected?.context;
+  const matching = local ? [] : scoped.filter(c => c.models?.some(m => m.value === selected?.value));
+  const record = matching.length === 1 && matching[0].record.lastModel === selected?.name ? matching[0].record : undefined;
+  const requests = fresh(record?.requestRate, now);
+  const tokensLeft = fresh(record?.tokenRate, now);
+  const nextReset = Math.min(requests?.resetsAt ?? Infinity, tokensLeft?.resetsAt ?? Infinity);
+  useEffect(() => {
+    if (!Number.isFinite(nextReset)) return;
+    const timer = setTimeout(() => tick(n => n+1), Math.min(2147483647, Math.max(0,nextReset - Date.now()) + 10));
+    return () => clearTimeout(timer);
+  }, [nextReset,clock]);
+  useEffect(() => {
+    if (!menu) return;
+    const outside = (e: Event) => { if (!box.current?.contains(e.target as Node)) setMenu(null); };
+    const escape = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        box.current?.querySelector<HTMLButtonElement>('[aria-expanded="true"]')?.focus();
+        setMenu(null);
+      }
+    };
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("focusin", outside);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("focusin", outside);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [menu]);
+  const context = ru ? "Контекст" : "Context";
+  const limit = ru ? "Лимиты" : "Limits";
+  const ratios = [requests,tokensLeft].flatMap(r => r?.limit ? [r.remaining / r.limit] : []);
+  const ratio = ratios.length ? Math.max(0, Math.min(1,...ratios)) : undefined;
+  const rateText = (r: Rate) => fmt(r.remaining) + (r.limit ? " / " + fmt(r.limit) : "");
+  const stats = usage[profile];
+  return <div className="session-meters" ref={box}>
+    <button className="meter-btn" title={context} aria-label={context} aria-expanded={menu==="context"}
+      onClick={() => setMenu(menu==="context" ? null : "context")}>
+      <TokenRing label={tokens < 1000 ? String(tokens) : (tokens / 1000).toFixed(1) + "k"} ratio={max ? tokens/max : 0} />
+    </button>
+    <button className="meter-btn" title={limit} aria-label={limit} aria-expanded={menu==="limits"}
+      onClick={() => setMenu(menu==="limits" ? null : "limits")}>
+      {ratio === undefined ? <Gauge size={18}/> : <TokenRing label={Math.round(ratio*100)+"%"} ratio={ratio}/>}
+    </button>
+    {menu && <section className="meter-pop" aria-label={menu==="context"?context:limit}>
+      <strong>{menu==="context"?context:limit}</strong>
+      {selected && <p>{selected.name} · {local ? "ACP" : "API"}</p>}
+      {menu==="context" ? <>
+        <div>{ru ? "Оценка токенов" : "Estimated tokens"}<b>≈ {fmt(tokens)}</b></div>
+        <div>{ru ? "Окно модели" : "Context window"}<b>{max ? fmt(max) : "—"}</b></div>
+        {!!max && <progress max={max} value={tokens}/>}
+        <div>{ru ? "Сообщения" : "Messages"}<b>{fmt(messages)}</b></div>
+        <p>{ru ? "Оценка по тексту чата. Системные инструкции и скрытые шаги агента не учтены." : "Based on chat text. Excludes system instructions and hidden agent steps."}</p>
+      </> : <>
+        {requests && <div>{t("leftRequests")}<b>{rateText(requests)}</b></div>}
+        {tokensLeft && <div>{t("leftTokens")}<b>{rateText(tokensLeft)}</b></div>}
+        {ratio !== undefined && <p>{ru ? "Кольцо показывает наименьший из доступных остатков." : "The ring shows the lowest reported percentage remaining."}</p>}
+        {local && <div>{t("sentMessages")}<b>{stats?.sent ?? 0}</b></div>}
+        {local && <div>HTTP 429<b>{stats?.limited ?? 0}</b></div>}
+        {selected?.pause && <p>{t(selected.pause.estimated ? "localPause":"retryTime",{time:new Date(selected.pause.until).toLocaleString()})}</p>}
+        {!requests && !tokensLeft && <p>{matching.length>1
+          ? (ru ? "Выбрано несколько ключей. Остатки по каждому доступны в статистике." : "Multiple keys selected. See usage for individual limits.")
+          : (ru ? "Нет данных об остатке квоты." : "Remaining quota unavailable.")}</p>}
+        <button onClick={() => { setMenu(null); onLimits(); }}>{t("limits")} <ArrowRight size={14}/></button>
+      </>}
+    </section>}
+  </div>;
+}

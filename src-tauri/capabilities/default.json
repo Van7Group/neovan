@@ -14,7 +14,14 @@
       "identifier": "http:default",
       "allow": [
         { "url": "https://opencode.ai/console/api/v1/models" },
-        { "url": "https://opencode.ai/inference/*" }
+        { "url": "https://opencode.ai/inference/*" },
+        { "url": "https://api.openai.com/v1/models" },
+        { "url": "https://api.openai.com/v1/responses" },
+        { "url": "https://api.openai.com/v1/chat/completions" },
+        { "url": "https://api.groq.com/openai/v1/models" },
+        { "url": "https://api.groq.com/openai/v1/chat/completions" },
+        { "url": "https://openrouter.ai/api/v1/models" },
+        { "url": "https://openrouter.ai/api/v1/chat/completions" }
       ]
     }
   ]

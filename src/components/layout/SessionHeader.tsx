@@ -1,7 +1,8 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { MoreHorizontal, PanelRight, PencilLine, Trash2, Eraser } from "lucide-react";
 import type { ProjectIcon, ProjectItem } from "../../types";
-import { ProjectIconMenu, ProjectTile, TokenRing } from "../ui/controls";
+import { ProjectIconMenu, ProjectTile } from "../ui/controls";
+import { SessionMeters, type MeterProps } from "./SessionMeters";
 import { useLang } from "../../app/i18n";
 
 type MenuView = "actions" | "clear" | "delete";
@@ -10,8 +11,7 @@ export default function SessionHeader({
   project,
   title,
   working,
-  contextLabel,
-  contextRatio,
+  meters,
   panelOpen,
   onTogglePanel,
   onRenameSession,
@@ -22,8 +22,7 @@ export default function SessionHeader({
   project: ProjectItem;
   title: string;
   working: boolean;
-  contextLabel: string;
-  contextRatio: number;
+  meters: MeterProps;
   panelOpen: boolean;
   onTogglePanel: () => void;
   onRenameSession: (title: string) => void;
@@ -160,7 +159,7 @@ export default function SessionHeader({
         </div>
       )}
       <div className="head-right">
-        <TokenRing label={contextLabel} ratio={contextRatio} />
+        <SessionMeters {...meters} />
         <button
           type="button"
           className={`head-icon${panelOpen ? " active" : ""}`}

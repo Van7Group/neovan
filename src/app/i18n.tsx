@@ -11,8 +11,8 @@ export function loadLang(): Lang {
 
 const en = {
   newSession: "New session",
-  confirmClearMessages: "Permanently clear all messages?",
-  confirmDeleteSession: "Permanently delete this session and its draft?",
+  confirmClearMessages: "Permanently clear all messages and Orchestrator reports?",
+  confirmDeleteSession: "Permanently delete this session, its draft and Orchestrator reports?",
   stoppedReply: "Response stopped.",
   successRate: "Success rate",
   rateLimited: "Request limit reached (HTTP 429).",
@@ -43,6 +43,7 @@ const en = {
   projectColor: "Project color",
   rename: "Rename",
   renameSession: "Session title",
+  removeProject: "Remove project",
   clearMessages: "Clear messages",
   deleteSession: "Delete session",
   contextTitle: "Estimated session context size (tokens)",
@@ -71,7 +72,7 @@ const en = {
   keysUnavailable:
     "Could not complete the request: saved keys are currently unavailable. Refresh them in Settings → Providers.",
   systemPrompt:
-    "Working mode: agent {agent}, model variant {variant}. Reply in the user's language.",
+    "Working mode: agent {agent}. Reply in the user's language.",
   sessionFallback: "Session",
   palette: "Command menu",
   palettePlaceholder: "Type a command…",
@@ -102,7 +103,7 @@ const en = {
   shortcutsSub: "Interface keyboard shortcuts.",
   commandMenuDesc: "Open the command palette",
   providers: "Providers",
-  limits: "Key statistics",
+  limits: "Usage & limits",
   allKeys: "All keys",
   refreshAll: "Refresh all",
   refresh: "Refresh",
@@ -146,7 +147,7 @@ const en = {
   cancel: "Cancel",
   profileRateLimit: "OpenCode reported HTTP 429. Reset time unknown. No profile was switched.",
   localTitle: "Local OpenCode",
-  localHint: "Switches all chats. When you send, the selected profile receives this conversation and current attached text. OpenCode may save the session. OpenCode uses the selected project folder.",
+  localHint: "Applies to all chats. When you send, OpenCode receives the chat and attached text and may save the session.",
   profileCreate: "New profile",
   profileName: "Profile name",
   profileLogin: "Sign in to OpenCode",
@@ -165,7 +166,7 @@ const en = {
   localFailed: "Could not load free models. Check the OpenCode engine and connection.",
   localReplyError: "OpenCode did not complete the reply. Check model availability. No retry was sent.",
   providersSub:
-    "Connections to models and services. Keys are stored only on this device and are sent nowhere except the provider itself.",
+    "Keys are stored on this device and sent only to the selected provider.",
   keyLabel: "Key {key}",
   keyDisabled: "disabled",
   keyReady: "ready",
@@ -177,7 +178,7 @@ const en = {
   modelsPage: "Models",
   modelsSub: "Choose a key and a default chat model.",
   defaultModel: "Default model",
-  defaultVariant: "Default variant",
+  defaultVariant: "Reasoning effort",
   defaultVariantDesc: "How hard the model tries",
   projectsPage: "Projects",
   projectsSub: "Organize chats into local projects.",
@@ -196,7 +197,7 @@ const en = {
   updateCheckFailed: "Couldn't check ({message})",
   interfaceRow: "Interface",
   themesRow: "Themes",
-  themesValue: "{count} from OpenCode (MIT)",
+  themesValue: "{count} palettes · Light and dark",
 };
 
 type Strings = typeof en;
@@ -204,7 +205,7 @@ type Strings = typeof en;
 const ru: Strings = {
   profileRateLimit: "OpenCode сообщил об ограничении HTTP 429. Время сброса неизвестно. Профиль не менялся.",
   localTitle: "Локальный OpenCode",
-  localHint: "Профиль меняется для всех чатов. При отправке выбранный профиль получит переписку этого чата и текст текущих вложений. OpenCode может сохранить сессию. OpenCode работает в выбранной папке.",
+  localHint: "Профиль действует во всех чатах. При отправке OpenCode получит переписку и текст вложений и может сохранить сессию.",
   profileCreate: "Новый профиль",
   profileName: "Название профиля",
   profileLogin: "Войти в OpenCode",
@@ -223,8 +224,8 @@ const ru: Strings = {
   localFailed: "Не удалось загрузить бесплатные модели. Проверьте движок OpenCode и соединение.",
   localReplyError: "OpenCode не завершил ответ. Проверьте доступность модели. Повторный запрос не отправлялся.",
   newSession: "Новая сессия",
-  confirmClearMessages: "Очистить переписку без возможности восстановления?",
-  confirmDeleteSession: "Удалить сессию вместе с черновиком без возможности восстановления?",
+  confirmClearMessages: "Удалить все сообщения и отчёты Orchestrator без возможности восстановления?",
+  confirmDeleteSession: "Удалить сессию, черновик и отчёты Orchestrator без возможности восстановления?",
   stoppedReply: "Ответ остановлен.",
   successRate: "Доля успешных",
   rateLimited: "Достигнут лимит запросов (HTTP 429).",
@@ -255,6 +256,7 @@ const ru: Strings = {
   projectColor: "Цвет проекта",
   rename: "Переименовать",
   renameSession: "Название сессии",
+  removeProject: "Удалить проект",
   clearMessages: "Очистить сообщения",
   deleteSession: "Удалить сессию",
   contextTitle: "Оценка размера контекста сессии (токены)",
@@ -283,7 +285,7 @@ const ru: Strings = {
   keysUnavailable:
     "Не удалось выполнить запрос: сохранённые ключи сейчас недоступны. Обновите их в разделе «Настройки → Провайдеры».",
   systemPrompt:
-    "Режим работы: агент {agent}, вариант модели {variant}. Отвечай на языке пользователя.",
+    "Режим работы: агент {agent}. Отвечай на языке пользователя.",
   sessionFallback: "Сессия",
   palette: "Командное меню",
   palettePlaceholder: "Команда…",
@@ -314,7 +316,7 @@ const ru: Strings = {
   shortcutsSub: "Горячие клавиши интерфейса.",
   commandMenuDesc: "Открыть палитру команд",
   providers: "Провайдеры",
-  limits: "Статистика ключей",
+  limits: "Расход и лимиты",
   allKeys: "Все ключи",
   refreshAll: "Обновить все",
   refresh: "Обновить",
@@ -357,7 +359,7 @@ const ru: Strings = {
   confirmRemove: "Удалить ключ и его локальную статистику?",
   cancel: "Отмена",
   providersSub:
-    "Подключения к моделям и сервисам. Ключи хранятся только на этом устройстве и никуда, кроме самого провайдера, не отправляются.",
+    "Ключи хранятся на устройстве и отправляются только выбранному провайдеру.",
   keyLabel: "Ключ {key}",
   keyDisabled: "отключён",
   keyReady: "готов",
@@ -369,7 +371,7 @@ const ru: Strings = {
   modelsPage: "Модели",
   modelsSub: "Выберите ключ и модель чата по умолчанию.",
   defaultModel: "Модель по умолчанию",
-  defaultVariant: "Вариант по умолчанию",
+  defaultVariant: "Усилие рассуждения",
   defaultVariantDesc: "Степень старания модели",
   projectsPage: "Проекты",
   projectsSub: "Объединяйте чаты в локальные проекты.",
@@ -388,7 +390,7 @@ const ru: Strings = {
   updateCheckFailed: "Не удалось проверить ({message})",
   interfaceRow: "Интерфейс",
   themesRow: "Темы",
-  themesValue: "{count} шт. из OpenCode (MIT)",
+  themesValue: "{count} палитр · Светлые и тёмные",
 };
 
 const DICTS: Record<Lang, Strings> = { en, ru };

@@ -1,4 +1,4 @@
-import type { Rate } from "./provider";
+import { PROVIDERS, validEndpoint, type ProviderId, type Rate } from "./provider";
 import { isTauri } from "./updates";
 
 // Provider API keys entered by the user in Settings. They live only in this
@@ -9,6 +9,7 @@ export type ModelPause = { name: string; until: number; estimated?: boolean; fre
 
 export interface KeyRecord {
   id: string;
+  provider?: ProviderId;
   secret: string;
   successes?: number;
   failures?: number;
@@ -29,15 +30,24 @@ export interface KeyRecord {
 }
 
 const STORAGE_KEY = "neovan.keys.opencode.v1";
+// Earlier builds send every entry in STORAGE_KEY to OpenCode. Keep other keys out on downgrade.
+const DIRECT_KEY = "neovan.keys.direct.v1";
 const PTR_KEY = "neovan.keys.opencode.ptr";
 
 export function loadKeys(): KeyRecord[] {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as KeyRecord[];
-    if (!Array.isArray(parsed)) return [];
-    const keys = parsed.filter((k) => typeof k?.secret === "string" && k.secret);
+    const read = (key: string): KeyRecord[] => {
+      try {
+        const parsed = JSON.parse(localStorage.getItem(key) ?? "[]");
+        return Array.isArray(parsed) ? parsed : [];
+      } catch { return []; }
+    };
+    const parsed = [
+      ...read(STORAGE_KEY).filter(k => !k?.provider || k.provider === "opencode"),
+      ...read(DIRECT_KEY).filter(k => k?.provider && k.provider !== "opencode"),
+    ];
+    const keys = parsed.filter((k) => typeof k?.secret === "string" && k.secret
+      && (k.provider === undefined || PROVIDERS.some(p => p.id === k.provider)));
     if (!keys.some(k => !k.id || "cost" in k || "allowance" in k)) return keys;
     const migrated = keys.map(k => {
       const { cost, allowance, ...record } = k as KeyRecord & { cost?: unknown; allowance?: unknown };
@@ -52,7 +62,9 @@ export function loadKeys(): KeyRecord[] {
 
 export function saveKeys(keys: KeyRecord[]): boolean {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(keys));
+    const direct = keys.filter(k => k.provider && k.provider !== "opencode");
+    if (direct.length || localStorage.getItem(DIRECT_KEY)) localStorage.setItem(DIRECT_KEY, JSON.stringify(direct));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(keys.filter(k => !k.provider || k.provider === "opencode")));
     return true;
   } catch {
     return false;
@@ -83,8 +95,8 @@ export function pickKeyIndex(eligible: boolean[]): number {
 }
 
 /** fetch that goes through the Tauri HTTP plugin on desktop (no CORS limits). */
-export async function httpFetch(url: string, init?: RequestInit): Promise<Response> {
-  if (!url.startsWith("https://opencode.ai/")) throw new Error("Unexpected provider");
+export async function httpFetch(url: string, init?: RequestInit, provider?: ProviderId): Promise<Response> {
+  if (!validEndpoint(url, provider)) throw new Error("Unexpected provider");
   if (isTauri()) {
     const { fetch: tauriFetch } = await import("@tauri-apps/plugin-http");
     return (await tauriFetch(url, { ...init, maxRedirections: 0, connectTimeout: 15000 })) as unknown as Response;

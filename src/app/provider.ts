@@ -2,6 +2,96 @@ import type { Protocol } from "./protocols";
 import type { KeyRecord, ModelPause } from "./keys";
 
 export const CATALOG = "https://opencode.ai/console/api/v1/models";
+export const PROVIDERS = [
+  { id: "opencode", name: "OpenCode" },
+  { id: "openai", name: "OpenAI" },
+  { id: "groq", name: "Groq" },
+  { id: "openrouter", name: "OpenRouter" },
+] as const;
+export type ProviderId = (typeof PROVIDERS)[number]["id"];
+export function providerName(id: ProviderId = "opencode") {
+  return PROVIDERS.find(p => p.id === id)?.name ?? id;
+}
+
+const bases = {
+  openai: "https://api.openai.com/v1",
+  groq: "https://api.groq.com/openai/v1",
+  openrouter: "https://openrouter.ai/api/v1",
+};
+
+export function catalogURL(id: ProviderId = "opencode") {
+  return id === "opencode" ? CATALOG : bases[id] + "/models";
+}
+
+// The identity stored with the key determines where the key may be sent.
+// Endpoints in unauthenticated metadata never expand this set.
+export function validEndpoint(url: string, provider: ProviderId = "opencode") {
+  if (provider === "opencode") return url === CATALOG || url.startsWith("https://opencode.ai/inference/");
+  return Object.hasOwn(bases, provider) && (url === catalogURL(provider) ||
+    url === bases[provider] + "/chat/completions" ||
+    (provider === "openai" && url === bases.openai + "/responses"));
+}
+
+const efforts = ["None", "Minimal", "Low", "Medium", "High", "XHigh", "Max"];
+const standard = ["Low", "Medium", "High"];
+
+// A model list may expose a narrower set than the protocol supports.
+export function effortOptions(model?: ListedModel): string[] {
+  const options = ["Auto"];
+  if (!model?.route) return options;
+  const { provider, route } = model;
+  const id = model.id.replace(/-\d{4}-\d{2}-\d{2}$/, "");
+  if (provider === "openrouter") return [...options, ...(model.efforts ?? [])];
+  if (provider === "groq") {
+    if (/^openai\/gpt-oss-(20|120)b$/.test(id)) options.push(...standard);
+    if (id.startsWith("qwen/qwen3")) options.push("None");
+    if (id === "qwen/qwen3.8-27b") options.push(...standard);
+    return options;
+  }
+  if (!["openai", "opencode", "opencode-go"].includes(provider) ||
+      !["chat-completions", "responses"].includes(route.protocol)) return options;
+  if (/^o(1|3|4)(-mini)?$/.test(id)) options.push(...standard);
+  if (/^gpt-5(-mini|-nano)?$/.test(id)) options.push("Minimal", ...standard);
+  if (id === "gpt-5.1") options.push("None", ...standard);
+  if (/^gpt-5\.(2|4|5)$/.test(id)) options.push("None", ...standard, "XHigh");
+  if (route.protocol === "responses") {
+    if (id === "gpt-6-luna") options.push("None", ...standard, "XHigh", "Max");
+    if (id === "gpt-6.3-astra") options.push(...standard, "XHigh", "Max");
+  }
+  return options;
+}
+
+function directCatalog(raw: Record<string, unknown>, provider: keyof typeof bases) {
+  if (!Object.hasOwn(bases, provider) || !Array.isArray(raw.data)) throw new Error("Invalid catalog");
+  const models = new Map<string, ListedModel>();
+  for (const entry of raw.data) {
+    if (!object(entry) || typeof entry.id !== "string" || !entry.id.trim() || entry.active === false) continue;
+    const id = entry.id;
+    const base = bases[provider];
+    const value = JSON.stringify([provider, id, base]);
+    const protocol: Protocol = provider === "openai" && /^(gpt-[56]|o[134]|codex)/.test(id)
+      ? "responses" : "chat-completions";
+    const arch = object(entry.architecture) ? entry.architecture : {};
+    // OpenAI's /models mixes chat, legacy completion, embeddings, audio and image IDs.
+    const chat = provider === "openai" ? /^(gpt-[456]|gpt-3\.5-turbo(?!-instruct)|o[134]\b|chatgpt-|codex-)/.test(id)
+        && !/audio|tts|transcribe|realtime|search|image|moderation|deep-research|embedding/.test(id)
+      : provider === "groq" ? !/whisper|tts|guard|safeguard|speech|moderation|orpheus/i.test(id)
+      : [arch.input_modalities, arch.output_modalities].every(m => !Array.isArray(m) || m.includes("text"));
+    const limit = Number(entry.context_length ?? entry.context_window);
+    const reasoning = object(entry.reasoning) ? entry.reasoning : {};
+    const levels = reasoning.supported_efforts;
+    models.set(value, {
+      id, provider, value, kind: chat ? "chat" : "other",
+      name: typeof entry.name === "string" && entry.name.trim() ? entry.name : id,
+      context: Number.isSafeInteger(limit) && limit > 0 ? limit : undefined,
+      route: chat ? { base, protocol } : undefined,
+      efforts: efforts.filter(e => !(e === "None" && reasoning.mandatory === true) &&
+        (levels === null || (Array.isArray(levels) && levels.includes(e.toLowerCase())))),
+    });
+  }
+  return [...models.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
 export type Rate = { remaining: number; limit?: number; resetsAt?: number };
 
 export interface ListedModel {
@@ -11,6 +101,7 @@ export interface ListedModel {
   value: string;
   kind: string;
   context?: number;
+  efforts?: string[];
   route?: { protocol: Protocol; base: string; output?: number };
 }
 
@@ -48,9 +139,10 @@ function routeFor(provider: string, model: Record<string, unknown>): ListedModel
   }
 }
 
-export function readCatalog(raw: unknown): ListedModel[] {
+export function readCatalog(raw: unknown, service: ProviderId = "opencode"): ListedModel[] {
   if (!object(raw)) throw new Error("Invalid catalog");
   const models = new Map<string, ListedModel>();
+  if (service !== "opencode") return directCatalog(raw, service);
   for (const [provider, entry] of Object.entries(raw)) {
     if (!object(entry) || !object(entry.models)) throw new Error("Invalid provider");
     for (const [id, model] of Object.entries(entry.models)) {
@@ -72,7 +164,7 @@ export function readCatalog(raw: unknown): ListedModel[] {
 }
 
 export function available(c: Connection, m: ListedModel, now: number) {
-  return !!m.route && !c.record.disabled && c.record.cooldownUntil <= now
+  return !!m.route && !c.record.disabled && (c.record.cooldownUntil ?? 0) <= now
     && (c.record.modelPauses?.[m.value]?.until ?? 0) <= now;
 }
 
@@ -95,12 +187,19 @@ export function modelPause(connections: Connection[], value: string, now: number
 }
 
 export function chatModels(connections: Connection[], now: number) {
+  // Skip cross-key lookups for models with no pending pause in any catalog.
+  const paused = new Set<string>();
+  for (const { record } of connections) {
+    for (const [value, pause] of Object.entries(record.modelPauses ?? {})) {
+      if (pause?.until > now) paused.add(value);
+    }
+  }
   const options = new Map<string, ListedModel & { ready: number; pause?: ModelPause }>();
   for (const c of connections) {
     if (c.record.disabled) continue;
     for (const m of c.models ?? []) {
       if (!m.route) continue;
-      const option = options.get(m.value) ?? { ...m, ready: 0, pause: modelPause(connections, m.value, now) };
+      const option = options.get(m.value) ?? { ...m, ready: 0, pause: paused.has(m.value) ? modelPause(connections, m.value, now) : undefined };
       if (!option.pause && available(c, m, now)) option.ready++;
       options.set(m.value, option);
     }
@@ -110,7 +209,7 @@ export function chatModels(connections: Connection[], now: number) {
 }
 
 export function sourceName(m: ListedModel) {
-  return m.provider === "opencode-go" ? "Go" : m.provider === "opencode" ? "OpenCode" : m.provider;
+  return m.provider === "opencode-go" ? "Go" : PROVIDERS.find(p => p.id === m.provider)?.name ?? m.provider;
 }
 
 export function retryAt(value: string | null, now: number): number {

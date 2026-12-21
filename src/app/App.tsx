@@ -2,12 +2,12 @@ import { invoke } from "@tauri-apps/api/core";
 import { isTauri } from "./updates";
 import { localChat, stopLocal } from "./localOpenCode";
 import { runTeam } from "./team";
+import { SessionMeters } from "../components/layout/SessionMeters";
 import { TeamPanel } from "./TeamPanel";
-import type { Progress } from "./orchestrator";
 import { automatic, type PermissionMode } from "./access";
 import { runAgent, type Approval } from "./agent";
 import { useApproval, FileBrowser } from "./ProjectTools";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import Titlebar from "../components/layout/Titlebar";
 import Sidebar from "../components/layout/Sidebar";
@@ -15,10 +15,12 @@ import SessionHeader from "../components/layout/SessionHeader";
 import MessageList from "../components/chat/MessageList";
 import Composer from "../components/chat/Composer";
 import SettingsDialog, { type PageId } from "../components/settings/SettingsDialog";
-import { agents, variants } from "../data/mock";
+import { effortOptions } from "./provider";
+import { agents } from "../data/mock";
 import { DEFAULT_THEME_ID } from "../themes/themes";
 import { useUpdates } from "./useUpdates";
-import { restoreWorkspace, SESSION_KEY } from "./sessions";
+import "./workspace.css";
+import { removeProject, recordRun, restoreWorkspace, saveWorkspace, SESSION_KEY } from "./sessions";
 import { useProvider } from "./useProvider";
 import type { ChatMessage } from "./protocols";
 import type { Block, ProjectIcon, ProjectItem } from "../types";
@@ -122,6 +124,9 @@ function Shell() {
     return v >= 13 && v <= 16 ? v : 15;
   });
   const [initial] = useState(() => restoreWorkspace(localStorage.getItem(SESSION_KEY)));
+  const [removeId, setRemoveId] = useState("");
+  const removal = useRef<HTMLDialogElement>(null);
+  useEffect(() => { if (removeId) removal.current?.showModal(); }, [removeId]);
   const [projects, setProjects] = useState(initial.projects);
   const [activeProjectId, setActiveProjectId] = useState(initial.activeProjectId);
   const [activeSessionId, setActiveSessionId] = useState(initial.activeSessionId);
@@ -172,13 +177,31 @@ function Shell() {
     });
   };
   const [selectedAgent, setAgent] = useState(agents[0]);
-  const [team, setTeam] = useState<{ sid: string; state: Progress }>();
+  const [runs, setRuns] = useState(initial.runs);
+  const savedRuns = useRef(runs);
+  const [archiveLimited, setArchiveLimited] = useState(false);
+  const chatRuns = runs.filter(run => run.sid === activeSessionId);
   const [working, setWorking] = useState(false);
   const provider = useProvider(working);
-  const [variant, setVariant] = useState(() =>
-    variants.find(v => v === localStorage.getItem("neovan-variant")) ?? variants[0]);
-  useEffect(() => { localStorage.setItem("neovan-variant", variant); }, [variant]);
+  const [effort, setVariant] = useState(() => localStorage.getItem("neovan-effort") ?? "Auto");
+  const variant = effortOptions(provider.selected).includes(effort) ? effort : "Auto";
+  useEffect(() => { localStorage.setItem("neovan-effort", effort); }, [effort]);
   const [elapsed, setElapsed] = useState(0);
+  const [themeMode, setThemeMode] = useState<"system" | "light" | "dark">(() => {
+    const saved = localStorage.getItem("neovan-theme-mode");
+    if (saved === "dark" || saved === "light" || saved === "system") return saved;
+    const prior = localStorage.getItem(THEME_KEY);
+    return prior === "white" ? "light" : prior ? "dark" : "system";
+  });
+  const [systemLight, setSystemLight] = useState(() => window.matchMedia("(prefers-color-scheme: light)").matches);
+  const light = themeMode === "system" ? systemLight : themeMode === "light";
+  useEffect(() => {
+    const query = window.matchMedia("(prefers-color-scheme: light)");
+    const update = () => setSystemLight(query.matches);
+    update();
+    query.addEventListener("change", update);
+    return () => query.removeEventListener("change", update);
+  }, []);
   const [themeId, setThemeId] = useState<string>(
     () => localStorage.getItem(THEME_KEY) || DEFAULT_THEME_ID,
   );
@@ -188,15 +211,16 @@ function Shell() {
   useEffect(() => {
     const save = () => {
       try {
-        localStorage.setItem(SESSION_KEY, JSON.stringify({
-          projects, activeProjectId, activeSessionId, blocksBySession, drafts,
-        }));
+        const kept = saveWorkspace({ projects, activeProjectId, activeSessionId, blocksBySession, drafts, runs }, localStorage);
+        // Keep the live panel usable even when the browser cannot persist all reports.
+        savedRuns.current = runs;
+        setArchiveLimited(kept !== runs);
         setSaveFailed(false);
       } catch {
         setSaveFailed(true);
       }
     };
-    if (!working && !drafts[activeSessionId]) return save();
+    if (savedRuns.current !== runs || (!working && !drafts[activeSessionId])) return save();
     // Avoid serializing the whole history on every streamed token.
     const timer = window.setTimeout(save, 250);
     const onHide = () => { if (document.hidden) save(); };
@@ -207,12 +231,14 @@ function Shell() {
       document.removeEventListener("visibilitychange", onHide);
       window.removeEventListener("pagehide", save);
     };
-  }, [projects, activeProjectId, activeSessionId, blocksBySession, drafts, working]);
+  }, [projects, activeProjectId, activeSessionId, blocksBySession, drafts, working, runs]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    document.documentElement.dataset.mode = light ? "light" : "dark";
     document.documentElement.dataset.theme = themeId;
+    localStorage.setItem("neovan-theme-mode",themeMode);
     localStorage.setItem(THEME_KEY, themeId);
-  }, [themeId]);
+  }, [themeId, themeMode, light]);
 
   useEffect(() => {
     localStorage.setItem(AUTOSCROLL_KEY, autoScroll ? "1" : "0");
@@ -269,10 +295,9 @@ function Shell() {
   const contextTokens = Math.round(
     blocks.reduce((sum, b) => sum + ("text" in b ? b.text.length : 0), 0) / 4,
   );
-  const contextLabel =
-    contextTokens < 1000 ? String(contextTokens) : `${(contextTokens / 1000).toFixed(1)}k`;
-  const contextLimit = provider.selected?.context ?? 0;
 
+
+  const meters = { provider, tokens: contextTokens, messages: blocks.length, onLimits: () => setSettingsPage("limits") };
   const setLastAssistantText = (sid: string, value: string) => {
     setBlocksBySession((m) => {
       const arr = [...(m[sid] ?? [])];
@@ -291,7 +316,7 @@ function Shell() {
     const history: ChatMessage[] = [
       {
         role: "system",
-        content: t("systemPrompt", { agent, variant }),
+        content: t("systemPrompt", { agent }),
       },
       ...(blocksBySession[sid] ?? [])
         .filter((b): b is Extract<Block, { type: "user" } | { type: "assistant" }> =>
@@ -325,17 +350,18 @@ function Shell() {
         close: approval.dismiss,
         refresh: () => setRevision(n => n + 1),
       } : undefined)
-        : provider.store.chat(sid, model.value, provider.keyId, history, onText, step++ === 0);
+        : provider.store.chat(sid, model.value, provider.keyId, history, onText, step++ === 0, variant);
     const display = (reply: string) => {
       textSoFar = reply;
       setLastAssistantText(sid, reply);
     };
     const coordinated = root && provider.local && agent === "Orchestrator";
+    const run = coordinated ? { id: crypto.randomUUID(), sid, startedAt: Date.now(), title: text.trim().slice(0, 100) } : null;
     if (coordinated) setPanelOpen(true);
     const task = coordinated ? runTeam({
       root, model: model.id, profile: provider.profile, history, display,
       stopped: () => stopped.current,
-      progress: state => setTeam({sid, state}),
+      progress: state => { if (run) setRuns(prev => recordRun(prev, { ...run, ...state })); },
       approve: (name, action) => approval.ask(root, name + " · " + model.name, action),
       automatic: action => currentScope.current === scope && automatic(access, "Build", action),
       dismiss: approval.dismiss, refresh: () => setRevision(n => n + 1),
@@ -433,7 +459,7 @@ function Shell() {
   const clearSessionById = (sid: string) => {
     if (working && workingSession.current === sid) return;
     if (sid === activeSessionId) setGrant(undefined);
-    setTeam(old => old?.sid === sid ? undefined : old);
+    setRuns(prev => prev.filter(run => run.sid !== sid));
     if (provider.local && !working && sid === activeSessionId) stopLocal();
     setBlocksBySession((m) => {
       const next = { ...m };
@@ -446,6 +472,7 @@ function Shell() {
 
   const deleteSessionById = (pid: string, sid: string) => {
     if (working && workingSession.current === sid) return;
+    setRuns(prev => prev.filter(run => run.sid !== sid));
     const wasActive = sid === activeSessionId;
     if (wasActive && provider.local && !working) stopLocal();
     if (wasActive) setDraft("");
@@ -470,6 +497,25 @@ function Shell() {
     }
   };
 
+  const removing = projects.find(p => p.id === removeId);
+  const blocked = removing?.sessions.some(s => s.id === workingSession.current);
+  const confirmRemoval = () => {
+    if (!removing || blocked) return;
+    const next = removeProject({projects, activeProjectId, activeSessionId, blocksBySession, drafts, runs}, removing.id);
+    if (removing.id === activeProjectId) {
+      if (provider.local && !working) stopLocal();
+      setGrant(undefined);
+      setPanelOpen(false);
+    }
+    setGranted(prev => prev.filter(path => path !== removing.root));
+    setProjects(next.projects);
+    setActiveProjectId(next.activeProjectId);
+    setActiveSessionId(next.activeSessionId);
+    setBlocksBySession(next.blocksBySession);
+    setDrafts(next.drafts);
+    setRuns(next.runs);
+    setRemoveId("");
+  };
   const deleteActiveSession = () => deleteSessionById(activeProjectId, activeSessionId);
 
   const paletteCommands: PaletteCommand[] = [
@@ -491,7 +537,7 @@ function Shell() {
     const onKey = (e: KeyboardEvent) => {
       if (!e.ctrlKey && !e.metaKey) return;
       const k = e.key.toLowerCase();
-      if (settingsPage || approval.pending.current) return;
+      if (removal.current?.open || settingsPage || approval.pending.current) return;
       if (k === "p" || e.code === "KeyP") {
         e.preventDefault();
         setPaletteOpen((v) => !v);
@@ -525,7 +571,7 @@ function Shell() {
         onOpenSettings={() => setSettingsPage("general")}
         onProjectStyleChange={changeProjectStyle}
         onNewSessionInProject={newSessionInProject}
-        onRenameProject={renameProject}
+        onRemoveProject={setRemoveId} onRenameProject={renameProject}
         onRenameSession={renameSessionById}
         onClearSession={clearSessionById}
         onDeleteSession={deleteSessionById}
@@ -535,12 +581,12 @@ function Shell() {
         <div className="card">
           <div className="card-flex">
             <div className="card-main">
+              {!activeProject && <header className="session-head"><div className="head-right"><SessionMeters {...meters} /></div></header>}
               {activeProject && <SessionHeader key={"header-" + activeSessionId}
                 project={activeProject}
                 title={activeTitle}
                 working={working && workingSession.current === activeSessionId}
-                contextLabel={contextLabel}
-                contextRatio={contextLimit ? contextTokens / contextLimit : 0}
+                meters={meters}
                 panelOpen={panelOpen}
                 onTogglePanel={() => setPanelOpen((v) => !v)}
                 onRenameSession={renameActiveSession}
@@ -562,6 +608,10 @@ function Shell() {
                 {connected && <button className="set-btn" onClick={() => setPanelOpen(v => !v)}>
                   {lang === "ru" ? "Файлы" : "Files"}
                 </button>}
+              </div>}
+              {archiveLimited && !saveFailed && <div className="update-banner" role="alert">
+                {lang === "ru" ? "Мало места. Чаты сохранены, часть отчётов доступна только до перезапуска."
+                  : "Storage is low. Chats were saved, but some reports will be lost on restart."}
               </div>}
               {saveFailed && <div className="update-banner" role="alert">
                 {lang === "ru" ? "Не удалось сохранить чаты. Скопируйте важный текст перед перезапуском."
@@ -606,7 +656,7 @@ function Shell() {
                     <X size={14} />
                   </button>
                 </div>
-                {team?.sid === activeSessionId && <TeamPanel state={team.state} />}
+                {chatRuns.length > 0 && <TeamPanel key={chatRuns[0].id} runs={chatRuns} />}
                 {root && connected && <FileBrowser key={root} root={root} revision={revision} />}
                 {!connected && <button className="set-btn panel-folder" onClick={pickFolder}>
                   {lang === "ru" ? "Открыть папку" : "Open folder"}
@@ -617,9 +667,22 @@ function Shell() {
         </div>
       </div>
 
+      {removing && <dialog className="remove-project" ref={removal} aria-labelledby="remove-title"
+        onCancel={() => setRemoveId("")}>
+        <h3 id="remove-title">{t("removeProject")} · {removing.name}?</h3>
+        <p>{blocked ? (lang === "ru" ? "Сначала остановите агента в этом проекте." : "Stop the agent in this project first.")
+          : lang === "ru" ? "Из NeoVan будут удалены чаты, черновики и отчёты проекта. Папка и файлы останутся на диске."
+          : "Project chats, drafts and reports will be removed from NeoVan. Files and folders will stay on disk."}</p>
+        {removing.root && <code>{removing.root}</code>}
+        <footer>
+          <button className="set-btn" autoFocus onClick={() => setRemoveId("")}>{t("cancel")}</button>
+          {!blocked && <button className="set-btn danger" onClick={confirmRemoval}>{t("removeProject")}</button>}
+        </footer>
+      </dialog>}
       {approval.dialog}
       {settingsPage && (
         <SettingsDialog
+          themeMode={themeMode} light={light} onModeChange={setThemeMode}
           themeId={themeId}
           onThemeChange={setThemeId}
           initialPage={settingsPage}
@@ -630,7 +693,7 @@ function Shell() {
           projects={projects}
           onCreateProject={createProject}
           onOpenProject={p => { openSession(p, p.sessions[0].id); setSettingsPage(null); }}
-          onRenameProject={renameProject}
+          onRemoveProject={setRemoveId} onRenameProject={renameProject}
           autoScroll={autoScroll}
           onAutoScrollChange={setAutoScroll}
           fontSize={fontSize}

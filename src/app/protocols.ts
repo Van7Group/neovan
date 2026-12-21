@@ -9,6 +9,8 @@ export function buildRequest(
   modelId: string,
   history: ChatMessage[],
   outputLimit?: number,
+  effort?: string,
+  nestedReasoning = false,
 ): { path: string; headers: Record<string, string>; body: unknown } {
   const headers = { "Content-Type": "application/json" };
   const system = history.filter((m) => m.role === "system").map((m) => m.content).join("\n\n");
@@ -18,13 +20,17 @@ export function buildRequest(
       return {
         path: "/chat/completions",
         headers,
-        body: { model: modelId, messages: history, stream: true, stream_options: { include_usage: true } },
+        body: { model: modelId, messages: history, stream: true, stream_options: { include_usage: true },
+          ...(effort && (nestedReasoning ? { reasoning: { effort } } : { reasoning_effort: effort })),
+        },
       };
     case "responses":
       return {
         path: "/responses",
         headers,
-        body: { model: modelId, instructions: system || undefined, input: turns, stream: true, store: false },
+        body: { model: modelId, instructions: system || undefined, input: turns, stream: true, store: false,
+          ...(effort && { reasoning: { effort } }),
+        },
       };
     case "messages":
       return {

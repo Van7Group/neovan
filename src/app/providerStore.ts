@@ -1,6 +1,6 @@
 import { httpFetch, loadKeys, pickKeyIndex, saveKeys, type KeyRecord, type ModelPause } from "./keys";
 import {
-  available, CATALOG, readCatalog, readRate, modelPause, sourceName,
+  available, catalogURL, effortOptions, PROVIDERS, type ProviderId, readCatalog, readRate, modelPause, sourceName,
   type Connection, type ListedModel,
 } from "./provider";
 import { buildRequest, readReply, type ChatMessage, type ReplyUsage } from "./protocols";
@@ -14,7 +14,7 @@ async function getInfo<T>(url: string, record: KeyRecord, parse: (data: unknown)
       headers: { Authorization: "Bearer " + record.secret },
       signal: AbortSignal.timeout(15_000),
       cache: "no-store",
-    });
+    }, record.provider);
     if (!res.ok) {
       await res.body?.cancel().catch(() => {});
       return { error: res.status };
@@ -109,10 +109,10 @@ export class ProviderStore {
     this.commit(this.state.connections.map(c => c === current ? next : c), next.record !== current.record);
   }
 
-  add(secret: string) {
-    if (!secret || this.state.connections.some(c => c.record.secret === secret)) return false;
+  add(secret: string, provider: ProviderId = "opencode") {
+    if (!PROVIDERS.some(p => p.id === provider) || !secret || this.state.connections.some(c => c.record.secret === secret)) return false;
     const record: KeyRecord = {
-      id: crypto.randomUUID(), secret, addedAt: Date.now(), requests: 0, disabled: false, cooldownUntil: 0,
+      id: crypto.randomUUID(), secret, provider, addedAt: Date.now(), requests: 0, disabled: false, cooldownUntil: 0,
     };
     this.commit([...this.state.connections, { record }], true);
     this.refresh(record.id);
@@ -157,7 +157,7 @@ export class ProviderStore {
   private async check(id: string) {
     const current = this.find(id);
     if (!current) return;
-    const result = await getInfo(CATALOG, current.record, readCatalog);
+    const result = await getInfo(catalogURL(current.record.provider), current.record, data => readCatalog(data, current.record.provider));
     this.patch(id, c => {
       const record = result.data ? migratePause(c.record, result.data) : c.record;
       const denied = result.error === 401 || result.error === 403;
@@ -195,7 +195,7 @@ export class ProviderStore {
     };
   }
 
-  async chat(sid: string, value: string, keyId: string, history: ChatMessage[], onText: (text: string) => void, firstStep = true): Promise<Outcome> {
+  async chat(sid: string, value: string, keyId: string, history: ChatMessage[], onText: (text: string) => void, firstStep = true, variant = "Auto"): Promise<Outcome> {
     if (this.active) return "unavailable";
     const session = this.sessions.get(sid) ?? crypto.randomUUID();
     this.sessions.set(sid, session);
@@ -211,7 +211,10 @@ export class ProviderStore {
     if (!m?.route) return "unavailable";
     const { id } = record;
     const { protocol, base, output } = m.route;
-    const req = buildRequest(protocol, m.id, history, output);
+    const effort = variant !== "Auto" && effortOptions(m).includes(variant) ? variant.toLowerCase() : undefined;
+    const req = buildRequest(protocol, m.id, history, output, effort, record.provider === "openrouter");
+    const headers: Record<string, string> = { ...req.headers, Authorization: "Bearer " + record.secret };
+    if ((record.provider ?? "opencode") === "opencode") headers["x-opencode-session"] = session;
     const controller = new AbortController();
     const { signal } = controller;
     this.active = { id, controller };
@@ -220,10 +223,10 @@ export class ProviderStore {
     try {
       res = await httpFetch(base + req.path, {
         method: "POST",
-        headers: { ...req.headers, Authorization: "Bearer " + record.secret, "x-opencode-session": session },
+        headers,
         body: JSON.stringify(req.body),
         signal,
-      });
+      }, record.provider);
       if (signal.aborted) {
         void res.body?.cancel().catch(() => {});
         signal.throwIfAborted();

@@ -7,7 +7,7 @@ const { outputFiles } = await build({
   stdin: { contents: 'export * from "./src/app/provider"; export * from "./src/app/providerStore"', resolveDir: process.cwd() },
   bundle: true, write: false, format: "esm", external: ["@tauri-apps/*"],
 });
-const { ProviderStore, readCatalog, readRate, retryAt, chatModels, CATALOG } =
+const { effortOptions, validEndpoint, ProviderStore, readCatalog, readRate, retryAt, chatModels, CATALOG } =
   await import("data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64"));
 
 const base = "https://opencode.ai/inference/";
@@ -313,4 +313,80 @@ test("a late 429 after removing the active key can't block or retry on another k
   assert.equal(calls, 1);
   assert.equal(rows().length, 1);
   assert.equal(rows()[0].record.requests, 0);
+});
+
+test("OpenAI, Groq and OpenRouter isolate catalogs, credentials, requests and effort", async () => {
+  const targets = [
+    ["openai", "https://api.openai.com/v1", "/responses", "gpt-5.4", "XHigh"],
+    ["groq", "https://api.groq.com/openai/v1", "/chat/completions", "openai/gpt-oss-20b", "Low"],
+    ["openrouter", "https://openrouter.ai/api/v1", "/chat/completions", "openai/gpt-oss-20b", "High"],
+  ];
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({url, headers:init.headers, body:init.body && JSON.parse(init.body), redirect:init.redirect});
+    const target = targets.find(([,base])=>url.startsWith(base + "/"));
+    if (url.endsWith("/models")) return Response.json({data:[{
+      id:target[3], base_url:"https://attacker.invalid", reasoning:{supported_efforts:["high"]},
+    }]});
+    if (url.endsWith("/responses")) return Response.json({
+      status:"completed", output:[{type:"message",content:[{type:"output_text",text:"ok"}]}],
+    });
+    return reply();
+  };
+  for (const [provider] of targets) store.add("fixture-" + provider, provider);
+  await wait();
+  assert.equal(calls.length,3);
+  assert.deepEqual(JSON.parse(memory.get(saved)), [], "older OpenCode-only builds must not see third-party keys");
+  const options = chatModels(rows(),Date.now());
+  assert.equal(options.length,3);
+  assert.equal(new Set(options.map(m=>m.value)).size,3);
+  for (const [provider, base, path, id, effort] of targets) {
+    const m = options.find(m => m.provider===provider);
+    const get = calls.find(c => c.url===base+"/models");
+    assert.equal(get.headers.Authorization,"Bearer fixture-"+provider);
+    assert.equal(get.redirect,"error");
+    assert.equal(await store.chat("test",m.value,"",[],()=>{},true, effort),"ok");
+    const post = calls.at(-1);
+    assert.equal(post.url,base+path);
+    assert.equal(post.redirect,"error");
+    assert.equal(post.body.model,id);
+    assert.equal(post.headers.Authorization,"Bearer fixture-"+provider);
+    assert.equal(post.headers["x-opencode-session"],undefined);
+    if (provider === "groq") assert.equal(post.body.reasoning_effort,"low");
+    else assert.equal(post.body.reasoning.effort,effort.toLowerCase());
+    assert.equal(await store.chat("test",m.value,"",[],()=>{},true,"Unsupported"),"ok");
+    assert.equal(calls.at(-1).body.reasoning,undefined);
+    assert.equal(calls.at(-1).body.reasoning_effort,undefined);
+  }
+  assert.equal(await store.chat("test",options.find(m=>m.provider==="groq").value,rows()[2].record.id,[],()=>{}),"unavailable");
+  assert.deepEqual(new ProviderStore().snapshot().connections.map(c=>c.record.provider),targets.map(t=>t[0]));
+});
+
+test("unknown or cross-provider endpoints are denied and non-chat models are not routable", () => {
+  assert.equal(validEndpoint("https://openrouter.ai/api/v1/models", "openai"),false);
+  assert.equal(validEndpoint("https://api.openai.com/v1/models", "opencode"),false);
+  assert.equal(validEndpoint("https://api.groq.com/openai/v1/models?q=1", "groq"),false);
+  assert.equal(validEndpoint("https://api.groq.com/openai/v1/models", "unknown"),false);
+  assert.equal(validEndpoint("https://api.groq.com.evil.invalid/openai/v1/models","groq"),false);
+  assert.equal(store.add("fixture","other"),false);
+  memory.set(saved,JSON.stringify([{secret:"fixture",provider:"other"}]));
+  assert.equal(new ProviderStore().snapshot().connections.length,0);
+  for (const [provider,model] of [
+    ["openai",{id:"text-embedding-3-small"}], ["openai",{id:"gpt-4o-transcribe"}],
+    ["groq",{id:"whisper-large-v3"}], ["openrouter",{id:"some/image",architecture:{output_modalities:["image"]}}],
+  ]) assert.equal(readCatalog({data:[model]},provider)[0].route,undefined);
+});
+
+test("effort levels depend on model, protocol, provider and advertised capabilities", () => {
+  const levels = (provider,id,extra={})=>effortOptions(readCatalog({data:[{id,...extra}]},provider)[0]);
+  assert.deepEqual(effortOptions(),["Auto"]);
+  assert.deepEqual(levels("openai","gpt-5.4"),["Auto","None","Low","Medium","High","XHigh"]);
+  assert.deepEqual(levels("openai","gpt-4o"),["Auto"]);
+  assert.deepEqual(levels("groq","openai/gpt-oss-120b"),["Auto","Low","Medium","High"]);
+  assert.deepEqual(levels("openrouter","a/b",{reasoning:{supported_efforts:["low","high","unknown"]}}),["Auto","Low","High"]);
+  assert.deepEqual(levels("openrouter","a/b",{reasoning:{supported_efforts:null,mandatory:true}}),["Auto","Minimal","Low","Medium","High","XHigh","Max"]);
+  assert.deepEqual(levels("openrouter","a/b"),["Auto"]);
+  assert.deepEqual(effortOptions(readCatalog({opencode:list(standard,"gpt-5")})[0]),["Auto","Minimal","Low","Medium","High"]);
+  assert.equal(readCatalog({data:[{id:"llama",context_window:8192}]},"groq")[0].context,8192);
+  assert.equal(readCatalog({data:[{id:"a/b",context_length:131072}]},"openrouter")[0].context,131072);
 });

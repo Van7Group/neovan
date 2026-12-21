@@ -14,6 +14,7 @@ interface SidebarProps {
   onOpenSettings: () => void;
   onProjectStyleChange: (projectId: string, icon: ProjectIcon, color: string) => void;
   onNewSessionInProject: (projectId: string) => void;
+  onRemoveProject: (id: string) => void;
   onRenameProject: (projectId: string, name: string) => void;
   onRenameSession: (projectId: string, sessionId: string, title: string) => void;
   onClearSession: (sessionId: string) => void;
@@ -34,6 +35,7 @@ export default function Sidebar({
   onOpenSettings,
   onProjectStyleChange,
   onNewSessionInProject,
+  onRemoveProject,
   onRenameProject,
   onRenameSession,
   onClearSession,
@@ -261,6 +263,9 @@ export default function Sidebar({
                 <button type="button" onClick={() => { setPickerFor(ctxMenu.pid); closeCtx(); }}>
                   <Palette size={14} />
                   {t("changeProjectIcon")}
+                </button>
+                <button type="button" className="danger" onClick={() => { onRemoveProject(ctxMenu.pid); closeCtx(); }}>
+                  <Trash2 size={14} />{t("removeProject")}
                 </button>
               </>
             ) : confirmKind ? (

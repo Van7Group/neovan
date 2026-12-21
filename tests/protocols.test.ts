@@ -155,3 +155,14 @@ test("an explicit terminal event releases a still-open stream", async () => {
   assert.equal(cancelled, true);
   assert.equal(stream.locked, false);
 });
+
+test("reasoning effort is sent only through the intended protocol parameter", () => {
+  const direct = buildRequest("chat-completions", "model", history, undefined, "minimal").body as {reasoning?: {effort:string}; reasoning_effort?: string};
+  const gateway = buildRequest("chat-completions", "model", history, undefined, "xhigh", true).body as {reasoning?: {effort:string}; reasoning_effort?: string};
+  const response = buildRequest("responses", "model", history, undefined, "none").body as {reasoning?: {effort:string}; reasoning_effort?: string};
+  assert.equal(direct.reasoning_effort,"minimal");
+  assert.equal(direct.reasoning,undefined);
+  assert.equal(gateway.reasoning_effort,undefined);
+  assert.deepEqual(gateway.reasoning,{effort:"xhigh"});
+  assert.deepEqual(response.reasoning,{effort:"none"});
+});

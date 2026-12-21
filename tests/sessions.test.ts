@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { restoreWorkspace } from "../src/app/sessions.ts";
+import { removeProject, restoreWorkspace, recordRun, saveWorkspace, type TeamRun } from "../src/app/sessions.ts";
 
 const project = { id: "my-app", name: "my-app", icon: "folder", dot: "#abcdef", sessions: [
   { id: "welcome", title: "Welcome", letter: "W" },
@@ -32,4 +32,69 @@ test("user projects survive reload and stale selections fall back to the first s
   const workspace = restoreWorkspace(JSON.stringify({ projects: [project, custom], activeSessionId: "removed" }));
   assert.deepEqual(workspace.projects, [custom]);
   assert.equal(workspace.activeSessionId, "s");
+});
+
+const run: TeamRun = {
+  id: "run", sid: "welcome", startedAt: 1700000000000, title: "Review project", phase: "done",
+  jobs: [{title: "Inspect", task: "Read file", kind: "explore", files: [], status: "done", report: "Test result"}],
+};
+const base = { projects: [project], drafts: {welcome: "draft"} };
+test("team history retains completed reports and never resumes a live job", () => {
+  const running = {...run, phase:"exploring", jobs:[...run.jobs,
+    {...run.jobs[0], kind:"edit", files:["src/a"], status:"running", report:undefined}]};
+  const ws = restoreWorkspace(JSON.stringify({...base, runs:[running]}));
+  assert.equal(ws.runs[0].phase, "interrupted");
+  assert.equal(ws.runs[0].jobs[1].status, "cancelled");
+  assert.deepEqual(ws.runs[0].jobs[0],run.jobs[0]);
+  assert.deepEqual(restoreWorkspace(JSON.stringify(ws)).runs, ws.runs);
+  assert.deepEqual(restoreWorkspace(JSON.stringify(base)).runs, []);
+});
+test("stale or corrupted reports cannot discard a valid workspace", () => {
+  const runs = [null, {...run,sid:"other"}, {...run,jobs:[null]}, {...run,phase:"unknown"}, run];
+  const ws = restoreWorkspace(JSON.stringify({...base,runs}));
+  assert.deepEqual(ws.runs,[run]);
+  assert.deepEqual(ws.drafts, base.drafts);
+});
+test("one snapshot per run and bounded history per session and workspace", () => {
+  let runs = [run];
+  for(let i=0;i<15;i++) runs=recordRun(runs,{...run,id:String(i)});
+  assert.equal(runs.length,10);
+  assert.equal(runs[0].id,"14");
+  runs=recordRun(runs,{...runs[0],phase:"failed"});
+  assert.equal(runs[0].phase,"failed");
+  assert.equal(runs[1].id,"13");
+  for(let i=0;i<70;i++) runs=recordRun(runs,{...run,id:"r"+i,sid:"s"+i});
+  assert.equal(runs.length,50);
+});
+test("storage quota favors the workspace over reports and propagates non-quota errors", () => {
+  const ws = restoreWorkspace(JSON.stringify({...base,runs:[run]}));
+  const kept = saveWorkspace(ws, { setItem(_, value) {
+    const stored=JSON.parse(value);
+    if (stored.runs.length) throw new DOMException("full","QuotaExceededError");
+    assert.deepEqual(stored.drafts,base.drafts);
+  }});
+  assert.deepEqual(kept,[]);
+  assert.throws(()=>saveWorkspace(ws,{setItem(){throw Error("denied")}}), /denied/);
+});
+
+test("restoring two chats preserves report order without mixing sessions", () => {
+  const runs = [run, {...run, id:"second", sid:"login-bug", phase:"cancelled"}];
+  const restored = restoreWorkspace(JSON.stringify({...base,runs,drafts:{welcome:"A","login-bug":"B"}}));
+  assert.deepEqual(restored.runs,runs);
+  restored.drafts = {welcome:"A"};
+  assert.deepEqual(restoreWorkspace(JSON.stringify(restored)).runs,[run]);
+});
+
+test("removing a project cleans only its chats, drafts and reports and selects a remaining session", () => {
+  const other = { ...project, id:"other", sessions:[{id:"alt",title:"Alt",letter:"A"}] };
+  const state = restoreWorkspace(JSON.stringify({ projects:[project,other], runs:[run], drafts:{welcome:"draft",alt:"keep"},
+    blocksBySession:{welcome:[{type:"user",text:"hello"}]} }));
+  const next = removeProject(state, project.id);
+  assert.equal(next.activeSessionId,"alt");
+  assert.deepEqual(next.drafts,{alt:"keep"});
+  assert.deepEqual(next.runs,[]);
+  assert.deepEqual(next.blocksBySession,{});
+  assert.equal(removeProject(state,"other").activeSessionId, "welcome");
+  assert.equal(removeProject(next,"other").activeSessionId,"unsaved");
+  assert.equal(state.projects.length,2);
 });

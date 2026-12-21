@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowUp, Check, ShieldCheck, ShieldAlert, FileText, Plus, Search, X } from "lucide-react";
-import { agents, variants } from "../../data/mock";
+import { agents } from "../../data/mock";
 import { DropMenu, PickButton } from "../ui/controls";
 import { useLang } from "../../app/i18n";
 
-import { sourceName } from "../../app/provider";
+import { sourceName, effortOptions } from "../../app/provider";
 import type { Provider } from "../../app/useProvider";
 
 import type { PermissionMode } from "../../app/access";
@@ -63,6 +63,7 @@ export default function Composer({
       time: new Date(pause.until).toLocaleString(lang === "ru" ? "ru-RU" : "en-US"),
     }) : t("unavailable");
   const { models, selected, connections, loading } = provider;
+  const variants = effortOptions(selected);
   const hasSource = provider.local || connections.length > 0;
   const [query, setQuery] = useState("");
   const modelName = selected ? selected.name + (provider.local ? "" : " (" + sourceName(selected) + ")") + (selected.ready ? "" : ", " + unavailable(selected.pause))
@@ -190,7 +191,7 @@ export default function Composer({
               if (!hasSource) openProviders();
               else toggle("model");
             }} />
-            {!provider.local && <PickButton label={variant} open={menu === "variant"} onClick={() => toggle("variant")} />}
+            {!provider.local && variants.length > 1 && <PickButton label={variant} open={menu === "variant"} onClick={() => toggle("variant")} />}
             {showAccess && <button type="button" className="pick-btn access-toggle" data-mode={access}
               disabled={busy} aria-expanded={menu === "access"} onKeyDown={e => { if (e.key === "Escape") setMenu(null); }} title={modes[access][1]}
               onClick={() => toggle("access")}>

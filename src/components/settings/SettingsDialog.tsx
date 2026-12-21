@@ -8,7 +8,7 @@ import {
   Keyboard,
   Palette,
   Plug,
-  SlidersHorizontal,
+  SlidersHorizontal, Trash2,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -48,6 +48,9 @@ function Toggle({ on, onClick }: { on: boolean; onClick: () => void }) {
 }
 
 interface SettingsDialogProps {
+  themeMode: "system" | "light" | "dark";
+  light: boolean;
+  onModeChange: (mode: "system" | "light" | "dark") => void;
   themeId: string;
   onThemeChange: (id: string) => void;
   initialPage: PageId;
@@ -57,6 +60,7 @@ interface SettingsDialogProps {
   onVariantChange: (v: string) => void;
   projects: ProjectItem[];
   onCreateProject: (name: string) => void;
+  onRemoveProject: (id: string) => void;
   onRenameProject: (id: string, name: string) => void;
   onOpenProject: (project: ProjectItem) => void;
   autoScroll: boolean;
@@ -73,14 +77,14 @@ interface SettingsDialogProps {
 }
 
 export default function SettingsDialog({
-  themeId,
+  themeMode, light, onModeChange, themeId,
   onThemeChange,
   initialPage,
   checkForUpdates,
   provider,
   variant,
   onVariantChange,
-  projects, onCreateProject, onRenameProject, onOpenProject,
+  projects, onCreateProject, onRemoveProject, onRenameProject, onOpenProject,
   autoScroll,
   onAutoScrollChange,
   fontSize,
@@ -95,6 +99,7 @@ export default function SettingsDialog({
 }: SettingsDialogProps) {
   const { t, lang, setLang } = useLang();
   const [editingProject, setEditingProject] = useState("");
+  const [themeSearch, setThemeSearch] = useState("");
   const [page, setPage] = useState<PageId>(initialPage);
 
   const GROUPS: { label: string; items: NavItem[] }[] = [
@@ -123,7 +128,7 @@ export default function SettingsDialog({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape" && !document.querySelector("dialog[open]")) onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -202,9 +207,21 @@ export default function SettingsDialog({
               {page === "appearance" && (
                 <>
                   <h3>{t("appearance")}</h3>
-                  <p className="sub">{t("appearanceSub", { count: THEMES.length })}</p>
+                  <div className="theme-controls">
+                    <div className="source-switch" role="group" aria-label={lang==="ru"?"Режим темы":"Color mode"}>
+                      {(["system","light","dark"] as const).map((mode,i) => <button type="button" key={mode}
+                        aria-pressed={themeMode===mode} onClick={()=>onModeChange(mode)}>
+                        {(lang==="ru"?["Системная","Светлая","Тёмная"]:["System","Light","Dark"])[i]}
+                      </button>)}
+                    </div>
+                    <input type="search" className="key-input" value={themeSearch} onChange={e=>setThemeSearch(e.target.value)}
+                      placeholder={lang==="ru"?"Поиск темы":"Search themes"} aria-label={lang==="ru"?"Поиск темы":"Search themes"}/>
+                  </div>
                   <div className="theme-grid">
-                    {THEMES.map((th) => (
+                    {THEMES.map(th => ({
+                      ...th, ...(light ? th.light : {}),
+                      name: th.id === "white" ? (lang==="ru" ? light ? "Белая" : "Графит" : light ? "White" : "Graphite") : th.name,
+                    })).filter(th => th.name.toLowerCase().includes(themeSearch.trim().toLowerCase())).map((th) => (
                       <button
                         key={th.id}
                         type="button"
@@ -289,6 +306,8 @@ export default function SettingsDialog({
                       <Row key={p.id} name={p.name} desc={t("sessionsCount", { count: p.sessions.length })}>
                         <button className="set-btn" onClick={() => setEditingProject(p.id)}>{t("rename")}</button>
                         <button className="set-btn" onClick={() => onOpenProject(p)}>{t("openProject")}</button>
+                        <button className="pv-icon" title={t("removeProject")} aria-label={t("removeProject") + " · " + p.name}
+                          onClick={() => onRemoveProject(p.id)}><Trash2 size={15} /></button>
                       </Row>
                     ))}
                   </div>

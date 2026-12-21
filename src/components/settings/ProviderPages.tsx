@@ -5,15 +5,15 @@ import { isTauri } from "../../app/updates";
 import { useLang } from "../../app/i18n";
 import { maskKey, type KeyRecord } from "../../app/keys";
 import {
-  available, sourceName, type Connection, type ListedModel, type Rate,
+  effortOptions, PROVIDERS, providerName, type ProviderId, available, sourceName, type Connection, type ListedModel, type Rate,
 } from "../../app/provider";
 import type { Provider } from "../../app/useProvider";
-import { variants } from "../../data/mock";
+
 
 type Props = { provider: Provider; onAdd: () => void };
 
 function keyLabel(record: KeyRecord, index: number) {
-  return "#" + (index + 1) + "  " + maskKey(record.secret);
+  return providerName(record.provider) + " #" + (index + 1) + "  " + maskKey(record.secret);
 }
 
 function Scope({ provider, id, onChange, chat }: {
@@ -87,11 +87,12 @@ export function KeysPage({ provider, onLimits }: { provider: Provider; onLimits:
   const [duplicate, setDuplicate] = useState(false);
   const [confirm, setConfirm] = useState("");
   const { connections, store } = provider;
-  const [showKeys, setShowKeys] = useState(false);
-  const now = useClock((!provider.local || showKeys) && connections.length > 0);
+  const [api, setApi] = useState<ProviderId>("opencode");
+  const [showKeys, setShowKeys] = useState(!isTauri() || (!provider.local && connections.length > 0));
+  const now = useClock(showKeys && connections.length > 0);
   const [profiles, setProfiles] = useState<number[]>([]);
   const [target, setTarget] = useState(provider.profile);
-  const stats = provider.usage[target];
+
   const [names, setNames] = useState<Record<number,string>>({});
   const [editing, setEditing] = useState<"new" | "rename" | null>(null);
   const [name, setName] = useState("");
@@ -140,14 +141,20 @@ export function KeysPage({ provider, onLimits }: { provider: Provider; onLimits:
   };
   return <>
     <h3>{t("providers")}</h3>
-    {isTauri() && <section className="set-group profile-settings">
+    {isTauri() && <div className="source-switch">
+      <button aria-pressed={!showKeys} onClick={() => { setDraft(""); setDuplicate(false); setShowKeys(false); }}>OpenCode · ACP</button>
+      <button aria-pressed={showKeys} onClick={() => setShowKeys(true)}>{ru ? "Ключи API" : "API keys"} · {connections.length}</button>
+    </div>}
+    {!showKeys && <>
+    <section className="set-group profile-settings">
       <div className="set-row">
         <div className="info">
-          <div className="pv-line"><strong>{t("localTitle")} · ACP</strong>
-            {provider.local && <span className="key-state ready">{t("localActive", {profile: profileName(provider.profile)})}</span>}
-          </div>
-          <div className="pv-muted">{ru ? "Один встроенный OpenCode для всех профилей. Для другого аккаунта создайте профиль и войдите в него." : "One bundled OpenCode for all profiles. To add an account, create a profile and sign in."}</div>
+          <strong className="name">{t("localTitle")}</strong>
+          {provider.local && <div className="key-state ready">{t("localActive", {profile: profileName(provider.profile)})}</div>}
         </div>
+        <button className={active ? "set-btn" : "set-btn primary"} disabled={busy || !!editing} onClick={() => {setNotice(null); void provider.toggleLocal(target);}}>
+          {t(provider.checkingLocal ? "checking" : !provider.local ? "localStart" : target === provider.profile ? "localStop" : "localSwitch")}
+        </button>
       </div>
       <label className="set-row">
         <span className="info name">{t("localProfile")}</span>
@@ -174,51 +181,31 @@ export function KeysPage({ provider, onLimits }: { provider: Provider; onLimits:
         </div>}
       </div>
       {notice && <div className="set-row" role="status">{t(notice)}</div>}
-      <div className="set-row">
-        <div className="info">
-          {target >= 6 && !active && <div className="name">{ru ? "После входа подключите выбранный профиль." : "After sign-in, connect the selected profile."}</div>}
-          <div className="pv-muted">{t("localHint")}</div>
-          {provider.localFailed && <p role="alert">{t("localFailed")}</p>}
-        </div>
-        <button className="set-btn" disabled={busy || !!editing} onClick={() => {setNotice(null); void provider.toggleLocal(target);}}>
-          {t(provider.checkingLocal ? "checking" : !provider.local ? "localStart" : target === provider.profile ? "localStop" : "localSwitch")}
-        </button>
-      </div>
       {active && <LocalModels provider={provider} />}
-      <div className="set-row">
-        <div className="info">
-          <div className="name">{ru ? "Статистика профиля с запуска NeoVan" : "Profile activity since launch"}</div>
-          <div className="pv-line profile-counts">
-            <span>{ru ? "Сообщения" : "Messages"} <b>{stats?.sent ?? 0}</b></span>
-            <span>{ru ? "Готово" : "Completed"} <b>{stats?.completed ?? 0}</b></span>
-            <span>{ru ? "Остановлено" : "Stopped"} <b>{stats?.stopped ?? 0}</b></span>
-            <span>{ru ? "Ошибки" : "Errors"} <b>{stats?.failed ?? 0}</b></span>
-            <span>HTTP 429 <b>{stats?.limited ?? 0}</b></span>
-          </div>
-          {stats && <div className="pv-muted">{stats.model} · {time(stats.at)}{stats.last === "limited" && " · HTTP 429"}</div>}
-          <div className="pv-muted">{ru ? "Серверная квота неизвестна. Счётчики показывают только активность в NeoVan." : "Server quota is unknown. Counts reflect activity in NeoVan only."}</div>
-        </div>
-      </div>
-    </section>}
-    {provider.local && <button className="pv-line api-toggle" aria-expanded={showKeys} onClick={() => setShowKeys(!showKeys)}>
-      <ChevronDown size={15}/>{ru ? "Ключи API" : "API keys"} · {connections.length}
-      <span className="pv-muted">{ru ? "Не используются в ACP" : "Unused in ACP"}</span>
-    </button>}
-    {(!provider.local || showKeys) && <>
-    {!provider.local && <div className="pv-line"><strong>{ru ? "Ключи API" : "API keys"}</strong></div>}
+    </section>
+    {provider.localFailed && <p className="sub" role="alert">{t("localFailed")}</p>}
+    <p className="sub">{t("localHint")}</p>
+    <button className="pv-link" onClick={onLimits}>{t("limits")} <ArrowRight size={14}/></button>
+    </>}
+    {showKeys && <>
+    {provider.local && <div className="pv-line api-notice"><span>{ru ? "Активен ACP" : "ACP is active"}</span>
+      <button className="set-btn" disabled={busy} onClick={()=>void provider.toggleLocal(provider.profile)}>{t("localStop")}</button></div>}
     <p className="sub">{t("providersSub")}</p>
     <form className="pv-line key-form" onSubmit={event => {
       event.preventDefault();
       if (!draft.trim()) return;
-      if (store.add(draft.trim())) {
+      if (store.add(draft.trim(), api)) {
         setDraft("");
         setDuplicate(false);
       } else setDuplicate(true);
     }}>
-      <strong>opencode.ai</strong>
+      <select className="set-select" value={api} aria-label={ru ? "Провайдер API" : "API provider"}
+        onChange={e => {setDraft("");setDuplicate(false);setApi(e.target.value as ProviderId);}}>
+        {PROVIDERS.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+      </select>
       <input className="key-input" type="password" value={draft} spellCheck={false} autoComplete="off"
         onChange={e => { setDraft(e.target.value); setDuplicate(false); }}
-        placeholder={t("newKey")} aria-label={t("newKey")} />
+        placeholder={providerName(api) + " · " + t("newKey")} aria-label={t("newKey")} />
       <button className="set-btn primary" disabled={!draft.trim()}>{t("add")}</button>
     </form>
     {duplicate && <p className="set-note" role="alert">{t("keyDuplicate")}</p>}
@@ -270,6 +257,7 @@ export function ModelsPage({ provider, onAdd, variant, onVariantChange }: Props 
   const { t } = useLang();
   const [query, setQuery] = useState("");
   const { scoped, models, keyId, selected, selectModel } = provider;
+  const variants = effortOptions(selected);
   if (provider.local) return <>
     <h3>{t("modelsPage")}</h3>
     <p className="sub">{t("localHint")}</p>
@@ -282,7 +270,7 @@ export function ModelsPage({ provider, onAdd, variant, onVariantChange }: Props 
   ).sort((a, b) => Number(!!b.route) - Number(!!a.route) || a.name.localeCompare(b.name));
   return <>
     <h3>{t("modelsPage")}</h3>
-    <p className="sub">{t("modelsSub")}</p>
+
     {!provider.connections.length ? <button className="set-btn" onClick={onAdd}>{t("missingKey")}</button> : <>
       <div className="set-group pv-settings">
         <div className="set-row">
@@ -296,18 +284,18 @@ export function ModelsPage({ provider, onAdd, variant, onVariantChange }: Props 
             {models.map(m => <option key={m.value} value={m.value} disabled={!m.ready}>{m.name} ({sourceName(m)}){!m.ready && ", " + t("unavailable")}</option>)}
           </select>
         </label>
-        <label className="set-row">
+        {variants.length > 1 && <div className="set-row effort-row">
           <span className="info name">{t("defaultVariant")}</span>
-          <select className="set-select" value={variant} onChange={e => onVariantChange(e.target.value)}>
-            {variants.map(v => <option key={v}>{v}</option>)}
-          </select>
-        </label>
+          <div className="effort-options" role="group" aria-label={t("defaultVariant")}>
+            {variants.map(v => <button key={v} aria-pressed={v===variant} onClick={() => onVariantChange(v)}>{v}</button>)}
+          </div>
+        </div>}
       </div>
       <div className="pv-line pv-toolbar">
         <strong>{t("catalog")} ({catalog.size})</strong>
         <Refresh provider={provider} id={keyId} />
       </div>
-      <p className="pv-muted">{t("catalogHint")}</p>
+
       <div className="set-group pv-catalog">
         <label className="pv-search"><Search size={15} />
           <input value={query} placeholder={t("searchModel")} onChange={e => setQuery(e.target.value)} />
@@ -317,7 +305,7 @@ export function ModelsPage({ provider, onAdd, variant, onVariantChange }: Props 
           const ready = models.find(opt => opt.value === m.value)?.ready ?? 0;
           return <button className="pv-model" key={m.value} disabled={!ready}
             aria-pressed={m.value === selected?.value} onClick={() => selectModel(m.value)}>
-            <span>{m.name}<small>{m.id} ({sourceName(m)})</small></span>
+            <span>{m.name}<small>{m.id !== m.name ? m.id + " · " : ""}{sourceName(m)}</small></span>
             <small>{m.route ? t("availableKeys", { count: ready }) : t("notForChat") + ", " + m.kind}</small>
             {m.value === selected?.value && <Check size={15} />}
           </button>;
@@ -334,52 +322,15 @@ function UsageCharts({ rows }: { rows: Connection[] }) {
     const values = rows.map(c => c.record[field]).filter(x => x !== undefined);
     return values.length ? values.reduce((n, x) => n + x, 0) : 0;
   };
-  const requests = sum("requests");
-  const successes = sum("successes");
-  const failures = sum("failures");
-  const limited = sum("limited");
-  const input = sum("input");
-  const output = sum("output");
-  const finished = successes + failures;
-  const rate = finished > 0 ? successes / finished : 0;
-  const ratio = (value: number, of: number) => (of > 0 ? Math.round((value / of) * 100) : 0);
-  const tokensMax = Math.max(input, output, 1);
-  const circumference = 2 * Math.PI * 34;
-  const bar = (label: string, value: number, width: number, fill: string) => (
-    <div className="pv-bar-row" key={label}>
-      <span>{label}</span>
-      <span className="pv-track"><span className={`pv-fill ${fill}`} style={{ width: `${width}%` }} /></span>
-      <b>{number(value)}</b>
-    </div>
-  );
-  return <div className="pv-charts">
-    <div className="pv-donut" role="img" aria-label={`${t("successRate")}: ${ratio(successes, finished)}%`}>
-      <svg width="96" height="96" viewBox="0 0 96 96" aria-hidden="true">
-        <circle cx="48" cy="48" r="34" fill="none" stroke="var(--border2)" strokeWidth="10" />
-        <circle cx="48" cy="48" r="34" fill="none" stroke="#77c59c" strokeWidth="10" strokeLinecap="round"
-          strokeDasharray={circumference} strokeDashoffset={circumference * (1 - rate)}
-          transform="rotate(-90 48 48)" />
-      </svg>
-      <span className="pv-donut-num">{ratio(successes, finished)}%</span>
-      <span className="pv-donut-label">{t("successRate")}</span>
-    </div>
-    <div className="pv-bars">
-      {bar(t("sentMessages"), sum("messages"), ratio(sum("messages"), requests), "in")}
-      <div className="pv-bar-row">
-        <span>{t("requests")}</span>
-        <span className="pv-track">
-          <span className="pv-fill ok" style={{ width: `${ratio(successes, requests)}%` }} />
-          <span className="pv-fill bad" style={{ width: `${ratio(failures, requests)}%` }} />
-        </span>
-        <b>{number(requests)}</b>
-      </div>
-      {bar(t("successes"), successes, ratio(successes, finished), "ok")}
-      {bar(t("failed"), failures, ratio(failures, finished), "bad")}
-      {bar(t("hits"), limited, ratio(limited, requests), "warn")}
-      {bar(t("inputTokens"), input, Math.round((input / tokensMax) * 100), "in")}
-      {bar(t("outputTokens"), output, Math.round((output / tokensMax) * 100), "out")}
-    </div>
-  </div>;
+  const finished = sum("successes") + sum("failures");
+  const metrics = [
+    [t("sentMessages"), sum("messages")], [t("requests"), sum("requests")],
+    [t("successes"), sum("successes")], [t("failed"), sum("failures")],
+    [t("hits"), sum("limited")], [t("successRate"), finished ? Math.round(sum("successes") * 100 / finished) + "%" : "—"], [t("inputTokens"), sum("input")], [t("outputTokens"), sum("output")],
+  ] as const;
+  return <dl className="usage-grid">{metrics.map(([label, value]) =>
+    <div key={label}><dt>{label}</dt><dd>{typeof value === "number" ? number(value) : value}</dd></div>
+  )}</dl>;
 }
 
 function Remaining({ rate, label, now }: { rate?: Rate; label: string; now: number }) {
@@ -392,7 +343,8 @@ function Remaining({ rate, label, now }: { rate?: Rate; label: string; now: numb
 }
 
 export function LimitsPage({ provider, onAdd }: Props) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
+  const stats = provider.usage[provider.profile];
   const { time, problem } = useFormat();
   const [id, setId] = useState("");
   const now = useClock();
@@ -400,8 +352,19 @@ export function LimitsPage({ provider, onAdd }: Props) {
   const ready = rows.filter(c => c.models?.some(m => available(c, m, now))).length;
   return <>
     <h3>{t("limits")}</h3>
-    <p className="sub">{t("usageSub")}</p>
-    {!rows.length ? <button className="set-btn" onClick={onAdd}>{t("missingKey")}</button> : <>
+    {provider.local && <section className="set-group pv-overview">
+      <strong>OpenCode · ACP {provider.profile ? "#" + provider.profile : ""}</strong>
+      <dl className="usage-grid">
+        <div><dt>{t("sentMessages")}</dt><dd>{stats?.sent ?? 0}</dd></div>
+        <div><dt>{t("successes")}</dt><dd>{stats?.completed ?? 0}</dd></div>
+        <div><dt>{t("failed")}</dt><dd>{stats?.failed ?? 0}</dd></div>
+        <div><dt>HTTP 429</dt><dd>{stats?.limited ?? 0}</dd></div>
+      </dl>
+      <p className="pv-muted">{lang === "ru" ? "С момента запуска NeoVan. Остаток квоты не передан." : "Since launch. Remaining quota unavailable."}</p>
+    </section>}
+    {!!rows.length && <p className="sub">{t("usageSub")}</p>}
+    {!rows.length && !provider.local && <button className="set-btn" onClick={onAdd}>{t("missingKey")}</button>}
+    {!!rows.length && <>
       <div className="pv-line pv-toolbar">
         <Scope provider={provider} id={id} onChange={setId} />
         <span className="pv-muted">{t("readyCount", { ready, count: rows.length })}</span>
@@ -409,11 +372,11 @@ export function LimitsPage({ provider, onAdd }: Props) {
       <section className="set-group pv-overview">
         <strong>{t("usageSummary")}</strong>
         <UsageCharts rows={rows} />
-        <p className="pv-muted">{t("usageHint")}</p>
+
       </section>
-      {rows.map(c => {
+      <div className="set-group key-usage-list">{rows.map(c => {
         const k = c.record;
-        return <section key={k.id} className="set-group pv-usage">
+        return <section key={k.id} className="pv-usage">
           <div className="pv-line">
             <strong>{keyLabel(k, provider.connections.indexOf(c))}</strong>
             <KeyState c={c} now={now} />
@@ -431,7 +394,7 @@ export function LimitsPage({ provider, onAdd }: Props) {
             <UsageCharts rows={[c]} />
           </details>}
         </section>;
-      })}
+      })}</div>
     </>}
   </>;
 }

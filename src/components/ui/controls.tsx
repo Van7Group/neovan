@@ -160,17 +160,16 @@ export function AvatarChip({ letter }: { letter: string }) {
 }
 
 export function TokenRing({ label, ratio }: { label: string; ratio: number }) {
-  const { t } = useLang();
   return (
-    <span className="token-ring" title={t("contextTitle")}>
+    <span className="token-ring">
       <svg width="17" height="17" viewBox="0 0 20 20">
-        <circle cx="10" cy="10" r="8" fill="none" stroke="#45463c" strokeWidth="1.6" />
+        <circle cx="10" cy="10" r="8" fill="none" stroke="var(--border2)" strokeWidth="1.6" />
         <circle
           cx="10"
           cy="10"
           r="8"
           fill="none"
-          stroke="var(--primary)"
+          stroke="currentColor"
           strokeWidth="1.6"
           strokeDasharray="50.3"
           strokeDashoffset={50.3 * (1 - Math.min(1, Math.max(0, ratio)))}
