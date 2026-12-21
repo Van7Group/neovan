@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Search, ArrowLeft, FileText, Folder, RefreshCw } from "lucide-react";
 import type { Approval } from "./agent";
@@ -57,7 +57,7 @@ export function useApproval() {
   return { ask, dialog, pending, dismiss: () => { if (pending.current) decide(false); } };
 }
 
-export function FileBrowser({ root, revision }: { root: string; revision: number }) {
+export const FileBrowser = memo(function FileBrowser({ root, revision }: { root: string; revision: number }) {
   const [path, setPath] = useState("");
   const [query, setQuery] = useState("");
   const [file, setFile] = useState("");
@@ -76,8 +76,16 @@ export function FileBrowser({ root, revision }: { root: string; revision: number
       .catch(e => { if (active) setError(String(e)); });
     return () => { active = false; };
   }, [root, path, file, refresh, revision]);
-  const entries = file ? [] : content.split("\n").filter(n => n && n.toLowerCase().includes(query.toLowerCase()))
-    .sort((a,b) => Number(b.endsWith("/"))-Number(a.endsWith("/")) || a.localeCompare(b,lang,{numeric:true}));
+  const sorted = useMemo(() => {
+    if (file) return [];
+    const byName = new Intl.Collator(lang, {numeric:true});
+    return content.split("\n").filter(Boolean)
+      .sort((a,b) => Number(b.endsWith("/")) - Number(a.endsWith("/")) || byName.compare(a,b));
+  }, [file, content, lang]);
+  const entries = useMemo(() => {
+    const filter = query.toLowerCase();
+    return filter ? sorted.filter(name => name.toLowerCase().includes(filter)) : sorted;
+  }, [sorted,query]);
   return <section className="file-browser">
     <div className="file-nav">
       <button type="button" className="tb-icon" disabled={!path && !file} aria-label={t("back")}
@@ -99,4 +107,4 @@ export function FileBrowser({ root, revision }: { root: string; revision: number
         </button>;
       })}
   </section>;
-}
+});

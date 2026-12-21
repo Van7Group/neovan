@@ -1,17 +1,31 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { Check, Copy } from "lucide-react";
 import type { Block } from "../../types";
 import { useLang } from "../../app/i18n";
 
-export default function MessageList({
+function WorkingIndicator({startedAt}: {startedAt:number}) {
+  const { t } = useLang();
+  const seconds = () => Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+  const [elapsed, setElapsed] = useState(seconds);
+  useEffect(() => {
+    const id = window.setInterval(() => setElapsed(seconds()), 1000);
+    return () => window.clearInterval(id);
+  }, [startedAt]);
+  return <div className="working">
+    <span className="dots3"><i /><i /><i /></span>
+    {t("working", { seconds: elapsed })}
+  </div>;
+}
+
+function MessageList({
   blocks,
   working,
-  elapsed,
+  startedAt,
   autoScroll,
 }: {
   blocks: Block[];
   working: boolean;
-  elapsed: number;
+  startedAt: number;
   autoScroll: boolean;
 }) {
   const { t } = useLang();
@@ -83,13 +97,10 @@ export default function MessageList({
             </div>
           );
         })}
-        {working && (
-          <div className="working">
-            <span className="dots3"><i /><i /><i /></span>
-            {t("working", { seconds: elapsed })}
-          </div>
-        )}
+        {working && <WorkingIndicator key={startedAt} startedAt={startedAt} />}
       </div>
     </div>
   );
 }
+
+export default memo(MessageList);

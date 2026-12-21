@@ -7,7 +7,7 @@ import { TeamPanel } from "./TeamPanel";
 import { automatic, type PermissionMode } from "./access";
 import { runAgent, type Approval } from "./agent";
 import { useApproval, FileBrowser } from "./ProjectTools";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
 import Titlebar from "../components/layout/Titlebar";
 import Sidebar from "../components/layout/Sidebar";
@@ -134,6 +134,7 @@ function Shell() {
   const [drafts, setDrafts] = useState(initial.drafts);
   const [saveFailed, setSaveFailed] = useState(false);
   const [granted, setGranted] = useState<string[]>([]);
+  const [checkedRoot, setCheckedRoot] = useState<string>();
   const [folderError, setFolderError] = useState("");
   const [revision, setRevision] = useState(0);
   const picking = useRef(false);
@@ -146,6 +147,11 @@ function Shell() {
     setActiveProjectId(id);
     setActiveSessionId(sid);
     setSettingsPage(null);
+  };
+  const forgetFolder = (root?: string) => {
+    if (!root) return;
+    setGranted(paths => paths.filter(path => path !== root));
+    if (isTauri()) void invoke("forget_project", { root }).catch(e => setFolderError(String(e)));
   };
   const pickFolder = async (target?: string) => {
     if (picking.current) return;
@@ -169,6 +175,7 @@ function Shell() {
           return;
         }
         if (current.root !== root) {
+          forgetFolder(current.root);
           if (provider.local) stopLocal();
           setProjects(ps => ps.map(p => p.id === target ? { ...p, root, sessions: p.sessions.map(s => ({ ...s, permission: undefined })) } : p));
         }
@@ -204,7 +211,7 @@ function Shell() {
   const [effort, setVariant] = useState(() => localStorage.getItem("neovan-effort") ?? "Auto");
   const variant = effortOptions(provider.selected).includes(effort) ? effort : "Auto";
   useEffect(() => { localStorage.setItem("neovan-effort", effort); }, [effort]);
-  const [elapsed, setElapsed] = useState(0);
+  const [startedAt, setStartedAt] = useState(0);
   const [themeMode, setThemeMode] = useState<"system" | "light" | "dark">(() => {
     const saved = localStorage.getItem("neovan-theme-mode");
     if (saved === "dark" || saved === "light" || saved === "system") return saved;
@@ -288,16 +295,24 @@ function Shell() {
     return () => document.removeEventListener("contextmenu", onContextMenu);
   }, []);
 
-  useEffect(() => {
-    if (!working) return;
-    setElapsed(0);
-    const id = setInterval(() => setElapsed((s) => s + 1), 1000);
-    return () => clearInterval(id);
-  }, [working]);
 
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0];
   const root = activeProject?.root;
-  const connected = root && granted.includes(root);
+  const connected = !!root && granted.includes(root);
+  const restoring = !!root && isTauri() && !connected && checkedRoot !== root;
+  // Check only the visible project. A slow or disconnected drive must not block other chats.
+  useEffect(() => {
+    if (!root || !restoring) return;
+    let active = true;
+    void invoke<boolean>("restore_project", {root}).then(ok => {
+      if (active && ok === true) setGranted(paths => paths.includes(root) ? paths : [...paths,root]);
+    }).catch(e => {
+      if (active) setFolderError(String(e));
+    }).finally(() => {
+      if (active) setCheckedRoot(root);
+    });
+    return () => { active = false; };
+  }, [root, restoring]);
   const agent = selectedAgent === "Orchestrator" && (!root || !provider.local) ? "Build" : selectedAgent;
   const scope = JSON.stringify([activeSessionId, root, connected, agent, provider.local, provider.profile,
     provider.selected?.value, provider.keyId]);
@@ -319,13 +334,15 @@ function Shell() {
   const blocks = blocksBySession[activeSessionId] ?? [];
 
   // Rough context estimate: ~4 chars per token (label only, not a bill).
-  const contextTokens = Math.round(
-    blocks.reduce((sum, b) => sum + ("text" in b ? b.text.length : 0), 0) / 4,
-  );
-
-
-  const userChars = blocks.reduce((sum,b) => sum + (b.type === "user" ? b.text.length : 0), 0);
-  const meters = { provider, userTokens: Math.min(contextTokens, Math.round(userChars / 4)), tokens: contextTokens, messages: blocks.length, onLimits: () => setSettingsPage("limits") };
+  const counts = useMemo(() => {
+    let total = 0, user = 0, previous = "";
+    for (const block of blocks) {
+      if ("text" in block) total += block.text.length;
+      if (block.type === "user") { user += block.text.length; previous = block.text; }
+    }
+    return {tokens: Math.round(total / 4), userTokens: Math.round(user / 4), previous};
+  }, [blocks]);
+  const meters = { provider, userTokens: counts.userTokens, tokens: counts.tokens, messages: blocks.length, onLimits: () => setSettingsPage("limits") };
   const setLastAssistantText = (sid: string, value: string) => {
     setBlocksBySession((m) => {
       const arr = [...(m[sid] ?? [])];
@@ -336,11 +353,13 @@ function Shell() {
 
   const send = (text: string, historyText?: string): boolean => {
     if (workingSession.current || updates.installing || !provider.selected?.ready) return false;
+    if (restoring) return false;
     if (root && !connected) { void pickFolder(activeProjectId); return false; }
     stopped.current = false;
     const sid = activeSessionId;
     if (!activeProjectId) createProject(t("chats"), sid);
     workingSession.current = sid;
+    setStartedAt(Date.now());
     const history: ChatMessage[] = [
       {
         role: "system",
@@ -518,6 +537,7 @@ function Shell() {
     const next = projects.map(p => p.id === pid
       ? { ...p, sessions: p.sessions.filter(s => s.id !== sid) } : p
     ).filter(p => p.sessions.length);
+    if (!next.some(p=>p.id === pid)) forgetFolder(projects.find(p=>p.id === pid)?.root);
     setProjects(next);
     if (wasActive) {
       const project = next.find(p => p.id === pid) ?? next[0];
@@ -535,7 +555,7 @@ function Shell() {
       if (provider.local && !working) stopLocal();
       setPanelOpen(false);
     }
-    setGranted(prev => prev.filter(path => path !== removing.root));
+    forgetFolder(removing.root);
     setProjects(next.projects);
     setActiveProjectId(next.activeProjectId);
     setActiveSessionId(next.activeSessionId);
@@ -632,7 +652,8 @@ function Shell() {
                 <button onClick={() => setFolderError("")}><X size={14}/></button></div>}
               {root && <div className="folder-status">
                 <span className="project-path" title={root}>{root}</span>
-                {!connected && <button className="set-btn" onClick={() => pickFolder(activeProjectId)}>
+                {restoring && <small role="status">{t("checking")}</small>}
+                {!connected && !restoring && <button className="set-btn" onClick={() => pickFolder(activeProjectId)}>
                   {t("reopenFolder")}
                 </button>}
                 {connected && <button className="set-btn" onClick={() => setPanelOpen(v => !v)}>
@@ -651,7 +672,7 @@ function Shell() {
               <MessageList
                 blocks={blocks}
                 working={working && workingSession.current === activeSessionId}
-                elapsed={elapsed}
+                startedAt={startedAt}
                 autoScroll={autoScroll}
               />
               {working && <button className="set-btn stop-agent" onClick={() => {
@@ -662,7 +683,7 @@ function Shell() {
               }}>{lang === "ru" ? "Остановить после текущей операции" : "Stop after current operation"}</button>}
               <Composer
                 key={activeSessionId}
-                previous={blocks.slice().reverse().find(b => b.type === "user")?.text ?? ""}
+                previous={counts.previous}
                 draft={drafts[activeSessionId] ?? ""}
                 setDraft={setDraft}
                 projectOpen={!!root}
@@ -670,7 +691,7 @@ function Shell() {
                 onAccessChange={chooseAccess}
                 agent={agent}
                 provider={provider}
-                busy={working || updates.installing}
+                busy={working || restoring || updates.installing}
                 openProviders={() => setSettingsPage("providers")}
                 variant={variant}
                 onAgentChange={setAgent}
@@ -689,7 +710,7 @@ function Shell() {
                 </div>
                 {chatRuns.length > 0 && <TeamPanel key={chatRuns[0].id} runs={chatRuns} />}
                 {root && connected && <FileBrowser key={root} root={root} revision={revision} />}
-                {!connected && isTauri() && <button className="set-btn panel-folder" onClick={() => pickFolder(activeProjectId || undefined)}>
+                {!connected && !restoring && isTauri() && <button className="set-btn panel-folder" onClick={() => pickFolder(activeProjectId || undefined)}>
                   {activeProject && !root ? t("assignFolder") : t("openFolder")}
                 </button>}
               </aside>
