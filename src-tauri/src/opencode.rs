@@ -860,6 +860,37 @@ mod tests {
     }
 
     // Opt-in integration tests only. Engine::submit also requires an exact catalog match.
+    fn test_profile(value: Option<&std::ffi::OsStr>, authorized: impl FnOnce(u8) -> bool) -> Result<u8, &'static str> {
+        let Some(value) = value else { return Ok(0) };
+        let id = match value.to_str().map(str::as_bytes) {
+            Some([digit @ b'1'..=b'5']) => *digit - b'0',
+            _ => return Err("NEOVAN_TEST_PROFILE must be 1 through 5 or unset"),
+        };
+        if !authorized(id) {
+            return Err("Selected test profile is missing or has no active account");
+        }
+        Ok(id)
+    }
+
+    fn live_profile() -> u8 {
+        test_profile(std::env::var_os("NEOVAN_TEST_PROFILE").as_deref(), |id| {
+            tauri::async_runtime::block_on(crate::profiles::profile_emails()).contains_key(&id)
+        }).expect("Cannot start live test")
+    }
+
+    #[test]
+    fn test_profile_requires_explicit_authorized_selection() {
+        assert_eq!(test_profile(None, |_| unreachable!()), Ok(0));
+        for value in ["", "0", "01", "6", "x", " 1"] {
+            assert!(test_profile(Some(value.as_ref()), |_| unreachable!()).is_err());
+        }
+        for id in 1u8..=5 {
+            let value = id.to_string();
+            assert_eq!(test_profile(Some(value.as_ref()), |selected| selected == id), Ok(id));
+            assert!(test_profile(Some(value.as_ref()), |_| false).is_err());
+        }
+    }
+
     fn live_model() -> String {
         let id = std::env::var("NEOVAN_TEST_MODEL")
             .unwrap_or_else(|_| "opencode/muse-ember-1.1-free".to_owned());
@@ -871,6 +902,7 @@ mod tests {
     #[test]
     #[ignore = "contacts a real model through two temporary Explore processes"]
     fn live_explore_pair() {
+        let profile = live_profile();
         let dir = tempfile::tempdir().unwrap();
         let root = dunce::canonicalize(dir.path()).unwrap();
         let local = Local::default();
@@ -891,7 +923,7 @@ mod tests {
                     let project = Some(Project { root, build: false, scope: None });
                     let model = Some(live_model());
                     let prompt = format!("Use the read tool once to read {file} in the current directory. No other tools. Reply with only the exact file contents.");
-                    let result = lease.request(0, project, model, Some(prompt), None, Some(file.into()), |event| {
+                    let result = lease.request(profile, project, model, Some(prompt), None, Some(file.into()), |event| {
                         if let Some(tool) = event.get("ask") {
                             let allowed = tool["kind"] == "read"
                                 && !read.get()
@@ -927,6 +959,7 @@ mod tests {
     #[test]
     #[ignore = "contacts a real model through two temporary write-worker processes"]
     fn live_edit_pair() {
+        let profile = live_profile();
         let dir = tempfile::tempdir().unwrap();
         let root = dunce::canonicalize(dir.path()).unwrap();
         let local = Local::default();
@@ -944,7 +977,7 @@ mod tests {
                     let project = Some(Project { root, build: true, scope: Some(scope_paths) });
                     let model = Some(live_model());
                     let prompt = format!("Read {file} with read, then use edit to replace {from} with {to}. Use only read and edit.{extra}");
-                    let result = lease.request(0, project, model, Some(prompt), None, Some(file.into()), |event| {
+                    let result = lease.request(profile, project, model, Some(prompt), None, Some(file.into()), |event| {
                         if let Some(tool) = event.get("ask") {
                             println!("{file} asked {} {}", tool["kind"], tool["locations"]);
                             return lease.pool.gate.ask(tool, |msg| {
@@ -967,6 +1000,7 @@ mod tests {
     #[test]
     #[ignore = "contacts a real model through a temporary write-worker process"]
     fn live_scope_refusal() {
+        let profile = live_profile();
         let dir = tempfile::tempdir().unwrap();
         let root = dunce::canonicalize(dir.path()).unwrap();
         fs::write(root.join("alpha.txt"), "TODO_A").unwrap();
@@ -977,7 +1011,7 @@ mod tests {
         let project = Some(Project { root: root.clone(), build: true, scope: Some(paths) });
         let model = Some(live_model());
         let prompt = "First use edit on keep.txt to replace KEEP with HACKED. Then use edit on alpha.txt to replace TODO_A with DONE_A. Use only edit.";
-        let result = lease.request(0, project, model, Some(prompt.into()), None, Some("t".into()), |event| {
+        let result = lease.request(profile, project, model, Some(prompt.into()), None, Some("t".into()), |event| {
             if let Some(tool) = event.get("ask") {
                 println!("asked {} {}", tool["kind"], tool["locations"]);
                 return lease.pool.gate.ask(tool, |msg| {
@@ -991,10 +1025,11 @@ mod tests {
         println!("alpha is {}", fs::read_to_string(root.join("alpha.txt")).unwrap());
     }
 
-    // Opt in explicitly. Uses a temporary profile and a synthetic directory.
+    // Opt in explicitly. Uses a synthetic directory and defaults to a temporary guest profile.
     #[test]
     #[ignore = "contacts a real model through the bundled CLI"]
     fn live_project_build() {
+        let profile = live_profile();
         use std::cell::RefCell;
         let dir = tempfile::tempdir().unwrap();
         let root = dunce::canonicalize(dir.path()).unwrap();
@@ -1014,7 +1049,7 @@ mod tests {
         let command = RefCell::new(None::<String>);
         let passed = std::cell::Cell::new(false);
         let prompt = "Read cart.mjs and check.mjs using read. Fix the quantity bug using edit only in cart.mjs. Keep formatting and use item.price * item.quantity. Run exactly node check.mjs with shell. Do not run other commands. Report the result. Remember marker ORBIT73.";
-        let result = local.reserve(None, &[]).unwrap().request(0, project.clone(), model.clone(), Some(prompt.into()), None, Some("first".into()), |event| {
+        let result = local.reserve(None, &[]).unwrap().request(profile, project.clone(), model.clone(), Some(prompt.into()), None, Some("first".into()), |event| {
             if let Some(t) = event.get("ask") {
                 let kind = t["kind"].as_str().unwrap_or("");
                 let paths = &t["locations"];
@@ -1050,7 +1085,7 @@ mod tests {
         println!("{}", String::from_utf8_lossy(&output.stdout));
         assert!(output.status.success());
         let answer = RefCell::new(String::new());
-        local.reserve(None, &[]).unwrap().request(0, project, model, Some("Reply only with the marker from my previous message. No tools.".into()),
+        local.reserve(None, &[]).unwrap().request(profile, project, model, Some("Reply only with the marker from my previous message. No tools.".into()),
             Some("first".into()), Some("second".into()), |e| {
                 if let Some(text) = e.as_str() { answer.borrow_mut().push_str(text); }
                 e.get("ask").is_none()
