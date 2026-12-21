@@ -1,5 +1,7 @@
 import { useRef, useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { type EngineStage, engineFailure, localCatalog, stopLocal } from "./localOpenCode";
+import { invoke } from "@tauri-apps/api/core";
+import { isTauri } from "./updates";
+import { startupProfile, type EngineStage, engineFailure, localCatalog, stopLocal } from "./localOpenCode";
 import { chatModels } from "./provider";
 import { recordTurn, type ProfileUsage } from "./profileUsage";
 import { ProviderStore, type Outcome } from "./providerStore";
@@ -44,16 +46,23 @@ export function useProvider(working: boolean) {
     try { localStorage.setItem("neovan.acpModel." + profile, value); } catch { /* in memory */ }
     setLocalChoice(value);
   };
-  const toggleLocal = async (target: number) => {
+  const [retry, setRetry] = useState<number>();
+  const connecting = useRef(false);
+  const toggleLocal = async (target: number, automatic = false) => {
+    if (connecting.current) return;
     if (working || checkingLocal) return;
+    setRetry(undefined);
     if (local && profile === target) {
+      if (automatic) return;
       stopLocal();
       setFailed(undefined);
       setLocalModels([]);
       setLocalChoice("");
-      try { localStorage.removeItem("neovan.acpConnected"); } catch { /* in memory */ }
+      try { localStorage.setItem("neovan.acpConnected","0"); } catch { /* in memory */ }
       return;
     }
+    connecting.current = true;
+    if (!local) setProfile(target);
     setStage("enginePrepare");
     setFailed(undefined);
     try {
@@ -63,15 +72,30 @@ export function useProvider(working: boolean) {
       try { localStorage.setItem("neovan.lastProfile", String(target)); localStorage.setItem("neovan.acpConnected","1"); } catch { /* in memory */ }
       setLocalModels(list);
       setLocalChoice((list.find(m => m.value === (choices.current.get(target) ?? localStorage.getItem("neovan.acpModel." + target))) ?? list.find(m => m.id === "opencode/muse-ember-1.1-free") ?? list[0]).value);
-    } catch (error) { setFailed(engineFailure(error) ?? "localFailed"); }
-    finally { setStage(undefined); }
+    } catch (error) {
+      const reason = engineFailure(error);
+      setFailed(reason ?? "localFailed");
+      if (automatic && reason) setRetry(target);
+    } finally { connecting.current = false; setStage(undefined); }
   };
-  const restored = useRef(false);
   useEffect(() => {
-    if (restored.current || localStorage.getItem("neovan.acpConnected") !== "1") return;
-    restored.current = true;
-    void toggleLocal(profile);
+    if (!isTauri()) return;
+    const preference = localStorage.getItem("neovan.acpConnected");
+    if (preference === "0") return;
+    let active = true;
+    void invoke<number[]>("opencode_profiles").then(ids => {
+      if (!active || !Array.isArray(ids)) return;
+      const target = startupProfile(ids, profile, preference, connections.length > 0);
+      if (target !== undefined) void toggleLocal(target, true);
+    }).catch(() => { if (active) setFailed("localFailed"); });
+    return () => { active = false; };
   }, []);
+  // Retry only discovery, never a model prompt or a rate-limited response.
+  useEffect(() => {
+    if (retry === undefined || working || checkingLocal || local) return;
+    const timer = window.setTimeout(() => { void toggleLocal(retry); }, 30000);
+    return () => window.clearTimeout(timer);
+  }, [retry, working, checkingLocal, local]);
   useEffect(() => local || checkingLocal ? undefined : store.start(), [store, local, checkingLocal]);
   useEffect(() => {
     try {

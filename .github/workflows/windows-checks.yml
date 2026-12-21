@@ -2,7 +2,7 @@ name: Windows project checks
 on:
   push:
     branches: ['codex/**']
-    paths: ['src-tauri/**', 'scripts/prepare-opencode.mjs', '.github/workflows/windows-checks.yml']
+    paths: ['src/**', 'tests/**', 'package*.json', 'src-tauri/**', 'scripts/prepare-opencode.mjs', '.github/workflows/windows-checks.yml']
 permissions:
   contents: read
 jobs:

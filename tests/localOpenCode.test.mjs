@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { localCatalog, localChat, stopLocal } from "../src/app/localOpenCode.ts";
+import { startupProfile, localCatalog, localChat, stopLocal } from "../src/app/localOpenCode.ts";
 
 const model = "opencode/muse-ember-1.1-free";
 const history = [{role:"system", content:"direct only"}, {role:"user", content:"hello"}];
@@ -191,4 +191,13 @@ test("connection stages stay out of chat text and never ask for permission", asy
   await localChat(model, history, text => messages.push(text), () => false, 1, "", undefined, undefined, s => stages.push(s));
   assert.deepEqual(stages, ["enginePrepare", "engineInit", "engineSession", undefined]);
   assert.deepEqual(messages, ["done"]);
+});
+
+test("automatic connection honors opt-out, saved profile and direct provider", () => {
+  assert.equal(startupProfile([1,2], 0, null, false), 1);
+  assert.equal(startupProfile([1,2], 2, "1", true), 2);
+  assert.equal(startupProfile([1], 2, "1", false), undefined);
+  assert.equal(startupProfile([1], 1, "0", false), undefined);
+  assert.equal(startupProfile([1], 0, null, true), undefined);
+  assert.equal(startupProfile([], 0, "1", false), 0);
 });

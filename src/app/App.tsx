@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { isTauri } from "./updates";
+import { teamModels } from "./orchestrator";
 import { type EngineStage, localChat, stopLocal } from "./localOpenCode";
 import { runTeam } from "./team";
 import { SessionMeters } from "../components/layout/SessionMeters";
@@ -316,10 +317,13 @@ function Shell() {
     return () => { active = false; };
   }, [root, restoring]);
   const agent = selectedAgent === "Orchestrator" && (!root || !provider.local) ? "Build" : selectedAgent;
+  const team = agent === "Orchestrator" && provider.selected
+    ? teamModels(provider.models, provider.selected) : undefined;
+  const modelScope = team ? [team.lead.value, team.worker.value] : provider.selected?.value;
   const scope = JSON.stringify([activeSessionId, root, connected, agent, provider.local, provider.profile,
-    provider.selected?.value, provider.keyId]);
+    modelScope, provider.keyId]);
   const permissionScope = JSON.stringify([root, agent, provider.local, provider.local ? provider.profile : null,
-    provider.selected?.value, provider.local ? null : provider.keyId]);
+    modelScope, provider.local ? null : provider.keyId]);
   const saved = activeProject?.sessions.find(s => s.id === activeSessionId)?.permission;
   const access = saved?.scope === permissionScope && (saved.mode === "edits" || saved.mode === "autoaccept")
     ? saved.mode : "prompt";
@@ -385,7 +389,7 @@ function Shell() {
     setWorking(true);
 
     let textSoFar = "";
-    const model = provider.selected;
+    const model = team?.lead ?? provider.selected;
     const approve = (action: Approval) => {
       if (!root || stopped.current) return Promise.resolve(false);
       if (automatic(access, agent, action)) return Promise.resolve(currentScope.current === scope);
@@ -408,10 +412,10 @@ function Shell() {
     const run = coordinated ? { id: crypto.randomUUID(), sid, startedAt: Date.now(), title: text.trim().slice(0, 100) } : null;
     if (coordinated) setPanelOpen(true);
     const task = coordinated ? runTeam({
-      root, model: model.id, profile: provider.profile, history, display,
+      root, model: model.id, workerModel: team?.worker.id ?? model.id, profile: provider.profile, history, display,
       stopped: () => stopped.current,
       progress: state => { if (run) setRuns(prev => recordRun(prev, { ...run, ...state })); },
-      approve: (name, action) => approval.ask(root, name + " (" + model.name + ")", action),
+      approve: (name, action) => approval.ask(root, name, action),
       automatic: action => currentScope.current === scope && automatic(access, "Build", action),
       dismiss: approval.dismiss, refresh: () => setRevision(n => n + 1),
     }) : root && !provider.local ? runAgent({

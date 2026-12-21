@@ -182,6 +182,7 @@ export const uk = {
   profileError: "Помилка профілю.",
   profileLoginError: "Помилка входу.",
   localProfile: "Профіль OpenCode",
+  teamModels: "Головна модель {lead}, агенти {worker}",
   localTemp: "Гостьовий сеанс",
   profileNumber: "Профіль {id}",
   newKeyFor: "Новий ключ {provider}",

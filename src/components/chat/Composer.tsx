@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowUp, Check, ShieldCheck, ShieldAlert, FileText, Plus, Search, X } from "lucide-react";
+import { teamModels } from "../../app/orchestrator";
 import { agents } from "../../data/mock";
 import { DropMenu, PickButton } from "../ui/controls";
 import { useLang } from "../../app/i18n";
@@ -63,10 +64,11 @@ export default function Composer({
       time: new Date(pause.until).toLocaleString(lang),
     }) : t("unavailable");
   const { models, selected, connections, loading } = provider;
+  const team = agent === "Orchestrator" && selected ? teamModels(models, selected) : undefined;
   const variants = effortOptions(selected);
   const hasSource = provider.local || connections.length > 0;
   const [query, setQuery] = useState("");
-  const modelName = selected ? selected.name + (provider.local ? "" : " (" + sourceName(selected) + ")") + (selected.ready ? "" : ", " + unavailable(selected.pause))
+  const modelName = provider.engineStage ? t(provider.engineStage) : selected ? selected.name + (provider.local ? "" : " (" + sourceName(selected) + ")") + (selected.ready ? "" : ", " + unavailable(selected.pause))
     : t(!hasSource ? "missingKey" : models.length ? "chooseModel" : loading ? "checking" : "noModels");
   const matches = models.filter(m =>
     [m.id, m.name, sourceName(m)].join(" ").toLowerCase().includes(query.trim().toLowerCase())
@@ -191,11 +193,12 @@ export default function Composer({
               {provider.local ? provider.profile ? "ACP " + provider.profile : "ACP" : "API"}
             </button>}
             {(!provider.local || projectOpen) && <PickButton label={agent} open={menu === "agent"} onClick={() => toggle("agent")} />}
-            <PickButton model label={modelName} open={menu === "model"} onClick={() => {
+            {team ? <span className="team-models">{t("teamModels", {lead:team.lead.name, worker:team.worker.name})}</span>
+              : <PickButton model label={modelName} open={menu === "model"} onClick={() => {
               setQuery("");
               if (!hasSource) openProviders();
               else toggle("model");
-            }} />
+            }} />}
             {!provider.local && variants.length > 1 && <PickButton label={variant} open={menu === "variant"} onClick={() => toggle("variant")} />}
             {showAccess && <button type="button" className="pick-btn access-toggle" data-mode={access}
               disabled={busy} aria-expanded={menu === "access"} onKeyDown={e => { if (e.key === "Escape") setMenu(null); }} title={modes[access][1]}

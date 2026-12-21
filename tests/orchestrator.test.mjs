@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { orchestrate, conflicts } from "../src/app/orchestrator.ts";
+import { teamModels, orchestrate, conflicts } from "../src/app/orchestrator.ts";
 
 const jobs = Array.from({length:4}, (_, i) => ({title:String(i), task:"Investigate " + i}));
 const reply = text => ({outcome:"ok",text});
@@ -125,4 +125,20 @@ test("edit scopes are normalised and unsafe paths fail the whole plan",async()=>
   assert.ok(conflicts({kind:"edit",files:["a/b"]},{kind:"edit",files:["A"]}));
   assert.ok(!conflicts({kind:"edit",files:["a/b"]},{kind:"edit",files:["a/bc"]}));
   assert.ok(!conflicts({kind:"explore",files:[]},{kind:"edit",files:["a"]}));
+});
+
+test("rank ready models, keep manual fallback, leave catalog order intact", () => {
+  const [unknown, muse, deep] = ["other","muse-ember-1.1","deepseek-v4.1-flash"].map(name => ({id:"opencode/"+name+"-free",ready:1}));
+  const catalog = [unknown, muse, deep];
+  assert.deepEqual(teamModels(catalog, unknown), {lead:deep,worker:muse});
+  assert.deepEqual(catalog,[unknown,muse,deep]);
+  deep.ready = 0;
+  assert.deepEqual(teamModels(catalog, unknown), {lead:muse,worker:muse});
+  assert.deepEqual(teamModels([unknown],unknown), {lead:unknown,worker:unknown});
+});
+
+test("broad edits and oversized tasks stay with the reviewing lead", async () => {
+  const s = scenario({...planned([edit("wide",["a.ts","b.ts"]),edit("one",["a.ts"]),{title:"big",task:"x".repeat(501)}]), simpleJobs:true});
+  assert.equal(await s.run,"ok");
+  assert.deepEqual(s.calls.map(c=>c[1]),["one"]);
 });

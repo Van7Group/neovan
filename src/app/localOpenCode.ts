@@ -4,6 +4,13 @@ import type { Outcome } from "./providerStore";
 import type { chatModels } from "./provider";
 import type { Approval } from "./agent";
 
+// An explicit disconnect wins. Never substitute an account for a missing saved one.
+export function startupProfile(ids: number[], saved: number, preference: string | null, direct: boolean) {
+  if (preference === "0" || (preference !== "1" && direct)) return;
+  if (saved) return ids.includes(saved) ? saved : undefined;
+  return ids[0] ?? (preference === "1" ? 0 : undefined);
+}
+
 let cursor: { scope: string; turn: string } | undefined;
 
 interface Project {

@@ -182,6 +182,7 @@ export const ro = {
   profileError: "Eroare profil.",
   profileLoginError: "Autentificare eșuată.",
   localProfile: "Profil OpenCode",
+  teamModels: "Coordonator {lead}, agenți {worker}",
   localTemp: "Sesiune de oaspete",
   profileNumber: "Profil {id}",
   newKeyFor: "Cheie nouă {provider}",

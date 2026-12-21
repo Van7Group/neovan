@@ -1,5 +1,23 @@
 import type { Outcome } from "./providerStore";
 
+// Artificial Analysis Intelligence Index v5.1, 2026-12-22. Best published
+// model variant, not a guarantee of the reasoning effort used by the free endpoint.
+// https://artificialanalysis.ai/models/{deepseek-v4-1-flash,muse-ember-1-1,tencent-hy4-flash,nemotron-3-5-super-vl}
+const intelligence = new Map([
+  ["opencode/deepseek-v4.1-flash-free", 38],
+  ["opencode/muse-ember-1.1-free", 37],
+  ["opencode/hy4-flash-free", 22],
+  ["opencode/nemotron-3.5-super-vl-free", 13],
+]);
+
+export function teamModels<T extends {id: string; ready: number}>(models: T[], selected: T) {
+  const ranked = models.filter(m => m.ready && intelligence.has(m.id))
+    .sort((a,b) => intelligence.get(b.id)! - intelligence.get(a.id)!);
+  const lead = ranked[0] ?? selected;
+  const worker = ranked.find(m => intelligence.get(m.id)! < intelligence.get(lead.id)!) ?? lead;
+  return { lead, worker };
+}
+
 export type Job = {
   title: string;
   task: string;
@@ -14,6 +32,7 @@ export type Progress = { phase: Phase; jobs: Job[] };
 type Reply = { outcome: Outcome; text: string };
 interface Options {
   request: string;
+  simpleJobs?: boolean;
   stopped: () => boolean;
   progress: (state: Progress) => void;
   plan: (prompt: string) => Promise<Reply>;
@@ -114,19 +133,24 @@ export async function orchestrate(o: Options): Promise<Outcome> {
     if (o.stopped()) return abort("cancelled");
     publish("planning");
     const plan = await o.plan([
-      'Plan only. Return only JSON: {"jobs":[{"title":"...","kind":"explore","task":"..."},{"title":"...","kind":"edit","files":["src/a.ts","docs/"],"task":"..."}]}.',
-      "Create 1 to 4 jobs for separate agents. Do not use tools.",
-      '"explore" jobs only read and search the project. "edit" jobs may change ONLY their listed files or folders',
-      "(project-relative, at most 10, no wildcards, new files allowed inside a listed folder) and cannot run commands.",
+      'Plan only. Return only JSON: {"jobs":[{"title":"...","kind":"explore","task":"..."},{"title":"...","kind":"edit","files":["src/a.ts"],"task":"..."}]}.',
+      "Create 1 to 4 simple independent tasks. Do not use tools. Each agent handles one lookup or one mechanical edit.",
+      "Keep design, debugging, uncertain changes, integration and testing for yourself during review.",
+      "For complex changes delegate only evidence gathering. Never delegate the entire request.",
+      '"explore" jobs only read and search the project. "edit" jobs may change ONLY one explicitly named file',
+      "(project-relative path, no directories or wildcards) and cannot run commands.",
       "Use edit jobs only if the user asked for changes. Edit jobs with overlapping files run one after another,",
       "so give jobs that should run in parallel different files. Leave verification and shell checks to the lead.",
-      "Use the user's language. Titles <= 120 characters. Tasks <= 3000 characters each.",
+      "Use the user's language. Titles <= 120 characters. Tasks <= 500 characters each.",
       "Each task must be self-contained, specify scope, evidence and acceptance criteria.",
       "User request (JSON): " + JSON.stringify(o.request),
     ].join("\n"));
     if (o.stopped()) return abort("cancelled");
     if (plan.outcome !== "ok") return abort(plan.outcome);
     jobs = parsePlan(plan.text);
+    // Leave broad work to the lead rather than forwarding a complex plan to workers.
+    if (o.simpleJobs) jobs = jobs.filter(job => job.task.length <= 500 &&
+      (job.kind === "explore" || (job.files.length === 1 && /[^/]+\.[^/]+$/.test(job.files[0]))));
     // Drain both calls before returning so late replies cannot affect a subsequent run.
     await Promise.all([worker(1), worker(2)]);
     if (failure !== undefined) return failure;

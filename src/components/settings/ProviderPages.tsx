@@ -117,6 +117,11 @@ export function KeysPage({ provider, onLimits }: { provider: Provider; onLimits:
       if (found) setEmails(found);
     }).catch(() => {});
   }, []);
+  useEffect(() => {
+    if (profiles.length && !target && !provider.local) {
+      setTarget(profiles.includes(provider.profile) ? provider.profile : profiles[0]);
+    }
+  }, [profiles, provider.profile, provider.local, target]);
   const saveProfile = async () => {
     if (busy || !editing || !name.trim()) return;
     setPending(true);
@@ -168,7 +173,7 @@ export function KeysPage({ provider, onLimits }: { provider: Provider; onLimits:
         <select className="set-select" aria-label={t("localProfile")} value={target}
           disabled={busy || !!editing}
           onChange={event => { setNotice(null); setTarget(Number(event.target.value)); }}>
-          {[...new Set([0, ...profiles, provider.profile])].map(id =>
+          {(profiles.length ? profiles : [provider.profile]).map(id =>
             <option key={id} value={id}>{profileName(id)}</option>)}
         </select>
       </label>
