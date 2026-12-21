@@ -432,6 +432,7 @@ svg { flex: none; }
 .file-entry { width: 100%; border-radius: 5px; padding: 6px; color: var(--dim); text-align: left; }
 .file-entry:hover { background: var(--hover); color: var(--text); }
 .file-entry svg { color: var(--info); }
+.engine-status { align-self: center; padding: 6px 12px; color: var(--dim); font-size: 13px; }
 .stop-agent { align-self: center; margin: 8px; }
 .approval-backdrop {
   position: fixed; inset: 0; display: grid; place-items: center;

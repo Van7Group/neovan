@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { isTauri } from "./updates";
-import { localChat, stopLocal } from "./localOpenCode";
+import { type EngineStage, localChat, stopLocal } from "./localOpenCode";
 import { runTeam } from "./team";
 import { SessionMeters } from "../components/layout/SessionMeters";
 import { TeamPanel } from "./TeamPanel";
@@ -208,6 +208,7 @@ function Shell() {
   const chatRuns = runs.filter(run => run.sid === activeSessionId);
   const [working, setWorking] = useState(false);
   const provider = useProvider(working);
+  const [chatStage, setChatStage] = useState<EngineStage>();
   const [effort, setVariant] = useState(() => localStorage.getItem("neovan-effort") ?? "Auto");
   const variant = effortOptions(provider.selected).includes(effort) ? effort : "Auto";
   useEffect(() => { localStorage.setItem("neovan-effort", effort); }, [effort]);
@@ -232,6 +233,7 @@ function Shell() {
   );
   const workingSession = useRef<string | null>(null);
   const updates = useUpdates(lang, working);
+  const connectionStage = provider.engineStage ?? (workingSession.current === activeSessionId ? chatStage : undefined);
 
   useEffect(() => {
     const save = () => {
@@ -396,7 +398,7 @@ function Shell() {
         approve,
         close: approval.dismiss,
         refresh: () => setRevision(n => n + 1),
-      } : undefined)
+      } : undefined, undefined, setChatStage)
         : provider.store.chat(sid, model.value, provider.keyId, history, onText, step++ === 0, variant);
     const display = (reply: string) => {
       textSoFar = reply;
@@ -444,6 +446,7 @@ function Shell() {
         setLastAssistantText(sid, [textSoFar, message].filter(Boolean).join("\n"));
       }
     }).catch(() => setLastAssistantText(sid, t("interruptedReply"))).finally(() => {
+      setChatStage(undefined);
       setWorking(false);
       workingSession.current = null;
     });
@@ -681,6 +684,7 @@ function Shell() {
                 if (provider.local) stopLocal();
                 provider.store.stopChat();
               }}>{lang === "ru" ? "Остановить после текущей операции" : "Stop after current operation"}</button>}
+              {connectionStage && <div role="status" className="engine-status">{t(connectionStage)}</div>}
               <Composer
                 key={activeSessionId}
                 previous={counts.previous}

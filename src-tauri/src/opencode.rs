@@ -292,7 +292,12 @@ impl Lease {
         }
         if !live {
             slot.take();
-            *slot = Some(retry_start(|| Engine::start(profile, project.clone(), self), || self.current())?);
+            let mut retry = false;
+            *slot = Some(retry_start(|| {
+                emit(json!({"stage": if retry { "engineRetry" } else { "enginePrepare" }}));
+                retry = true;
+                Engine::start(profile, project.clone(), self, &emit)
+            }, || self.current())?);
         }
         let engine = slot.as_mut().ok_or("closed")?;
         let result = if self.current() {
@@ -375,6 +380,14 @@ fn retry_start<T>(mut start: impl FnMut() -> Result<T, String>, current: impl Fn
     }
 }
 
+fn call_timeout(method: &str) -> Duration {
+    Duration::from_secs(match method {
+        "initialize" | "session/new" => 120,
+        "session/prompt" => 180,
+        _ => 40,
+    })
+}
+
 // Timing of each ACP call, printed by live tests only.
 fn trace(pid: u32, method: &str, started: Instant, what: &str) {
     if cfg!(test) {
@@ -402,8 +415,10 @@ impl Engine {
         self.turn.as_deref() == Some(expected) && self.model.as_deref() == model
     }
 
-    fn start(profile: u8, project: Option<Project>, lease: &Lease) -> Result<Self, String> {
+    fn start(profile: u8, project: Option<Project>, lease: &Lease, emit: &impl Fn(Value) -> bool) -> Result<Self, String> {
         let exe = crate::engine::executable()?;
+        if !lease.current() { return Err("closed".into()); }
+        emit(json!({"stage":"engineLaunch"}));
         let temp = tempfile::tempdir().map_err(|_| "temp")?;
         let root = temp.path();
         let work = if let Some(folder) = &project {
@@ -517,11 +532,13 @@ impl Engine {
         };
         // Stop may have raced with cmd.spawn before the child was registered.
         if !lease.current() { return Err("closed".into()); }
+        emit(json!({"stage":"engineInit"}));
         engine.call(
             "initialize",
             json!({"protocolVersion":1,"clientCapabilities":{}}),
             |_| true,
         )?;
+        emit(json!({"stage":"engineSession"}));
         engine.new_session()?;
         Ok(engine)
     }
@@ -534,8 +551,7 @@ impl Engine {
     ) -> Result<Value, String> {
         self.seq += 1;
         let id = self.seq;
-        let mut deadline =
-            Instant::now() + Duration::from_secs(if method == "session/prompt" { 180 } else { 40 });
+        let mut deadline = Instant::now() + call_timeout(method);
         let request = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
         let started = Instant::now();
         trace(self.pid, method, started, "start");
@@ -657,6 +673,7 @@ impl Engine {
         let text = prompt.ok_or("prompt")?;
         let next = turn.filter(|s| !s.is_empty()).ok_or("turn")?;
         if !continuation && self.turn.is_some() {
+            emit(json!({"stage":"engineSession"}));
             self.new_session()?;
         }
         if !self.models.iter().any(|m| m["id"] == model.as_str()) {
@@ -681,6 +698,7 @@ impl Engine {
                 }
             }
         }
+        emit(json!({"stage":"engineReady"}));
         self.refused = 0;
         let reply = self.call(
             "session/prompt",
@@ -876,6 +894,14 @@ mod tests {
         test_profile(std::env::var_os("NEOVAN_TEST_PROFILE").as_deref(), |id| {
             tauri::async_runtime::block_on(crate::profiles::profile_emails()).contains_key(&id)
         }).expect("Cannot start live test")
+    }
+
+    #[test]
+    fn startup_timeouts_do_not_change_prompt_or_configuration_deadlines() {
+        assert_eq!(call_timeout("initialize").as_secs(), 120);
+        assert_eq!(call_timeout("session/new").as_secs(), 120);
+        assert_eq!(call_timeout("session/prompt").as_secs(), 180);
+        assert_eq!(call_timeout("session/set_config_option").as_secs(), 40);
     }
 
     #[test]

@@ -174,3 +174,21 @@ test("ACP distinguishes a timeout from a lost engine without replaying partial w
     assert.deepEqual(shown, ["partial"]);
   }
 });
+
+test("connection stages stay out of chat text and never ask for permission", async () => {
+  const stages = [], messages = [];
+  native(async ({stream, model: selected}) => {
+    stream.onmessage({stage:"enginePrepare"});
+    stream.onmessage({stage:"engineInit"});
+    stream.onmessage({stage:"engineSession"});
+    if (!selected) return [{id:model, name:"Muse"}];
+    stream.onmessage({stage:"engineReady"});
+    stream.onmessage("done");
+  });
+  await localCatalog(1, s => stages.push(s));
+  assert.deepEqual(stages, ["enginePrepare", "engineInit", "engineSession"]);
+  stages.length = 0;
+  await localChat(model, history, text => messages.push(text), () => false, 1, "", undefined, undefined, s => stages.push(s));
+  assert.deepEqual(stages, ["enginePrepare", "engineInit", "engineSession", undefined]);
+  assert.deepEqual(messages, ["done"]);
+});

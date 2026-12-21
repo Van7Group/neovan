@@ -1,5 +1,5 @@
 import { useRef, useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { engineFailure, localCatalog, stopLocal } from "./localOpenCode";
+import { type EngineStage, engineFailure, localCatalog, stopLocal } from "./localOpenCode";
 import { chatModels } from "./provider";
 import { recordTurn, type ProfileUsage } from "./profileUsage";
 import { ProviderStore, type Outcome } from "./providerStore";
@@ -15,7 +15,8 @@ export function useProvider(working: boolean) {
   const [choice, selectModel] = useState(() => localStorage.getItem("neovan-model") ?? "");
   const [localModels, setLocalModels] = useState<ReturnType<typeof chatModels>>([]);
   const [localChoice, setLocalChoice] = useState("");
-  const [checkingLocal, setChecking] = useState(false);
+  const [engineStage, setStage] = useState<EngineStage>();
+  const checkingLocal = !!engineStage;
   const [localFailed, setFailed] = useState<ReturnType<typeof engineFailure> | "localFailed">();
   const local = localModels.length > 0;
   const [profile, setProfile] = useState(() => {
@@ -53,17 +54,17 @@ export function useProvider(working: boolean) {
       try { localStorage.removeItem("neovan.acpConnected"); } catch { /* in memory */ }
       return;
     }
-    setChecking(true);
+    setStage("enginePrepare");
     setFailed(undefined);
     try {
-      const list = await localCatalog(target);
+      const list = await localCatalog(target, setStage);
       if (!list.length) throw Error("empty");
       setProfile(target);
       try { localStorage.setItem("neovan.lastProfile", String(target)); localStorage.setItem("neovan.acpConnected","1"); } catch { /* in memory */ }
       setLocalModels(list);
       setLocalChoice((list.find(m => m.value === (choices.current.get(target) ?? localStorage.getItem("neovan.acpModel." + target))) ?? list.find(m => m.id === "opencode/muse-ember-1.1-free") ?? list[0]).value);
     } catch (error) { setFailed(engineFailure(error) ?? "localFailed"); }
-    finally { setChecking(false); }
+    finally { setStage(undefined); }
   };
   const restored = useRef(false);
   useEffect(() => {
@@ -103,7 +104,7 @@ export function useProvider(working: boolean) {
     store.remove(id);
   };
   return { store, saveFailed, connections, scoped, models, keyId, setKeyId, selected, usage, recordLocal, selectModel: local ? chooseLocal : selectModel, loading, remove,
-    local, profile, working, toggleLocal, checkingLocal, localFailed };
+    local, profile, working, toggleLocal, checkingLocal, engineStage, localFailed };
 }
 
 export type Provider = ReturnType<typeof useProvider>;

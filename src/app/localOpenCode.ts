@@ -24,7 +24,10 @@ interface Tool {
   content?: { type: string; path: string; oldText?: string; newText?: string }[];
 }
 
-type Event = string | { permission: number; tool: Tool } | { finished: string; status: string };
+export type EngineStage = "enginePrepare" | "engineLaunch" | "engineInit" | "engineSession" | "engineRetry";
+type Progress = { stage: EngineStage | "engineReady" };
+type OnStage = (stage?: EngineStage) => void;
+type Event = string | Progress | { permission: number; tool: Tool } | { finished: string; status: string };
 
 export function engineFailure(error: unknown): "engineTimeout" | "engineDisconnected" | undefined {
   if (error === "timeout") return "engineTimeout";
@@ -32,10 +35,12 @@ export function engineFailure(error: unknown): "engineTimeout" | "engineDisconne
   return undefined;
 }
 
-export async function localCatalog(profile = 0): Promise<ReturnType<typeof chatModels>> {
+export async function localCatalog(profile = 0, progress?: OnStage): Promise<ReturnType<typeof chatModels>> {
   cursor = undefined;
+  const stream = new Channel<Progress>();
+  stream.onmessage = ({ stage }) => progress?.(stage === "engineReady" ? undefined : stage);
   const rows = await invoke<{ id: string; name: string }[]>("local_opencode", {
-    profile, model: null, prompt: null, stream: new Channel<Event>(),
+    profile, model: null, prompt: null, stream,
   });
   return rows.map(({ id, name }) => ({
     id, name, value: "acp:" + id, kind: "chat", provider: "OpenCode ACP", ready: 1,
@@ -60,7 +65,7 @@ function preview(tool: Tool): Approval {
 }
 
 export async function localChat(id: string, history: ChatMessage[], display: (text: string) => void,
-  stopped: () => boolean, profile = 0, chat = "", project?: Project, worker?: 1 | 2): Promise<Outcome> {
+  stopped: () => boolean, profile = 0, chat = "", project?: Project, worker?: 1 | 2, progress?: OnStage): Promise<Outcome> {
   let text = "";
   const scope = JSON.stringify([profile, id, chat, project?.root, project?.mode]);
   const parent = !worker && chat && cursor?.scope === scope && history.length > 2 ? cursor.turn : null;
@@ -72,6 +77,10 @@ export async function localChat(id: string, history: ChatMessage[], display: (te
     if (closed || stopped()) return;
     if (typeof event === "string") {
       display(text += event);
+      return;
+    }
+    if ("stage" in event) {
+      progress?.(event.stage === "engineReady" ? undefined : event.stage);
       return;
     }
     if ("finished" in event) {

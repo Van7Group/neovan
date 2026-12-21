@@ -160,7 +160,7 @@ export function KeysPage({ provider, onLimits }: { provider: Provider; onLimits:
           {provider.local && <div className="key-state ready">{t("localActive", {profile: profileName(provider.profile)})}</div>}
         </div>
         <button className={active ? "set-btn" : "set-btn primary"} disabled={busy || !!editing} onClick={() => {setNotice(null); void provider.toggleLocal(target);}}>
-          {t(provider.checkingLocal ? "checking" : !provider.local ? "localStart" : target === provider.profile ? "localStop" : "localSwitch")}
+          {t(provider.engineStage ?? (!provider.local ? "localStart" : target === provider.profile ? "localStop" : "localSwitch"))}
         </button>
       </div>
       <label className="set-row">
