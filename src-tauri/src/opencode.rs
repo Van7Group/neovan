@@ -953,7 +953,7 @@ mod tests {
                         }
                         true
                     });
-                    println!("{file} result {result:?}");
+                    assert!(result.is_ok() || matches!(result.as_ref().map_err(String::as_str), Err("denied")), "{file}: {result:?}");
                 });
             }
         });
@@ -986,7 +986,7 @@ mod tests {
             }
             true
         });
-        println!("result {result:?}");
+        assert!(result.is_ok() || matches!(result.as_ref().map_err(String::as_str), Err("denied")), "scope: {result:?}");
         assert_eq!(fs::read_to_string(root.join("keep.txt")).unwrap(), "KEEP");
         println!("alpha is {}", fs::read_to_string(root.join("alpha.txt")).unwrap());
     }
