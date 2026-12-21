@@ -1,0 +1,91 @@
+import { useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { baseline, downloadRatings, readRatings } from "./ratings";
+import { isTauri } from "./updates";
+
+const CACHE = "neovan.aa.index.v1";
+const NEXT = "neovan.aa.retry";
+const DAY = 86_400_000;
+type Status = "aaAuth" | "aaOffline" | "aaStorage" | "aaLimit" | "aaUpdating";
+
+export function useRatings(working: boolean) {
+  const [snapshot, setSnapshot] = useState(() => readRatings(localStorage.getItem(CACHE)));
+  const [configured, setConfigured] = useState(false);
+  const [status, setStatus] = useState<Status>();
+  const locked = useRef(false);
+  const [blocked, setBlocked] = useState(() => Number(localStorage.getItem(NEXT)) || 0);
+  const [time, setTime] = useState(Date.now);
+  const limited = blocked > time;
+
+  useEffect(() => {
+    if (!isTauri()) return;
+    let active = true;
+    void invoke<boolean>("aa_configured").then(ok => {
+      if (active) setConfigured(ok === true);
+    }).catch(() => { if (active) setStatus("aaStorage"); });
+    return () => { active = false; };
+  }, []);
+
+  async function refresh(key?: string) {
+    if (locked.current || working || limited) return false;
+    locked.current = true;
+    setStatus("aaUpdating");
+    try {
+      const next = await downloadRatings(page => invoke("aa_page", { page, key: key ?? null }));
+      if (key) {
+        await invoke("aa_key", {key});
+        setConfigured(true);
+      }
+      localStorage.setItem(CACHE, JSON.stringify(next));
+      localStorage.removeItem(NEXT);
+      setSnapshot(next);
+      setStatus(undefined);
+      setBlocked(0);
+      return true;
+    } catch (error) {
+      const limit = /^limited:(\d+)$/.exec(String(error));
+      const issue = limit ? "aaLimit" : error === "auth" ? "aaAuth"
+        : error === "storage" || error instanceof DOMException ? "aaStorage" : "aaOffline";
+      setStatus(issue);
+      if (limit) {
+        const until = Date.now() + Math.max(60, Number(limit[1])) * 1000;
+        setBlocked(until);
+        try { localStorage.setItem(NEXT, String(until)); } catch { /* in memory */ }
+      }
+      return false;
+    } finally { locked.current = false; }
+  }
+
+  useEffect(() => {
+    if (!configured && !limited) return;
+    const wake = () => setTime(Date.now());
+    const timer = window.setInterval(wake, 60_000);
+    window.addEventListener("online", wake);
+    return () => { window.clearInterval(timer); window.removeEventListener("online", wake); };
+  }, [configured, limited]);
+
+  const lastAttempt = useRef(0);
+  useEffect(() => {
+    if (!configured || working || limited || status === "aaUpdating" || status === "aaAuth" ||
+        time - (snapshot?.updated ?? 0) < DAY || time - lastAttempt.current < 3_600_000) return;
+    lastAttempt.current = time;
+    void refresh();
+  }, [configured, working, time, snapshot, limited, status]);
+
+  async function remove() {
+    if (locked.current || working) return;
+    locked.current = true;
+    try {
+      await invoke("aa_key", {key: null});
+      setConfigured(false);
+      setStatus(undefined);
+    } catch { setStatus("aaStorage"); }
+    finally { locked.current = false; }
+  }
+
+  // Never change the assigned models or permission scope during a run.
+  const [scores, setScores] = useState(snapshot?.scores ?? baseline);
+  useEffect(() => { if (!working) setScores(snapshot?.scores ?? baseline); }, [working, snapshot]);
+  return { scores, configured, snapshot, refresh, remove, limited, blocked,
+    status: limited ? "aaLimit" as const : status === "aaLimit" ? undefined : status };
+}

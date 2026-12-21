@@ -1,0 +1,113 @@
+// Artificial Analysis Intelligence Index v5.1. Offline reference, 2026-12-22.
+// https://artificialanalysis.ai/models/deepseek-v4-1-flash (1214)
+// https://artificialanalysis.ai/models/deepseek-v4-1-flash-1017
+// https://artificialanalysis.ai/models/muse-ember-1-1
+// https://artificialanalysis.ai/models/tencent-hy4-flash
+// https://artificialanalysis.ai/models/nemotron-3-5-super-vl
+export const baseline: Record<string, number> = {
+  "deepseek-v4-1-flash-1214": 38,
+  "deepseek-v4-1-flash-1017": 31,
+  "muse-ember-1-1": 37,
+  "hy4-flash": 22,
+  "nemotron-3-5-super-vl": 13,
+};
+
+export type RatingSet = { updated: number; version: number; scores: Record<string, number> };
+type Model = { id: string; name?: string };
+
+function normalize(s: string) {
+  return s.toLowerCase().trim().replace(/^opencode(?: api)?\s*\/\s*/, "")
+    .replace(/(?:\s+\(free\)|[ -]free)$/, "")
+    .replace(/^(?:tencent|meta|nvidia|xiaomi)[ -]+/, "")
+    .replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+}
+
+// OpenCode reuses its generic ID for successive releases. A dated name or
+// identifier is required. Never guess a revision from the current leaderboard.
+export function ratingKey(model: Model) {
+  const id = normalize(model.id);
+  const name = normalize(model.name ?? "");
+  const base = "deepseek-v4-1-flash";
+  if (id === base || id.startsWith(base + "-")) {
+    const dated = /^deepseek-v4-1-flash-\d{4}$/;
+    if (id !== base && !dated.test(id)) return;
+    if (name && name !== base && !dated.test(name)) return;
+    if (dated.test(id) && dated.test(name) && id !== name) return;
+    return dated.test(id) ? id : dated.test(name) ? name : undefined;
+  }
+  // Preserve additional version tokens in the display name, even for new models.
+  if (!name || name === id || id.startsWith(name + "-")) return id;
+  if (name.startsWith(id + "-")) return name;
+}
+
+export function scoreFor(model: Model, scores: Record<string, number>) {
+  const key = ratingKey(model);
+  if (key && Object.hasOwn(scores, key) && Number.isFinite(scores[key])) return scores[key];
+}
+
+export function teamModels<T extends Model & { ready: number }>(
+  models: T[], selected: T, scores = baseline,
+) {
+  const ranked = models.flatMap(model => {
+    const score = scoreFor(model, scores);
+    return model.ready && score !== undefined ? [{model, score}] : [];
+  }).sort((a,b) => b.score - a.score);
+  const lead = ranked[0]?.model ?? selected;
+  return { lead, worker: ranked.find(item => item.score < ranked[0].score)?.model ?? lead };
+}
+
+type Page = {
+  intelligence_index_version: number;
+  pagination: { page: number; total_pages: number; has_more: boolean };
+  data: { name: string; slug: string; evaluations: { artificial_analysis_intelligence_index: number | null } }[];
+};
+
+function benchmarkKey(name: string, slug: string) {
+  const label = normalize(name.replace(/\s*\((?:max|high|medium|low|xhigh|thinking|reasoning|non-reasoning|no reasoning|minimal|default)\)$/i, ""));
+  const id = normalize(slug.replace(/-(?:max|high|medium|low|xhigh|thinking|reasoning|non-reasoning|minimal|default)$/i, ""));
+  // Prefer the published model name over an undated AA slug, but reject
+  // conflicting explicit revisions and unversioned DeepSeek records.
+  if (label.startsWith("deepseek-v4-1-flash") || id.startsWith("deepseek-v4-1-flash")) {
+    return ratingKey({ id, name: label });
+  }
+  return label;
+}
+
+// Fetch the entire leaderboard, independent of the user's projects and catalog.
+// Like the offline reference, use the highest published score per revision.
+export async function downloadRatings(fetchPage: (page: number) => Promise<unknown>): Promise<RatingSet> {
+  const scores: Record<string, number> = Object.create(null);
+  let version = 0, pages = 1;
+  for (let page = 1; page <= pages; page++) {
+    const response = await fetchPage(page) as Page;
+    const p = response?.pagination;
+    if (page === 1) {
+      version = response?.intelligence_index_version;
+      pages = p?.total_pages;
+    }
+    if (!Number.isFinite(version) || version <= 0 || version !== response?.intelligence_index_version ||
+        !Number.isInteger(pages) || pages < 1 || pages > 50 || p?.page !== page ||
+        p.total_pages !== pages || p.has_more !== (page < pages) ||
+        !Array.isArray(response.data) || !response.data.length) throw Error("invalid");
+    for (const row of response.data) {
+      const value = row?.evaluations?.artificial_analysis_intelligence_index;
+      if (value === null) continue;
+      if (typeof row?.name !== "string" || typeof row.slug !== "string" ||
+          !Number.isFinite(value) || value < 0 || value > 100) throw Error("invalid");
+      const key = benchmarkKey(row.name, row.slug);
+      if (key) scores[key] = Math.max(scores[key] ?? 0, value);
+    }
+  }
+  if (!Object.keys(scores).length) throw Error("invalid");
+  return {updated: Date.now(), version, scores};
+}
+
+export function readRatings(raw: string | null): RatingSet | undefined {
+  try {
+    const r = JSON.parse(raw ?? "null");
+    if (r && Number.isFinite(r.updated) && r.updated > 0 && r.updated <= Date.now() &&
+        Number.isFinite(r.version) && r.version > 0 && r.scores && !Array.isArray(r.scores) &&
+        typeof r.scores === "object" && Object.keys(r.scores).length &&
+        Object.values(r.scores).every(s => typeof s === "number" && Number.isFinite(s) && s >= 0 && s <= 100)) return r;
+  } catch { /* A damaged cache never replaces the offline reference. */ }
+}

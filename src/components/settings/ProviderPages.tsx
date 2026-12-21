@@ -1,3 +1,4 @@
+import { scoreFor } from "../../app/ratings";
 import { Activity } from "../ui/Activity";
 import { useEffect, useState } from "react";
 import { ArrowRight, Check, ChevronDown, RefreshCw, Search, Trash2 } from "lucide-react";
@@ -263,6 +264,41 @@ function LocalModels({ provider }: { provider: Provider }) {
   </label>;
 }
 
+function RatingsSettings({ provider }: { provider: Provider }) {
+  const { t, lang } = useLang();
+  const { ratings } = provider;
+  const [value, setValue] = useState("");
+  const { snapshot, status, configured, limited } = ratings;
+  const busy = status === "aaUpdating" || provider.working;
+  const date = (ms: number) => new Date(ms).toLocaleString(lang);
+  return <section className="set-group aa-settings">
+    <div className="set-row">
+      <div className="info">
+        <strong className="name">Artificial Analysis Intelligence Index v{snapshot?.version ?? 5.1}</strong>
+        <div className="desc">{snapshot ? t("aaDate", {date: date(snapshot.updated)}) : t("aaBaseline")}</div>
+        <div className="desc">{t(configured ? "aaDaily" : "aaSetup")}</div>
+        <div className="desc">https://artificialanalysis.ai/data-api</div>
+      </div>
+    </div>
+    <form className="set-row" onSubmit={async e => {
+      e.preventDefault();
+      if (!busy && !limited && (configured || value.trim())) {
+        if (await ratings.refresh(value.trim() || undefined)) setValue("");
+      }
+    }}>
+      <input type="password" className="key-input" autoComplete="off" spellCheck={false}
+        aria-label={t("aaKey")} placeholder={t("aaKey")} value={value}
+        onChange={e=>setValue(e.target.value)} disabled={busy}/>
+      <button className="set-btn" disabled={busy || limited || (!value.trim() && !configured)}>
+        {t(value.trim() || !configured ? "save" : "refresh")}
+      </button>
+      {configured && <button type="button" className="set-btn" disabled={busy}
+        onClick={()=>{setValue(""); void ratings.remove();}}>{t("aaRemove")}</button>}
+    </form>
+    {status && <div className="set-row" role="status">{t(status, {date:date(ratings.blocked)})}</div>}
+  </section>;
+}
+
 export function ModelsPage({ provider, onAdd, variant, onVariantChange }: Props & {
   variant: string; onVariantChange: (v: string) => void;
 }) {
@@ -273,12 +309,14 @@ export function ModelsPage({ provider, onAdd, variant, onVariantChange }: Props 
   if (provider.local) return <>
     <h3>{t("modelsPage")}</h3>
     <p className="sub">{t("localHint")}</p>
+    <RatingsSettings provider={provider} />
     <label className="pv-search"><Search size={15}/>
       <input value={query} onChange={e=>setQuery(e.target.value)} placeholder={t("searchModel")}/>
     </label>
     <div className="set-group local-list">{models.filter(m => (m.name + " " + m.id).toLowerCase().includes(query.trim().toLowerCase()))
       .map(m => <button key={m.value} aria-pressed={m.value === selected?.value} onClick={()=>selectModel(m.value)}>
-        <span>{m.name}<small>{m.id}</small></span>{m.value === selected?.value && <Check size={16}/>}
+        <span>{m.name}<small>{m.id}</small></span>
+        <small>{scoreFor(m, provider.ratings.scores) ?? t("aaUnknown")}</small>{m.value === selected?.value && <Check size={16}/>}
       </button>)}</div>
     {!models.some(m => (m.name + " " + m.id).toLowerCase().includes(query.trim().toLowerCase())) && <p>{t("noMatches")}</p>}
   </>;
@@ -290,6 +328,7 @@ export function ModelsPage({ provider, onAdd, variant, onVariantChange }: Props 
   return <>
     <h3>{t("modelsPage")}</h3>
 
+    {isTauri() && <RatingsSettings provider={provider} />}
     {!provider.connections.length ? <button className="set-btn" onClick={onAdd}>{t("missingKey")}</button> : <>
       <div className="set-group pv-settings">
         <div className="set-row">

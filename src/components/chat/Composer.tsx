@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowUp, Check, ShieldCheck, ShieldAlert, FileText, Plus, Search, X } from "lucide-react";
-import { teamModels } from "../../app/orchestrator";
 import { agents } from "../../data/mock";
 import { DropMenu, PickButton } from "../ui/controls";
 import { useLang } from "../../app/i18n";
@@ -64,7 +63,7 @@ export default function Composer({
       time: new Date(pause.until).toLocaleString(lang),
     }) : t("unavailable");
   const { models, selected, connections, loading } = provider;
-  const team = agent === "Orchestrator" && selected ? teamModels(models, selected) : undefined;
+  const team = agent === "Orchestrator" ? provider.team : undefined;
   const variants = effortOptions(selected);
   const hasSource = provider.local || connections.length > 0;
   const [query, setQuery] = useState("");

@@ -1,23 +1,5 @@
 import type { Outcome } from "./providerStore";
 
-// Artificial Analysis Intelligence Index v5.1, 2026-12-22. Best published
-// model variant, not a guarantee of the reasoning effort used by the free endpoint.
-// https://artificialanalysis.ai/models/{deepseek-v4-1-flash,muse-ember-1-1,tencent-hy4-flash,nemotron-3-5-super-vl}
-const intelligence = new Map([
-  ["opencode/deepseek-v4.1-flash-free", 38],
-  ["opencode/muse-ember-1.1-free", 37],
-  ["opencode/hy4-flash-free", 22],
-  ["opencode/nemotron-3.5-super-vl-free", 13],
-]);
-
-export function teamModels<T extends {id: string; ready: number}>(models: T[], selected: T) {
-  const ranked = models.filter(m => m.ready && intelligence.has(m.id))
-    .sort((a,b) => intelligence.get(b.id)! - intelligence.get(a.id)!);
-  const lead = ranked[0] ?? selected;
-  const worker = ranked.find(m => intelligence.get(m.id)! < intelligence.get(lead.id)!) ?? lead;
-  return { lead, worker };
-}
-
 export type Job = {
   title: string;
   task: string;

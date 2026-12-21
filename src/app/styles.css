@@ -497,3 +497,6 @@ svg { flex: none; }
 .team-panel p[role=status] { border-left: 2px solid var(--primary); padding-left: 8px; margin: 10px 0; }
 .team-panel details { border-top: 1px solid var(--border); }
 .team-panel pre { font-size: 12px; padding: 8px; border-radius: 6px; background: var(--composer); }
+
+.aa-settings .set-row { flex-wrap: wrap; gap: 8px; }
+.aa-settings .key-input { flex: 1 1 170px; min-width: 0; }

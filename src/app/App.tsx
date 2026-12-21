@@ -1,6 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
 import { isTauri } from "./updates";
-import { teamModels } from "./orchestrator";
 import { type EngineStage, localChat, stopLocal } from "./localOpenCode";
 import { runTeam } from "./team";
 import { SessionMeters } from "../components/layout/SessionMeters";
@@ -317,9 +316,8 @@ function Shell() {
     return () => { active = false; };
   }, [root, restoring]);
   const agent = selectedAgent === "Orchestrator" && (!root || !provider.local) ? "Build" : selectedAgent;
-  const team = agent === "Orchestrator" && provider.selected
-    ? teamModels(provider.models, provider.selected) : undefined;
-  const modelScope = team ? [team.lead.value, team.worker.value] : provider.selected?.value;
+  const team = agent === "Orchestrator" ? provider.team : undefined;
+  const modelScope = team ? [team.lead.value, team.lead.name, team.worker.value, team.worker.name] : provider.selected?.value;
   const scope = JSON.stringify([activeSessionId, root, connected, agent, provider.local, provider.profile,
     modelScope, provider.keyId]);
   const permissionScope = JSON.stringify([root, agent, provider.local, provider.local ? provider.profile : null,
