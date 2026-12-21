@@ -9,7 +9,7 @@ pub fn run() {
         .manage(opencode::Local::default())
         .manage(project::Folders::default())
         .invoke_handler(tauri::generate_handler![
-            project::pick_project, project::project_action,
+            project::pick_project, project::restore_project, project::forget_project, project::project_action,
             profiles::opencode_profiles, profiles::profile_names, profiles::create_profile,
             profiles::rename_profile, profiles::login_profile, profiles::profile_emails, opencode::local_opencode,
             opencode::stop_opencode, opencode::answer_opencode

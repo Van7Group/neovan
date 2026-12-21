@@ -1,6 +1,6 @@
 use serde::Deserialize;
 use std::{
-    collections::HashSet,
+    collections::HashMap,
     fs,
     io::{self, Read, Seek, Write},
     path::{Component, Path, PathBuf},
@@ -9,23 +9,115 @@ use std::{
     time::{Duration, Instant},
 };
 
+type Records = HashMap<PathBuf, String>;
+
 #[derive(Default)]
-pub struct Folders(Mutex<HashSet<PathBuf>>);
+pub struct Folders {
+    active: Mutex<Records>,
+    storage: Mutex<()>,
+}
+
+fn identity(root: &Path) -> Result<String, String> {
+    if !root.is_absolute() || root.parent().is_none() || !root.is_dir()
+        || dunce::canonicalize(root).ok().as_deref() != Some(root)
+        || linked(&fs::symlink_metadata(root).map_err(|e| e.to_string())?)
+    {
+        return Err("Project directory changed".into());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS,
+        };
+        let file = fs::OpenOptions::new().read(true).access_mode(0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(root).map_err(|e| e.to_string())?;
+        let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+        // The file handle is live and Windows fills the complete structure on success.
+        let info = unsafe {
+            if GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) == 0 {
+                return Err(io::Error::last_os_error().to_string());
+            }
+            info.assume_init()
+        };
+        Ok(format!("{}:{}:{}:{}:{}", info.dwVolumeSerialNumber, info.nFileIndexHigh,
+            info.nFileIndexLow, info.ftCreationTime.dwHighDateTime, info.ftCreationTime.dwLowDateTime))
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = fs::metadata(root).map_err(|e| e.to_string())?;
+        Ok(format!("{}:{}", meta.dev(), meta.ino()))
+    }
+}
+
+fn database(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    use tauri::Manager;
+    Ok(app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("folders.json"))
+}
+
+fn load(file: &Path) -> Result<Records, String> {
+    match fs::read(file) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Records::new()),
+        Err(e) => Err(e.to_string()),
+    }
+}
 
 impl Folders {
-    pub fn granted(&self, path: &Path) -> Result<(), String> {
-        if !self.0.lock().map_err(|_| "busy")?.contains(path)
-            || dunce::canonicalize(path).ok().as_deref() != Some(path)
-            || !path.is_dir()
-        {
-            return Err("Reopen this folder to grant access".into());
+    // Only the native picker can add a directory. A WebView path alone grants nothing.
+    fn update(&self, file: &Path, root: &Path, id: Option<String>) -> Result<(), String> {
+        let _lock = self.storage.lock().map_err(|_| "busy")?;
+        let mut entries = load(file)?;
+        if let Some(value) = &id {
+            entries.insert(root.to_owned(), value.clone());
+        } else {
+            self.active.lock().map_err(|_| "busy")?.remove(root);
+            if entries.remove(root).is_none() { return Ok(()); }
         }
+        let dir = file.parent().ok_or("Invalid storage path")?;
+        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+        serde_json::to_writer(&mut temp, &entries).map_err(|e| e.to_string())?;
+        temp.persist(file).map_err(|e| e.to_string())?;
+        if let Some(value) = id {
+            self.active.lock().map_err(|_| "busy")?.insert(root.to_owned(), value);
+        }
+        Ok(())
+    }
+
+    fn restore(&self, file: &Path, root: &Path) -> Result<bool, String> {
+        let _lock = self.storage.lock().map_err(|_| "busy")?;
+        let Some(saved) = load(file)?.remove(root) else { return Ok(false) };
+        if identity(root).ok().as_ref() != Some(&saved) { return Ok(false); }
+        self.active.lock().map_err(|_| "busy")?.insert(root.to_owned(), saved);
+        Ok(true)
+    }
+
+    pub fn granted(&self, path: &Path) -> Result<(), String> {
+        let saved = self.active.lock().map_err(|_| "busy")?.get(path).cloned()
+            .ok_or("Reopen this folder to grant access")?;
+        if identity(path)? != saved { return Err("Project directory changed".into()); }
         Ok(())
     }
 }
 
 #[tauri::command]
-pub async fn pick_project(folders: tauri::State<'_, Folders>) -> Result<Option<String>, String> {
+pub async fn restore_project(app: tauri::AppHandle, root: String) -> Result<bool, String> {
+    use tauri::Manager;
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<Folders>().restore(&database(&app)?, Path::new(&root))
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn forget_project(app: tauri::AppHandle, root: String) -> Result<(), String> {
+    use tauri::Manager;
+    app.state::<Folders>().update(&database(&app)?, Path::new(&root), None)
+}
+
+#[tauri::command]
+pub async fn pick_project(app: tauri::AppHandle, folders: tauri::State<'_, Folders>) -> Result<Option<String>, String> {
     let picked = tauri::async_runtime::spawn_blocking(|| rfd::FileDialog::new().pick_folder())
         .await.map_err(|e| e.to_string())?;
     let Some(path) = picked else { return Ok(None) };
@@ -34,7 +126,7 @@ pub async fn pick_project(folders: tauri::State<'_, Folders>) -> Result<Option<S
         return Err("Select a project directory, not an entire drive".into());
     }
     let name = root.to_str().ok_or("Unsupported folder name")?.to_owned();
-    folders.0.lock().map_err(|_| "Folder lock failed")?.insert(root);
+    folders.update(&database(&app)?, &root, Some(identity(&root)?))?;
     Ok(Some(name))
 }
 
@@ -52,9 +144,7 @@ pub async fn project_action(
     folders: tauri::State<'_, Folders>, root: String, action: Action,
 ) -> Result<Option<String>, String> {
     let root = PathBuf::from(root);
-    if !folders.0.lock().map_err(|_| "Folder lock failed")?.contains(&root) {
-        return Err("Reopen this folder to grant access".into());
-    }
+    folders.granted(&root)?;
     tauri::async_runtime::spawn_blocking(move || perform(&root, action).map_err(|e| e.to_string()))
         .await.map_err(|e| e.to_string())?
 }
@@ -218,6 +308,47 @@ fn run(root: &Path, command: &str) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn folder_access_survives_restart_and_can_be_revoked() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let file = base.join("settings/folders.json");
+        let root = base.join("project");
+        let other = base.join("other");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&other).unwrap();
+        let first = Folders::default();
+        assert!(!first.restore(&file, &root).unwrap());
+        first.update(&file, &root, Some(identity(&root).unwrap())).unwrap();
+        first.update(&file, &other, Some(identity(&other).unwrap())).unwrap();
+        let next = Folders::default();
+        assert!(next.granted(&root).is_err());
+        assert!(next.restore(&file, &root).unwrap());
+        next.granted(&root).unwrap();
+        next.update(&file, &root, None).unwrap();
+        assert!(next.granted(&root).is_err());
+        assert!(!Folders::default().restore(&file, &root).unwrap());
+        assert!(next.restore(&file, &other).unwrap());
+    }
+
+    #[test]
+    fn replacement_and_invalid_store_do_not_inherit_access() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let root = base.join("project");
+        let file = base.join("folders.json");
+        fs::create_dir(&root).unwrap();
+        let folders = Folders::default();
+        folders.update(&file, &root, Some(identity(&root).unwrap())).unwrap();
+        fs::rename(&root, base.join("old")).unwrap();
+        assert!(!Folders::default().restore(&file, &root).unwrap());
+        fs::create_dir(&root).unwrap();
+        assert!(folders.granted(&root).is_err());
+        assert!(!Folders::default().restore(&file, &root).unwrap());
+        fs::write(&file, "invalid").unwrap();
+        assert!(Folders::default().restore(&file, &root).is_err());
+    }
+
     #[test]
     fn project_round_trip() {
         let dir = tempfile::tempdir().unwrap();
