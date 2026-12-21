@@ -1,3 +1,4 @@
+import { Activity } from "../ui/Activity";
 import { useEffect, useState } from "react";
 import { ArrowRight, Check, ChevronDown, RefreshCw, Search, Trash2 } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
@@ -53,12 +54,12 @@ function useClock(enabled = true) {
 
 function useFormat() {
   const { t, lang } = useLang();
-  const locale = lang === "ru" ? "ru-RU" : "en-US";
+  const locale = lang;
   return {
     time: (ts: number) => new Date(ts).toLocaleString(locale, {
       month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
     }),
-    number: (value?: number) => value === undefined ? "—" : value.toLocaleString(locale),
+    number: (value?: number) => value === undefined ? t("unavailable") : value.toLocaleString(locale),
     problem: (status: number) => status === 0 ? t("networkProblem")
       : status === -1 ? t("badData") : "HTTP " + status,
   };
@@ -80,8 +81,7 @@ function KeyState({ c, now }: { c: Connection; now: number }) {
 }
 
 export function KeysPage({ provider, onLimits }: { provider: Provider; onLimits: () => void }) {
-  const { t, lang } = useLang();
-  const ru = lang === "ru";
+  const { t } = useLang();
   const { time } = useFormat();
   const [draft, setDraft] = useState("");
   const [duplicate, setDuplicate] = useState(false);
@@ -142,6 +142,7 @@ export function KeysPage({ provider, onLimits }: { provider: Provider; onLimits:
     try {
       await invoke("login_profile", { profile: target });
       setNotice("profileDone");
+      void invoke<Record<number,string>>("profile_emails").then(setEmails).catch(() => {});
     } catch { setNotice("profileLoginError"); }
     finally { setPending(false); }
   };
@@ -149,7 +150,7 @@ export function KeysPage({ provider, onLimits }: { provider: Provider; onLimits:
     <h3>{t("providers")}</h3>
     {isTauri() && <div className="source-switch">
       <button aria-pressed={!showKeys} onClick={() => { setDraft(""); setDuplicate(false); setShowKeys(false); }}>OpenCode ACP</button>
-      <button aria-pressed={showKeys} onClick={() => setShowKeys(true)}>{ru ? "Ключи API" : "API keys"}{connections.length > 0 && <span className="pv-count">{connections.length}</span>}</button>
+      <button aria-pressed={showKeys} onClick={() => setShowKeys(true)}>{t("apiKeys")}{connections.length > 0 && <span className="pv-count">{connections.length}</span>}</button>
     </div>}
     {!showKeys && <>
     <section className="set-group profile-settings">
@@ -189,12 +190,12 @@ export function KeysPage({ provider, onLimits }: { provider: Provider; onLimits:
       {notice && <div className="set-row" role="status">{t(notice)}</div>}
       {active && <LocalModels provider={provider} />}
     </section>
-    {provider.localFailed && <p className="sub" role="alert">{t("localFailed")}</p>}
+    {provider.localFailed && <p className="sub" role="alert">{t(provider.localFailed)}</p>}
     <p className="sub">{t("localHint")}</p>
     <button className="pv-link" onClick={onLimits}>{t("limits")} <ArrowRight size={14}/></button>
     </>}
     {showKeys && <>
-    {provider.local && <div className="pv-line api-notice"><span>{ru ? "Активен ACP" : "ACP is active"}</span>
+    {provider.local && <div className="pv-line api-notice"><span>{t("acpActive")}</span>
       <button className="set-btn" disabled={busy} onClick={()=>void provider.toggleLocal(provider.profile)}>{t("localStop")}</button></div>}
     <p className="sub">{t("providersSub")}</p>
     <form className="pv-line key-form" onSubmit={event => {
@@ -205,7 +206,7 @@ export function KeysPage({ provider, onLimits }: { provider: Provider; onLimits:
         setDuplicate(false);
       } else setDuplicate(true);
     }}>
-      <select className="set-select" value={api} aria-label={ru ? "Провайдер API" : "API provider"}
+      <select className="set-select" value={api} aria-label={t("apiProvider")}
         onChange={e => {setDraft("");setDuplicate(false);setApi(e.target.value as ProviderId);}}>
         {apis.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
       </select>
@@ -267,7 +268,14 @@ export function ModelsPage({ provider, onAdd, variant, onVariantChange }: Props 
   if (provider.local) return <>
     <h3>{t("modelsPage")}</h3>
     <p className="sub">{t("localHint")}</p>
-    <LocalModels provider={provider} />
+    <label className="pv-search"><Search size={15}/>
+      <input value={query} onChange={e=>setQuery(e.target.value)} placeholder={t("searchModel")}/>
+    </label>
+    <div className="set-group local-list">{models.filter(m => (m.name + " " + m.id).toLowerCase().includes(query.trim().toLowerCase()))
+      .map(m => <button key={m.value} aria-pressed={m.value === selected?.value} onClick={()=>selectModel(m.value)}>
+        <span>{m.name}<small>{m.id}</small></span>{m.value === selected?.value && <Check size={16}/>}
+      </button>)}</div>
+    {!models.some(m => (m.name + " " + m.id).toLowerCase().includes(query.trim().toLowerCase())) && <p>{t("noMatches")}</p>}
   </>;
   const catalog = new Map<string, ListedModel>();
   for (const c of scoped) for (const m of c.models ?? []) catalog.set(m.value, m);
@@ -332,7 +340,7 @@ function UsageCharts({ rows }: { rows: Connection[] }) {
   const metrics = [
     [t("sentMessages"), sum("messages")], [t("requests"), sum("requests")],
     [t("successes"), sum("successes")], [t("failed"), sum("failures")],
-    [t("hits"), sum("limited")], [t("successRate"), finished ? Math.round(sum("successes") * 100 / finished) + "%" : "—"], [t("inputTokens"), sum("input")], [t("outputTokens"), sum("output")],
+    [t("hits"), sum("limited")], [t("successRate"), finished ? Math.round(sum("successes") * 100 / finished) + "%" : t("unavailable")], [t("inputTokens"), sum("input")], [t("outputTokens"), sum("output")],
   ] as const;
   return <dl className="usage-grid">{metrics.map(([label, value]) =>
     <div key={label}><dt>{label}</dt><dd>{typeof value === "number" ? number(value) : value}</dd></div>
@@ -349,8 +357,18 @@ function Remaining({ rate, label, now }: { rate?: Rate; label: string; now: numb
 }
 
 export function LimitsPage({ provider, onAdd }: Props) {
-  const { t, lang } = useLang();
-  const stats = provider.usage[provider.profile];
+  const { t } = useLang();
+  const [labels, setLabels] = useState<Record<number,string>>({});
+  const [accounts, setAccounts] = useState<number[]>([]);
+  useEffect(() => {
+    if (!isTauri()) return;
+    void Promise.all(["profile_names","profile_emails"].map(command =>
+      invoke<Record<number,string>>(command).catch(() => ({}))
+    )).then(([names,emails])=>setLabels({...names,...emails}));
+    void invoke<number[]>("opencode_profiles").then(ids => { if (Array.isArray(ids)) setAccounts(ids); }).catch(() => {});
+  }, []);
+  const ids = [...new Set([...accounts, ...Object.keys(provider.usage).map(Number), ...(provider.local ? [provider.profile] : [])])];
+  const largest = Math.max(1,...ids.map(i=>provider.usage[i]?.sent ?? 0));
   const { time, problem } = useFormat();
   const [id, setId] = useState("");
   const now = useClock();
@@ -358,18 +376,20 @@ export function LimitsPage({ provider, onAdd }: Props) {
   const ready = rows.filter(c => c.models?.some(m => available(c, m, now))).length;
   return <>
     <h3>{t("limits")}</h3>
-    {provider.local && <section className="set-group pv-overview">
-      <strong>OpenCode ACP</strong>
-      <dl className="usage-grid">
-        <div><dt>{t("sentMessages")}</dt><dd>{stats?.sent ?? 0}</dd></div>
-        <div><dt>{t("successes")}</dt><dd>{stats?.completed ?? 0}</dd></div>
-        <div><dt>{t("failed")}</dt><dd>{stats?.failed ?? 0}</dd></div>
-        <div><dt>HTTP 429</dt><dd>{stats?.limited ?? 0}</dd></div>
-      </dl>
-      <p className="pv-muted">{lang === "ru" ? "С момента запуска NeoVan. Остаток квоты не передан." : "Since launch. Remaining quota unavailable."}</p>
+    {!!ids.length && <section className="set-group pv-overview">
+      <Activity usage={provider.usage}/>
+      <section className="account-bars">
+        {ids.map(i => {
+          const row = provider.usage[i];
+          return <div key={i}><span title={labels[i]}><span>{labels[i] || (i ? t("profileNumber",{id:i}) : t("localTemp"))}</span>
+            {provider.local && provider.profile === i && <Check size={13}/>}</span>
+            <progress value={row?.sent ?? 0} max={largest}/>
+            <b>{row?.sent ?? 0}</b><small>HTTP 429: {row?.limited ?? 0}</small></div>;
+        })}
+      </section>
     </section>}
     {!!rows.length && <p className="sub">{t("usageSub")}</p>}
-    {!rows.length && !provider.local && <button className="set-btn" onClick={onAdd}>{t("missingKey")}</button>}
+    {!rows.length && !ids.length && <button className="set-btn" onClick={onAdd}>{t("missingKey")}</button>}
     {!!rows.length && <>
       <div className="pv-line pv-toolbar">
         <Scope provider={provider} id={id} onChange={setId} />

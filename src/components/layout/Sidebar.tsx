@@ -1,5 +1,5 @@
 import { useEffect, useState, type MouseEvent as ReactMouseEvent } from "react";
-import { Eraser, FolderOpen, MessageSquare, Palette, PencilLine, Plus, Search, Settings as SettingsIcon, SquarePen, Trash2, X } from "lucide-react";
+import { Pin, PinOff, Eraser, FolderOpen, MessageSquare, Palette, PencilLine, Plus, Search, Settings as SettingsIcon, SquarePen, Trash2, X } from "lucide-react";
 import type { ProjectIcon, ProjectItem } from "../../types";
 import { ProjectIconMenu, ProjectTile } from "../ui/controls";
 import { useLang } from "../../app/i18n";
@@ -8,6 +8,7 @@ interface SidebarProps {
   projects: ProjectItem[];
   activeSessionId: string;
   onAssignFolder?: (id: string) => void;
+  onPin: (id: string) => void;
   onPickFolder?: () => void;
   onCreateProject: (name: string) => void;
   onNewSession: () => void;
@@ -29,7 +30,7 @@ type CtxMenu =
 export default function Sidebar({
   projects,
   activeSessionId,
-  onAssignFolder, onPickFolder,
+  onPin, onAssignFolder, onPickFolder,
   onCreateProject,
   onNewSession,
   onOpenSession,
@@ -42,7 +43,7 @@ export default function Sidebar({
   onClearSession,
   onDeleteSession,
 }: SidebarProps) {
-  const { t, lang } = useLang();
+  const { t } = useLang();
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
@@ -103,7 +104,9 @@ export default function Sidebar({
           )
         : p.sessions,
     }))
-    .filter((p) => p.sessions.length > 0);
+    .filter((p) => p.sessions.length > 0)
+    .sort((a,b) => Number(!!b.pinned) - Number(!!a.pinned));
+  const pinned = projects.find(p => p.id === ctxMenu?.pid)?.pinned;
 
   const closeSearch = () => {
     setSearchOpen(false);
@@ -118,7 +121,7 @@ export default function Sidebar({
           {t("newSession")}
         </button>
         {onPickFolder && <button type="button" className="open-folder" onClick={onPickFolder}>
-          <FolderOpen size={16} />{lang === "ru" ? "Открыть папку" : "Open folder"}
+          <FolderOpen size={16} />{t("openFolder")}
         </button>}
         {searchOpen ? (
           <div className="side-search">
@@ -188,6 +191,7 @@ export default function Sidebar({
               >
                 {p.name}
               </button>
+              {p.pinned && <Pin size={13} aria-label={t("unpin")} />}
             </div>
             {renamingProject === p.id && (
               <ProjectForm
@@ -256,6 +260,9 @@ export default function Sidebar({
                 <button type="button" onClick={() => { onNewSessionInProject(ctxMenu.pid); closeCtx(); }}>
                   <SquarePen size={14} />
                   {t("newSession")}
+                </button>
+                <button type="button" onClick={() => { onPin(ctxMenu.pid); closeCtx(); }}>
+                  {pinned ? <PinOff size={15}/> : <Pin size={15}/>} {t(pinned ? "unpin" : "pin")}
                 </button>
                 {onAssignFolder && <button type="button" onClick={() => { closeCtx(); onAssignFolder(ctxMenu.pid); }}>
                   <FolderOpen size={15} />

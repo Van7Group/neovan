@@ -12,6 +12,7 @@ import type { PermissionMode } from "../../app/access";
 type MenuKind = "access" | "agent" | "model" | "variant" | null;
 
 interface ComposerProps {
+  previous: string;
   draft: string;
   setDraft: (value: string) => void;
   agent: string;
@@ -36,7 +37,7 @@ function isTextFile(file: File): boolean {
 }
 
 export default function Composer({
-  draft,
+  previous, draft,
   setDraft,
   agent,
   projectOpen,
@@ -51,16 +52,15 @@ export default function Composer({
   onSend,
 }: ComposerProps) {
   const { t, lang } = useLang();
-  const ru = lang === "ru";
   const modes = {
-    prompt: [ru ? "Спрашивать" : "Ask first", ru ? "Проверять доступ к данным, правки и команды." : "Review data access, edits and commands."],
-    edits: [ru ? "Автоправки" : "Auto edits", ru ? "Читать и менять файлы автоматически. Спрашивать перед командами." : "Read and edit files automatically. Ask before commands."],
-    autoaccept: ["Full Access", ru ? "Файлы и команды без запросов. Команды могут менять данные за пределами проекта с вашими правами." : "Allow files and commands without prompts. Commands can change files outside this project with your privileges."],
+    prompt: [t("askFirst"), t("askDesc")],
+    edits: [t("autoEdit"), t("autoDesc")],
+    autoaccept: ["Full Access", t("fullDesc")],
   };
   const showAccess = projectOpen && agent === "Build";
   const unavailable = (pause?: { until: number; estimated?: boolean }) => pause
     ? t(pause.estimated ? "localPause" : "pausedUntil", {
-      time: new Date(pause.until).toLocaleString(lang === "ru" ? "ru-RU" : "en-US"),
+      time: new Date(pause.until).toLocaleString(lang),
     }) : t("unavailable");
   const { models, selected, connections, loading } = provider;
   const variants = effortOptions(selected);
@@ -153,6 +153,13 @@ export default function Composer({
             placeholder={t("askSomething")}
             rows={2}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
+              if (e.key === "ArrowUp" && !draft && previous && !e.repeat &&
+                  !e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey) {
+                e.preventDefault();
+                setDraft(previous);
+                return;
+              }
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
                 void send();
@@ -179,9 +186,7 @@ export default function Composer({
             >
               <Plus size={17} />
             </button>
-            {agent === "Orchestrator" && <div className="team-hint">{ru
-              ? "До двух агентов параллельно читают и правят заявленные файлы. Основной агент проверит результат и запросит разрешение на команды. Расход лимита выше."
-              : "Up to two agents read and edit their assigned files in parallel. The lead checks the result and asks before commands. Uses extra requests."}</div>}
+            {agent === "Orchestrator" && <div className="team-hint">{t("teamHint")}</div>}
             {hasSource && <button type="button" className="connection-chip" onClick={openProviders} title={t("providers")}>
               {provider.local ? provider.profile ? "ACP " + provider.profile : "ACP" : "API"}
             </button>}
@@ -200,7 +205,7 @@ export default function Composer({
             </button>}
             {showAccess && !busy && menu === "access" && (
               <div className="drop-menu access-menu" onKeyDown={e => { if (e.key === "Escape") setMenu(null); }}>
-                <p>{ru ? "Для текущей сессии и модели. При автоматическом доступе результаты сразу передаются модели." : "For this session and model. Automatic access sends tool results directly to the model."}</p>
+                <p>{t("accessNote")}</p>
                 {(Object.keys(modes) as PermissionMode[]).map(mode => (
                   <button key={mode} type="button" aria-pressed={mode === access} onClick={() => {
                     onAccessChange(mode);

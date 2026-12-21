@@ -196,6 +196,8 @@ export default function SettingsDialog({
                       >
                         <option value="en">English</option>
                         <option value="ru">Русский</option>
+                        <option value="uk">Українська</option>
+                        <option value="ro">Română</option>
                       </select>
                     </Row>
                     <Row name={t("autoScroll")} desc={t("autoScrollDesc")}>

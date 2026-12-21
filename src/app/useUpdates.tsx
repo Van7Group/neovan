@@ -4,6 +4,18 @@ import { useLang, type Lang } from "./i18n";
 import { isTauri, RELEASE_URL, watchUpdates, type UpdateNotice } from "./updates";
 
 const strings = {
+  uk: {
+    ready: "Оновлення завантажено.", warning: "Після перезапуску знову додайте ненадіслані файли.",
+    install: "Встановити й перезапустити", wait: "Дочекайтеся відповіді.",
+    downloading: "Завантаження NeoVan", installing: "Встановлення та перезапуск…",
+    failed: "Помилка оновлення. Спробуйте ще раз.", restart: "Перезапустіть NeoVan.",
+  },
+  ro: {
+    ready: "Actualizare descărcată.", warning: "Reatașează fișierele netrimise după repornire.",
+    install: "Instalează și repornește", wait: "Așteaptă finalul răspunsului.",
+    downloading: "Se descarcă NeoVan", installing: "Instalare și repornire…",
+    failed: "Actualizare eșuată. Încearcă din nou.", restart: "Repornește NeoVan.",
+  },
   en: {
     ready: "Update downloaded. Ready to install.",
     warning: "You’ll need to reattach unsent files after restart.",
@@ -62,7 +74,7 @@ export function useUpdates(lang: Lang, working: boolean) {
     ready: s.ready,
     checking: t("checking"),
     downloading: `${s.downloading} ${version}…${percent == null ? "" : ` ${percent}%`}` + size,
-    preparing: lang === "ru" ? "Подготовка пакета…" : "Preparing update…",
+    preparing: ({ru:"Подготовка пакета…", en:"Preparing update…", uk:"Підготовка оновлення…", ro:"Se pregătește actualizarea…"})[lang],
     installing: s.installing,
     failed: s.failed,
     restart: s.restart,

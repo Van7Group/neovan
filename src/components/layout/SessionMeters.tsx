@@ -3,10 +3,12 @@ import { Gauge, ArrowRight } from "lucide-react";
 import type { Provider } from "../../app/useProvider";
 import { useLang } from "../../app/i18n";
 import type { Rate } from "../../app/provider";
+import { Activity, Breakdown } from "../ui/Activity";
 import { TokenRing } from "../ui/controls";
 
 export interface MeterProps {
   provider: Provider;
+  userTokens: number;
   tokens: number;
   messages: number;
   onLimits: () => void;
@@ -15,10 +17,10 @@ function fresh(rate: Rate | undefined, now: number) {
   return rate && (!rate.resetsAt || rate.resetsAt > now) ? rate : undefined;
 }
 
-export function SessionMeters({ provider, tokens, messages, onLimits }: MeterProps) {
+export function SessionMeters({ provider, userTokens, tokens, messages, onLimits }: MeterProps) {
   const { t, lang } = useLang();
   const ru = lang === "ru";
-  const fmt = (v: number) => v.toLocaleString(ru ? "ru-RU" : "en-US");
+  const fmt = (v: number) => v.toLocaleString(lang);
   const [menu, setMenu] = useState<"context" | "limits" | null>(null);
   const box = useRef<HTMLDivElement>(null);
   const [clock, tick] = useState(0);
@@ -53,8 +55,8 @@ export function SessionMeters({ provider, tokens, messages, onLimits }: MeterPro
       document.removeEventListener("keydown", escape);
     };
   }, [menu]);
-  const context = ru ? "Контекст" : "Context";
-  const limit = ru ? "Лимиты" : "Limits";
+  const context = t("context");
+  const limit = t("limits");
   const ratios = [requests,tokensLeft].flatMap(r => r?.limit ? [r.remaining / r.limit] : []);
   const ratio = ratios.length ? Math.max(0, Math.min(1,...ratios)) : undefined;
   const rateText = (r: Rate) => fmt(r.remaining) + (r.limit ? " / " + fmt(r.limit) : "");
@@ -72,22 +74,23 @@ export function SessionMeters({ provider, tokens, messages, onLimits }: MeterPro
       <strong>{menu==="context"?context:limit}</strong>
       {selected && <p>{selected.name} ({local ? "ACP" : "API"})</p>}
       {menu==="context" ? <>
-        <div>{ru ? "Оценка токенов" : "Estimated tokens"}<b>≈ {fmt(tokens)}</b></div>
-        <div>{ru ? "Окно модели" : "Context window"}<b>{max ? fmt(max) : "—"}</b></div>
-        {!!max && <progress max={max} value={tokens}/>}
-        <div>{ru ? "Сообщения" : "Messages"}<b>{fmt(messages)}</b></div>
-        <p>{ru ? "Оценка по тексту чата. Системные инструкции и скрытые шаги агента не учтены." : "Based on chat text. Excludes system instructions and hidden agent steps."}</p>
+        <section className="metric-total"><strong>{fmt(tokens)}</strong> {t("estimatedTokens")}</section>
+        {max && <><progress max={max} value={tokens}/><p>{t("windowSize")} {fmt(max)}</p></>}
+        <Breakdown items={[[t("you"),userTokens],[t("assistant"),tokens-userTokens]]}/>
+        <div>{t("sentMessages")}<b>{fmt(messages)}</b></div>
+        <p>{t("estimateNote")}</p>
       </> : <>
         {requests && <div>{t("leftRequests")}<b>{rateText(requests)}</b></div>}
         {tokensLeft && <div>{t("leftTokens")}<b>{rateText(tokensLeft)}</b></div>}
         {ratio !== undefined && <p>{ru ? "Кольцо показывает наименьший из доступных остатков." : "The ring shows the lowest reported percentage remaining."}</p>}
-        {local && <div>{t("sentMessages")}<b>{stats?.sent ?? 0}</b></div>}
-        {local && <div>HTTP 429<b>{stats?.limited ?? 0}</b></div>}
+        {local && <Activity usage={usage}/>}
+        {local && <div>{profile ? t("profileNumber",{id:profile}) : t("localTemp")}<b>{stats?.sent ?? 0}</b></div>}
+
         {selected?.pause && <p>{t(selected.pause.estimated ? "localPause":"retryTime",{time:new Date(selected.pause.until).toLocaleString()})}</p>}
-        {!requests && !tokensLeft && <p>{matching.length>1
+        {!local && !requests && !tokensLeft && <p>{matching.length>1
           ? (ru ? "Выбрано несколько ключей. Остатки по каждому доступны в статистике." : "Multiple keys selected. See usage for individual limits.")
           : (ru ? "Нет данных об остатке квоты." : "Remaining quota unavailable.")}</p>}
-        <button onClick={() => { setMenu(null); onLimits(); }}>{t("limits")} <ArrowRight size={14}/></button>
+        <button onClick={() => { setMenu(null); onLimits(); }}>{t("settings")} <ArrowRight size={14}/></button>
       </>}
     </section>}
   </div>;

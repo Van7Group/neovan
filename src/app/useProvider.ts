@@ -1,5 +1,5 @@
 import { useRef, useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { localCatalog, stopLocal } from "./localOpenCode";
+import { engineFailure, localCatalog, stopLocal } from "./localOpenCode";
 import { chatModels } from "./provider";
 import { recordTurn, type ProfileUsage } from "./profileUsage";
 import { ProviderStore, type Outcome } from "./providerStore";
@@ -16,41 +16,62 @@ export function useProvider(working: boolean) {
   const [localModels, setLocalModels] = useState<ReturnType<typeof chatModels>>([]);
   const [localChoice, setLocalChoice] = useState("");
   const [checkingLocal, setChecking] = useState(false);
-  const [localFailed, setFailed] = useState(false);
+  const [localFailed, setFailed] = useState<ReturnType<typeof engineFailure> | "localFailed">();
   const local = localModels.length > 0;
-  const [profile, setProfile] = useState(0);
+  const [profile, setProfile] = useState(() => {
+    const id = Number(localStorage.getItem("neovan.lastProfile"));
+    return Number.isInteger(id) && id > 0 && id <= 255 ? id : 0;
+  });
   const choices = useRef(new Map<number, string>());
-  const [usage, setUsage] = useState<Record<number, ProfileUsage>>({});
+  const [usage, setUsage] = useState<Record<number, ProfileUsage>>(() => {
+    try {
+      const rows: Record<string, ProfileUsage> = JSON.parse(localStorage.getItem("neovan.activity.v1") ?? "{}");
+      return Object.fromEntries(Object.entries(rows).filter(([id, row]) =>
+        /^\d+$/.test(id) && row && (["sent","completed","stopped","failed","limited"] as const).every(k =>
+          Number.isSafeInteger(rows[id][k]) && rows[id][k] >= 0)));
+    } catch { return {}; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem("neovan.activity.v1", JSON.stringify(usage)); } catch { /* in memory */ }
+  }, [usage]);
   const recordLocal = (model: string, outcome: Outcome) => {
     const at = Date.now();
     setUsage(old => ({...old, [profile]: recordTurn(old[profile], outcome, model, at)}));
   };
   const chooseLocal = (value: string) => {
     choices.current.set(profile, value);
+    try { localStorage.setItem("neovan.acpModel." + profile, value); } catch { /* in memory */ }
     setLocalChoice(value);
   };
   const toggleLocal = async (target: number) => {
     if (working || checkingLocal) return;
     if (local && profile === target) {
       stopLocal();
-      setFailed(false);
+      setFailed(undefined);
       setLocalModels([]);
       setLocalChoice("");
-      setProfile(0);
+      try { localStorage.removeItem("neovan.acpConnected"); } catch { /* in memory */ }
       return;
     }
     setChecking(true);
-    setFailed(false);
+    setFailed(undefined);
     try {
       const list = await localCatalog(target);
       if (!list.length) throw Error("empty");
       setProfile(target);
+      try { localStorage.setItem("neovan.lastProfile", String(target)); localStorage.setItem("neovan.acpConnected","1"); } catch { /* in memory */ }
       setLocalModels(list);
-      setLocalChoice((list.find(m => m.value === choices.current.get(target)) ?? list.find(m => m.id === "opencode/muse-ember-1.1-free") ?? list[0]).value);
-    } catch { setFailed(true); }
+      setLocalChoice((list.find(m => m.value === (choices.current.get(target) ?? localStorage.getItem("neovan.acpModel." + target))) ?? list.find(m => m.id === "opencode/muse-ember-1.1-free") ?? list[0]).value);
+    } catch (error) { setFailed(engineFailure(error) ?? "localFailed"); }
     finally { setChecking(false); }
   };
-  useEffect(() => local ? undefined : store.start(), [store, local]);
+  const restored = useRef(false);
+  useEffect(() => {
+    if (restored.current || localStorage.getItem("neovan.acpConnected") !== "1") return;
+    restored.current = true;
+    void toggleLocal(profile);
+  }, []);
+  useEffect(() => local || checkingLocal ? undefined : store.start(), [store, local, checkingLocal]);
   useEffect(() => {
     try {
       localStorage.setItem("neovan-model", choice);

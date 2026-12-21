@@ -2,6 +2,7 @@ export interface SessionItem {
   id: string;
   title: string;
   letter: string;
+  permission?: { scope: string; mode: "edits" | "autoaccept" };
 }
 
 export type ProjectIcon =
@@ -12,6 +13,7 @@ export type ProjectIcon =
   | "layers" | "compass" | "leaf" | "hammer" | "flask" | "heart";
 
 export interface ProjectItem {
+  pinned?: boolean;
   root?: string;
   id: string;
   name: string;

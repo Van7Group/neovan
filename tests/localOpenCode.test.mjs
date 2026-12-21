@@ -158,3 +158,19 @@ test("a generation error is never retried on another profile", async () => {
   assert.equal(await localChat(model,next,()=>{},()=>false,3,"current"),"localError");
   assert.equal(calls,2);
 });
+
+test("ACP distinguishes a timeout from a lost engine without replaying partial work", async () => {
+  for (const [error, expected] of [["timeout","engineTimeout"], ["exited","engineDisconnected"],
+    ["pipe","engineDisconnected"], ["rate_limited",429], ["closed","localError"]]) {
+    let calls = 0;
+    const shown = [];
+    native(async args => {
+      calls++;
+      args.stream.onmessage("partial");
+      throw error;
+    });
+    assert.equal(await localChat(model, history, value => shown.push(value), () => false), expected);
+    assert.equal(calls, 1);
+    assert.deepEqual(shown, ["partial"]);
+  }
+});

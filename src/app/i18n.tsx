@@ -1,15 +1,48 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 
-// UI language: English by default (open-source), Russian available.
+import { uk } from "./uk";
+import { ro } from "./ro";
 // The choice is stored on-device only (localStorage), like the theme.
-export type Lang = "en" | "ru";
+export type Lang = "en" | "ru" | "uk" | "ro";
 export const LANG_KEY = "neovan-lang";
 
 export function loadLang(): Lang {
-  return localStorage.getItem(LANG_KEY) === "ru" ? "ru" : "en";
+  const saved = localStorage.getItem(LANG_KEY);
+  return saved === "ru" || saved === "uk" || saved === "ro" ? saved : "en";
 }
 
 const en = {
+  askFirst: "Ask first",
+  askDesc: "Review data access, edits and commands.",
+  autoEdit: "Auto edits",
+  autoDesc: "Read and edit files automatically. Ask before commands.",
+  fullDesc: "Allow files and commands without prompts. Commands can change files outside this project with your privileges.",
+  teamHint: "Up to two agents read and edit their assigned files in parallel. The lead checks the result and asks before commands. Uses extra requests.",
+  accessNote: "Remembered for this chat, folder, profile and model. Automatic access sends tool results directly to the model.",
+  allowRead: "Allow project read?",
+  shareResult: "Share result with model?",
+  saveEdit: "Save changes?",
+  runCommand: "Run command?",
+  once: "Allow once",
+  share: "Share",
+  save: "Save",
+  run: "Run",
+  nativeNote: "OpenCode will send the tool result to the model. Permission applies once.",
+  shellNote: "PowerShell runs with your account permissions, including access outside the project.",
+  privateNote: "Check for private data and secrets before sharing.",
+  before: "Before",
+  after: "After",
+  blank: "(empty)",
+  stop: "Stop",
+  back: "Back",
+  apiKeys: "API keys",
+  acpActive: "ACP is active",
+  apiProvider: "API provider",
+  openFolder: "Open folder", reopenFolder: "Reopen folder", filesLabel: "Files",
+  allProfiles: "All profiles on this device", stops: "Stopped", quotaUnknown: "Local activity. OpenCode does not report remaining quota.",
+  context: "Context", estimatedTokens: "estimated tokens", windowSize: "Model window", you: "You", assistant: "Agent",
+  estimateNote: "Based on visible messages only. Excludes system instructions and hidden steps.", filterFiles: "Filter files",
+  pin: "Pin project", unpin: "Unpin project",
   newSession: "New session",
   confirmClearMessages: "Permanently clear all messages and Orchestrator reports?",
   confirmDeleteSession: "Permanently delete this session, its draft and Orchestrator reports?",
@@ -150,7 +183,7 @@ const en = {
   profileRateLimit: "OpenCode reported HTTP 429. Reset time unknown. No profile was switched.",
   localTitle: "Local OpenCode",
   localHint: "Applies to all chats. When you send, OpenCode receives the chat and attached text and may save the session.",
-  profileCreate: "New profile",
+  profileCreate: "Add account",
   profileName: "Profile name",
   profileLogin: "Sign in to OpenCode",
   profileWait: "Complete sign-in in the OpenCode terminal.",
@@ -159,7 +192,7 @@ const en = {
   profileError: "Could not update the profile. Check the name and local storage.",
   profileLoginError: "Sign-in was cancelled or failed. Try again.",
   localProfile: "OpenCode profile",
-  localTemp: "No account (temporary)",
+  localTemp: "Guest session",
   profileNumber: "Profile {id}",
   newKeyFor: "New {provider} key",
   localMain: "Main",
@@ -167,6 +200,9 @@ const en = {
   localActive: "Active profile: {profile}",
   localStart: "Connect OpenCode",
   localStop: "Disconnect OpenCode",
+  engineTimeout: "OpenCode did not respond in time.",
+  engineDisconnected: "Lost connection to the OpenCode engine.",
+  checkBeforeRetry: "The prompt was not resent. Check for changes in the project before retrying.",
   localFailed: "Could not load free models. Check the OpenCode engine and connection.",
   localReplyError: "OpenCode did not complete the reply. Check model availability. No retry was sent.",
   providersSub:
@@ -210,7 +246,7 @@ const ru: Strings = {
   profileRateLimit: "OpenCode сообщил об ограничении HTTP 429. Время сброса неизвестно. Профиль не менялся.",
   localTitle: "Локальный OpenCode",
   localHint: "Профиль действует во всех чатах. При отправке OpenCode получит переписку и текст вложений и может сохранить сессию.",
-  profileCreate: "Новый профиль",
+  profileCreate: "Добавить аккаунт",
   profileName: "Название профиля",
   profileLogin: "Войти в OpenCode",
   profileWait: "Завершите вход в окне терминала OpenCode.",
@@ -219,7 +255,7 @@ const ru: Strings = {
   profileError: "Не удалось обновить профиль. Проверьте название и доступ к диску.",
   profileLoginError: "Вход отменён или не удался. Попробуйте снова.",
   localProfile: "Профиль OpenCode",
-  localTemp: "Без аккаунта (временный)",
+  localTemp: "Гостевой сеанс",
   profileNumber: "Профиль {id}",
   newKeyFor: "Новый ключ {provider}",
   localMain: "Основной",
@@ -227,8 +263,42 @@ const ru: Strings = {
   localActive: "Активный профиль: {profile}",
   localStart: "Подключить OpenCode",
   localStop: "Отключить OpenCode",
+  engineTimeout: "OpenCode не ответил вовремя.",
+  engineDisconnected: "Потеряна связь с движком OpenCode.",
+  checkBeforeRetry: "Запрос не отправлялся повторно. Перед повтором проверьте изменения в проекте.",
   localFailed: "Не удалось загрузить бесплатные модели. Проверьте движок OpenCode и соединение.",
   localReplyError: "OpenCode не завершил ответ. Проверьте доступность модели. Повторный запрос не отправлялся.",
+  askFirst: "Спрашивать",
+  askDesc: "Проверять доступ к данным, правки и команды.",
+  autoEdit: "Автоправки",
+  autoDesc: "Читать и менять файлы автоматически. Спрашивать перед командами.",
+  fullDesc: "Файлы и команды без запросов. Команды могут менять данные за пределами проекта с вашими правами.",
+  teamHint: "До двух агентов параллельно читают и правят заявленные файлы. Основной агент проверит результат и запросит разрешение на команды. Расход лимита выше.",
+  accessNote: "Запоминается для этого чата, папки, профиля и модели. При автоматическом доступе результаты сразу передаются модели.",
+  allowRead: "Разрешить чтение проекта?",
+  shareResult: "Отправить результат модели?",
+  saveEdit: "Сохранить изменения?",
+  runCommand: "Выполнить команду?",
+  once: "Разрешить один раз",
+  share: "Отправить",
+  save: "Сохранить",
+  run: "Выполнить",
+  nativeNote: "OpenCode передаст результат инструмента модели. Разрешение действует один раз.",
+  shellNote: "PowerShell получит права вашей учётной записи, включая доступ вне проекта.",
+  privateNote: "Проверьте вывод на наличие личных данных и ключей.",
+  before: "Было",
+  after: "Станет",
+  blank: "(пусто)",
+  stop: "Остановить",
+  back: "Назад",
+  apiKeys: "Ключи API",
+  acpActive: "Активен ACP",
+  apiProvider: "Провайдер API",
+  openFolder: "Открыть папку", reopenFolder: "Открыть папку снова", filesLabel: "Файлы",
+  allProfiles: "Все профили на устройстве", stops: "Остановлено", quotaUnknown: "Статистика устройства. OpenCode не передал остаток квоты.",
+  context: "Контекст", estimatedTokens: "токенов по оценке", windowSize: "Окно модели", you: "Вы", assistant: "Агент",
+  estimateNote: "Оценка по видимым сообщениям без системных инструкций и скрытых шагов.", filterFiles: "Поиск в папке",
+  pin: "Закрепить проект", unpin: "Открепить проект",
   newSession: "Новая сессия",
   confirmClearMessages: "Удалить все сообщения и отчёты Orchestrator без возможности восстановления?",
   confirmDeleteSession: "Удалить сессию, черновик и отчёты Orchestrator без возможности восстановления?",
@@ -386,7 +456,7 @@ const ru: Strings = {
   sessionsCount: "{count} сессий",
   about: "О программе",
   aboutSub:
-    "NeoVan — настольный чат с открытым исходным кодом. Темы и часть токенов оформления взяты из MIT-проекта anomalyco/opencode (см. scripts/gen-themes.py).",
+    "NeoVan представляет собой настольный чат с открытым исходным кодом. Темы и часть токенов оформления взяты из MIT-проекта anomalyco/opencode (см. scripts/gen-themes.py).",
   version: "Версия",
   updates: "Обновления",
   checkUpdates: "Проверить обновления",
@@ -401,7 +471,7 @@ const ru: Strings = {
   themesValue: "{count} палитр, светлые и тёмные",
 };
 
-const DICTS: Record<Lang, Strings> = { en, ru };
+const DICTS: Record<Lang, Strings> = { en, ru, uk, ro };
 
 interface LangContextValue {
   lang: Lang;

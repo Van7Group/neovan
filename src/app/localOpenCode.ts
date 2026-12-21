@@ -26,6 +26,12 @@ interface Tool {
 
 type Event = string | { permission: number; tool: Tool } | { finished: string; status: string };
 
+export function engineFailure(error: unknown): "engineTimeout" | "engineDisconnected" | undefined {
+  if (error === "timeout") return "engineTimeout";
+  if (error === "exited" || error === "pipe") return "engineDisconnected";
+  return undefined;
+}
+
 export async function localCatalog(profile = 0): Promise<ReturnType<typeof chatModels>> {
   cursor = undefined;
   const rows = await invoke<{ id: string; name: string }[]>("local_opencode", {
@@ -113,7 +119,7 @@ export async function localChat(id: string, history: ChatMessage[], display: (te
     return "ok";
   } catch (error) {
     if (stopped() || error === "denied") return "cancelled";
-    return error === "rate_limited" ? 429 : "localError";
+    return error === "rate_limited" ? 429 : engineFailure(error) ?? "localError";
   } finally {
     closed = true;
     project?.close();

@@ -170,8 +170,7 @@ function Shell() {
         }
         if (current.root !== root) {
           if (provider.local) stopLocal();
-          setGrant(undefined);
-          setProjects(ps => ps.map(p => p.id === target ? { ...p, root } : p));
+          setProjects(ps => ps.map(p => p.id === target ? { ...p, root, sessions: p.sessions.map(s => ({ ...s, permission: undefined })) } : p));
         }
         openSession(current, current.id === activeProjectId ? activeSessionId : current.sessions[0].id);
       } else if (project) {
@@ -302,10 +301,19 @@ function Shell() {
   const agent = selectedAgent === "Orchestrator" && (!root || !provider.local) ? "Build" : selectedAgent;
   const scope = JSON.stringify([activeSessionId, root, connected, agent, provider.local, provider.profile,
     provider.selected?.value, provider.keyId]);
-  const [grant, setGrant] = useState<{ scope: string; mode: PermissionMode }>();
-  const access = grant?.scope === scope ? grant.mode : "prompt";
+  const permissionScope = JSON.stringify([root, agent, provider.local, provider.local ? provider.profile : null,
+    provider.selected?.value, provider.local ? null : provider.keyId]);
+  const saved = activeProject?.sessions.find(s => s.id === activeSessionId)?.permission;
+  const access = saved?.scope === permissionScope && (saved.mode === "edits" || saved.mode === "autoaccept")
+    ? saved.mode : "prompt";
+  const chooseAccess = (mode: PermissionMode) => {
+    setProjects(ps => ps.map(p => p.id !== activeProjectId ? p : { ...p,
+      sessions: p.sessions.map(s => s.id !== activeSessionId ? s : { ...s,
+        permission: mode === "prompt" ? undefined : {scope: permissionScope, mode} })
+    }));
+  };
   const currentScope = useRef(scope);
-  useEffect(() => { currentScope.current = scope; setGrant(undefined); }, [scope]);
+  useEffect(() => { currentScope.current = scope; }, [scope]);
   const activeTitle =
     activeProject?.sessions.find((s) => s.id === activeSessionId)?.title ?? t("sessionFallback");
   const blocks = blocksBySession[activeSessionId] ?? [];
@@ -316,7 +324,8 @@ function Shell() {
   );
 
 
-  const meters = { provider, tokens: contextTokens, messages: blocks.length, onLimits: () => setSettingsPage("limits") };
+  const userChars = blocks.reduce((sum,b) => sum + (b.type === "user" ? b.text.length : 0), 0);
+  const meters = { provider, userTokens: Math.min(contextTokens, Math.round(userChars / 4)), tokens: contextTokens, messages: blocks.length, onLimits: () => setSettingsPage("limits") };
   const setLastAssistantText = (sid: string, value: string) => {
     setBlocksBySession((m) => {
       const arr = [...(m[sid] ?? [])];
@@ -408,6 +417,7 @@ function Shell() {
             time: new Date(result.until).toLocaleString(lang === "ru" ? "ru-RU" : "en-US"),
           })
           : provider.local && result === 429 ? t("profileRateLimit")
+          : result === "engineTimeout" || result === "engineDisconnected" ? t(result) + " " + t("checkBeforeRetry")
           : result === "localError" ? t("localReplyError")
           : result === 403 ? t("deniedModel")
           : result === 401 ? t("invalidKey")
@@ -477,7 +487,7 @@ function Shell() {
 
   const clearSessionById = (sid: string) => {
     if (working && workingSession.current === sid) return;
-    if (sid === activeSessionId) setGrant(undefined);
+    setProjects(ps => ps.map(p => ({ ...p, sessions: p.sessions.map(s => s.id === sid ? { ...s, permission: undefined } : s) })));
     setRuns(prev => prev.filter(run => run.sid !== sid));
     if (provider.local && !working && sid === activeSessionId) stopLocal();
     setBlocksBySession((m) => {
@@ -523,7 +533,6 @@ function Shell() {
     const next = removeProject({projects, activeProjectId, activeSessionId, blocksBySession, drafts, runs}, removing.id);
     if (removing.id === activeProjectId) {
       if (provider.local && !working) stopLocal();
-      setGrant(undefined);
       setPanelOpen(false);
     }
     setGranted(prev => prev.filter(path => path !== removing.root));
@@ -583,6 +592,7 @@ function Shell() {
       <Sidebar
         projects={projects}
         activeSessionId={activeSessionId}
+        onPin={id => setProjects(ps => ps.map(p => p.id === id ? {...p, pinned: !p.pinned} : p))}
         onPickFolder={isTauri() ? () => pickFolder() : undefined}
         onCreateProject={createProject}
         onNewSession={newSession}
@@ -623,10 +633,10 @@ function Shell() {
               {root && <div className="folder-status">
                 <span className="project-path" title={root}>{root}</span>
                 {!connected && <button className="set-btn" onClick={() => pickFolder(activeProjectId)}>
-                  {lang === "ru" ? "Открыть папку снова" : "Reopen folder"}
+                  {t("reopenFolder")}
                 </button>}
                 {connected && <button className="set-btn" onClick={() => setPanelOpen(v => !v)}>
-                  {lang === "ru" ? "Файлы" : "Files"}
+                  {t("filesLabel")}
                 </button>}
               </div>}
               {archiveLimited && !saveFailed && <div className="update-banner" role="alert">
@@ -652,11 +662,12 @@ function Shell() {
               }}>{lang === "ru" ? "Остановить после текущей операции" : "Stop after current operation"}</button>}
               <Composer
                 key={activeSessionId}
+                previous={blocks.slice().reverse().find(b => b.type === "user")?.text ?? ""}
                 draft={drafts[activeSessionId] ?? ""}
                 setDraft={setDraft}
                 projectOpen={!!root}
                 access={access}
-                onAccessChange={mode => setGrant({ scope, mode })}
+                onAccessChange={chooseAccess}
                 agent={agent}
                 provider={provider}
                 busy={working || updates.installing}
@@ -679,7 +690,7 @@ function Shell() {
                 {chatRuns.length > 0 && <TeamPanel key={chatRuns[0].id} runs={chatRuns} />}
                 {root && connected && <FileBrowser key={root} root={root} revision={revision} />}
                 {!connected && isTauri() && <button className="set-btn panel-folder" onClick={() => pickFolder(activeProjectId || undefined)}>
-                  {activeProject && !root ? t("assignFolder") : lang === "ru" ? "Открыть папку" : "Open folder"}
+                  {activeProject && !root ? t("assignFolder") : t("openFolder")}
                 </button>}
               </aside>
             )}
