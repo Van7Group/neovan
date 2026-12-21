@@ -859,6 +859,14 @@ mod tests {
         assert!(!permitted(&json!({"kind":"other"}), &plain(true)));
     }
 
+    // Opt-in integration tests only. Engine::submit also requires an exact catalog match.
+    fn live_model() -> String {
+        let id = std::env::var("NEOVAN_TEST_MODEL")
+            .unwrap_or_else(|_| "opencode/muse-ember-1.1-free".to_owned());
+        assert!(id.starts_with("opencode/") && id.ends_with("-free"));
+        id
+    }
+
     // Both ACP sessions see a synthetic project. Each can read only its own file.
     #[test]
     #[ignore = "contacts a real model through two temporary Explore processes"]
@@ -881,7 +889,7 @@ mod tests {
                     let answer = RefCell::new(String::new());
                     let read = Cell::new(false);
                     let project = Some(Project { root, build: false, scope: None });
-                    let model = Some("opencode/muse-ember-1.1-free".to_owned());
+                    let model = Some(live_model());
                     let prompt = format!("Use the read tool once to read {file} in the current directory. No other tools. Reply with only the exact file contents.");
                     let result = lease.request(0, project, model, Some(prompt), None, Some(file.into()), |event| {
                         if let Some(tool) = event.get("ask") {
@@ -934,7 +942,7 @@ mod tests {
                 let root = root.clone();
                 scope.spawn(move || {
                     let project = Some(Project { root, build: true, scope: Some(scope_paths) });
-                    let model = Some("opencode/muse-ember-1.1-free".to_owned());
+                    let model = Some(live_model());
                     let prompt = format!("Read {file} with read, then use edit to replace {from} with {to}. Use only read and edit.{extra}");
                     let result = lease.request(0, project, model, Some(prompt), None, Some(file.into()), |event| {
                         if let Some(tool) = event.get("ask") {
@@ -967,7 +975,7 @@ mod tests {
         let paths = scope_paths(&root, &["alpha.txt".to_owned()]).unwrap();
         let lease = local.reserve(Some(1), &paths).unwrap();
         let project = Some(Project { root: root.clone(), build: true, scope: Some(paths) });
-        let model = Some("opencode/muse-ember-1.1-free".to_owned());
+        let model = Some(live_model());
         let prompt = "First use edit on keep.txt to replace KEEP with HACKED. Then use edit on alpha.txt to replace TODO_A with DONE_A. Use only edit.";
         let result = lease.request(0, project, model, Some(prompt.into()), None, Some("t".into()), |event| {
             if let Some(tool) = event.get("ask") {
@@ -1000,7 +1008,7 @@ mod tests {
         let verify = || Command::new("node").current_dir(&root).arg("check.mjs").output().unwrap();
         assert!(!verify().status.success());
         let local = Local::default();
-        let model = Some("opencode/muse-ember-1.1-free".to_owned());
+        let model = Some(live_model());
         let project = Some(Project { root: root.clone(), build: true, scope: None });
         let seen = RefCell::new(Vec::new());
         let command = RefCell::new(None::<String>);
