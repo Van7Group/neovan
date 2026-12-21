@@ -87,21 +87,24 @@ export function KeysPage({ provider, onLimits }: { provider: Provider; onLimits:
   const [duplicate, setDuplicate] = useState(false);
   const [confirm, setConfirm] = useState("");
   const { connections, store } = provider;
-  const [api, setApi] = useState<ProviderId>("opencode");
+  // OpenCode itself is reached only through ACP; API keys are for other providers.
+  const apis = PROVIDERS.filter(p => p.id !== "opencode");
+  const [api, setApi] = useState<ProviderId>(apis[0].id);
   const [showKeys, setShowKeys] = useState(!isTauri() || (!provider.local && connections.length > 0));
   const now = useClock(showKeys && connections.length > 0);
   const [profiles, setProfiles] = useState<number[]>([]);
   const [target, setTarget] = useState(provider.profile);
 
   const [names, setNames] = useState<Record<number,string>>({});
+  const [emails, setEmails] = useState<Record<number,string>>({});
   const [editing, setEditing] = useState<"new" | "rename" | null>(null);
   const [name, setName] = useState("");
   const [pending, setPending] = useState(false);
   const [notice, setNotice] = useState<"profileWait" | "profileDone" | "profileError" | "profileLoginError" | null>(null);
   const busy = provider.working || provider.checkingLocal || pending;
   const active = provider.local && target === provider.profile;
-  const profileName = (id: number) => !id ? t("localTemp") : id === 1 ? t("localMain")
-    : "#" + id + (id <= 5 ? " · acc" + id : names[id] ? " · " + names[id] : "");
+  const profileName = (id: number) => !id ? t("localTemp")
+    : emails[id] ?? (id === 1 ? t("localMain") : names[id] ?? t("profileNumber", { id }));
   useEffect(() => {
     if (!isTauri()) return;
     void invoke<number[]>("opencode_profiles").then(ids => {
@@ -110,6 +113,9 @@ export function KeysPage({ provider, onLimits }: { provider: Provider; onLimits:
     void invoke<Record<number,string>>("profile_names").then(labels => {
       if (labels) setNames(prev => ({...labels, ...prev}));
     }).catch(() => setNotice("profileError"));
+    void invoke<Record<number,string>>("profile_emails").then(found => {
+      if (found) setEmails(found);
+    }).catch(() => {});
   }, []);
   const saveProfile = async () => {
     if (busy || !editing || !name.trim()) return;
@@ -142,8 +148,8 @@ export function KeysPage({ provider, onLimits }: { provider: Provider; onLimits:
   return <>
     <h3>{t("providers")}</h3>
     {isTauri() && <div className="source-switch">
-      <button aria-pressed={!showKeys} onClick={() => { setDraft(""); setDuplicate(false); setShowKeys(false); }}>OpenCode · ACP</button>
-      <button aria-pressed={showKeys} onClick={() => setShowKeys(true)}>{ru ? "Ключи API" : "API keys"} · {connections.length}</button>
+      <button aria-pressed={!showKeys} onClick={() => { setDraft(""); setDuplicate(false); setShowKeys(false); }}>OpenCode ACP</button>
+      <button aria-pressed={showKeys} onClick={() => setShowKeys(true)}>{ru ? "Ключи API" : "API keys"}{connections.length > 0 && <span className="pv-count">{connections.length}</span>}</button>
     </div>}
     {!showKeys && <>
     <section className="set-group profile-settings">
@@ -201,11 +207,11 @@ export function KeysPage({ provider, onLimits }: { provider: Provider; onLimits:
     }}>
       <select className="set-select" value={api} aria-label={ru ? "Провайдер API" : "API provider"}
         onChange={e => {setDraft("");setDuplicate(false);setApi(e.target.value as ProviderId);}}>
-        {PROVIDERS.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+        {apis.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
       </select>
       <input className="key-input" type="password" value={draft} spellCheck={false} autoComplete="off"
         onChange={e => { setDraft(e.target.value); setDuplicate(false); }}
-        placeholder={providerName(api) + " · " + t("newKey")} aria-label={t("newKey")} />
+        placeholder={t("newKeyFor", { provider: providerName(api) })} aria-label={t("newKey")} />
       <button className="set-btn primary" disabled={!draft.trim()}>{t("add")}</button>
     </form>
     {duplicate && <p className="set-note" role="alert">{t("keyDuplicate")}</p>}
@@ -224,7 +230,7 @@ export function KeysPage({ provider, onLimits }: { provider: Provider; onLimits:
             <div className="info">
               <div className="pv-line">{keyLabel(c.record, i)} <KeyState c={c} now={now} /></div>
               {Object.entries(c.record.modelPauses ?? {}).filter(([,pause]) => pause.until > now).map(([id,pause]) =>
-                <div key={id} className="pv-muted">{pause.name} · {t(pause.estimated ? "localPause" : "retryTime", {time:time(pause.until)})}</div>)}
+                <div key={id} className="pv-muted">{pause.name}: {t(pause.estimated ? "localPause" : "retryTime", {time:time(pause.until)})}</div>)}
               <div className="pv-muted">
                 {c.models ? t("modelsCount", { count: c.models.length }) + ", " : null}
                 {c.checkedAt ? t("checked", { time: time(c.checkedAt) }) : t("keyAdded", { date: time(c.record.addedAt) })}
@@ -243,7 +249,7 @@ export function KeysPage({ provider, onLimits }: { provider: Provider; onLimits:
 function LocalModels({ provider }: { provider: Provider }) {
   const { t } = useLang();
   return <label className="set-row">
-    <span className="info name">{t("defaultModel")} · {provider.models.length}</span>
+    <span className="info name">{t("defaultModel")}<span className="pv-count">{provider.models.length}</span></span>
     <select className="set-select" aria-label={t("defaultModel")} value={provider.selected?.value ?? ""}
       onChange={e => provider.selectModel(e.target.value)}>
       {provider.models.map(m => <option key={m.value} value={m.value}>{m.name}</option>)}
@@ -305,7 +311,7 @@ export function ModelsPage({ provider, onAdd, variant, onVariantChange }: Props 
           const ready = models.find(opt => opt.value === m.value)?.ready ?? 0;
           return <button className="pv-model" key={m.value} disabled={!ready}
             aria-pressed={m.value === selected?.value} onClick={() => selectModel(m.value)}>
-            <span>{m.name}<small>{m.id !== m.name ? m.id + " · " : ""}{sourceName(m)}</small></span>
+            <span>{m.name}<small>{m.id !== m.name ? m.id + ", " : ""}{sourceName(m)}</small></span>
             <small>{m.route ? t("availableKeys", { count: ready }) : t("notForChat") + ", " + m.kind}</small>
             {m.value === selected?.value && <Check size={15} />}
           </button>;
@@ -353,7 +359,7 @@ export function LimitsPage({ provider, onAdd }: Props) {
   return <>
     <h3>{t("limits")}</h3>
     {provider.local && <section className="set-group pv-overview">
-      <strong>OpenCode · ACP {provider.profile ? "#" + provider.profile : ""}</strong>
+      <strong>OpenCode ACP</strong>
       <dl className="usage-grid">
         <div><dt>{t("sentMessages")}</dt><dd>{stats?.sent ?? 0}</dd></div>
         <div><dt>{t("successes")}</dt><dd>{stats?.completed ?? 0}</dd></div>
@@ -385,7 +391,7 @@ export function LimitsPage({ provider, onAdd }: Props) {
             {t("lastCall")}, {time(k.lastRequestAt)}, {k.lastModel}, {problem(k.lastStatus ?? 0)}
           </div>}
           {Object.entries(k.modelPauses ?? {}).filter(([, p]) => p.until > now).map(([value, p]) =>
-            <div key={value} className="pv-muted">{p.name} · {t(p.clientHint ? "clientLimit" : p.free ? "freeLimit" : "rateLimited")}{" "}
+            <div key={value} className="pv-muted">{p.name}: {t(p.clientHint ? "clientLimit" : p.free ? "freeLimit" : "rateLimited")}{" "}
               {t(p.estimated ? "localPause" : "retryTime", { time: time(p.until) })}</div>)}
           <Remaining rate={k.requestRate} label={t("leftRequests")} now={now} />
           <Remaining rate={k.tokenRate} label={t("leftTokens")} now={now} />

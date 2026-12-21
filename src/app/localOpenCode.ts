@@ -32,13 +32,13 @@ export async function localCatalog(profile = 0): Promise<ReturnType<typeof chatM
     profile, model: null, prompt: null, stream: new Channel<Event>(),
   });
   return rows.map(({ id, name }) => ({
-    id, name, value: "acp:" + id, kind: "chat", provider: profile ? `OpenCode · ACP #${profile}` : "OpenCode · ACP", ready: 1,
+    id, name, value: "acp:" + id, kind: "chat", provider: "OpenCode ACP", ready: 1,
   }));
 }
 
 function preview(tool: Tool): Approval {
   const input = tool.rawInput;
-  const label = tool.kind + " · " + (input.path || tool.title || tool.toolCallId);
+  const label = tool.kind + ": " + (input.path || tool.title || tool.toolCallId);
   if (tool.kind === "execute") {
     return { kind: "run", label: input.cwd || "PowerShell", text: input.command!, native: true };
   }

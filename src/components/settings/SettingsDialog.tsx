@@ -308,7 +308,7 @@ export default function SettingsDialog({
                         {onAssignFolder && <button className="set-btn" onClick={() => onAssignFolder(p.id)}>{t(p.root ? "changeFolder" : "assignFolder")}</button>}
                         <button className="set-btn" onClick={() => setEditingProject(p.id)}>{t("rename")}</button>
                         <button className="set-btn" onClick={() => onOpenProject(p)}>{t("openProject")}</button>
-                        <button className="pv-icon" title={t("removeProject")} aria-label={t("removeProject") + " · " + p.name}
+                        <button className="pv-icon" title={t("removeProject")} aria-label={t("removeProject") + " " + p.name}
                           onClick={() => onRemoveProject(p.id)}><Trash2 size={15} /></button>
                       </Row>
                     ))}

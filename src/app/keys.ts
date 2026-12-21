@@ -29,10 +29,11 @@ export interface KeyRecord {
   lastStatus?: number;
 }
 
-const STORAGE_KEY = "neovan.keys.opencode.v1";
-// Earlier builds send every entry in STORAGE_KEY to OpenCode. Keep other keys out on downgrade.
+// OpenCode is reached only through the bundled ACP engine. Direct OpenCode keys from
+// earlier builds are discarded: they were rate limited for third-party clients.
+const LEGACY_KEYS = ["neovan.keys.opencode.v1", "neovan.keys.opencode.ptr"];
+const PTR_KEY = "neovan.keys.direct.ptr";
 const DIRECT_KEY = "neovan.keys.direct.v1";
-const PTR_KEY = "neovan.keys.opencode.ptr";
 
 export function loadKeys(): KeyRecord[] {
   try {
@@ -42,12 +43,10 @@ export function loadKeys(): KeyRecord[] {
         return Array.isArray(parsed) ? parsed : [];
       } catch { return []; }
     };
-    const parsed = [
-      ...read(STORAGE_KEY).filter(k => !k?.provider || k.provider === "opencode"),
-      ...read(DIRECT_KEY).filter(k => k?.provider && k.provider !== "opencode"),
-    ];
+    for (const key of LEGACY_KEYS) localStorage.removeItem(key);
+    const parsed = read(DIRECT_KEY).filter(k => k?.provider && k.provider !== "opencode");
     const keys = parsed.filter((k) => typeof k?.secret === "string" && k.secret
-      && (k.provider === undefined || PROVIDERS.some(p => p.id === k.provider)));
+      && PROVIDERS.some(p => p.id === k.provider));
     if (!keys.some(k => !k.id || "cost" in k || "allowance" in k)) return keys;
     const migrated = keys.map(k => {
       const { cost, allowance, ...record } = k as KeyRecord & { cost?: unknown; allowance?: unknown };
@@ -62,9 +61,7 @@ export function loadKeys(): KeyRecord[] {
 
 export function saveKeys(keys: KeyRecord[]): boolean {
   try {
-    const direct = keys.filter(k => k.provider && k.provider !== "opencode");
-    if (direct.length || localStorage.getItem(DIRECT_KEY)) localStorage.setItem(DIRECT_KEY, JSON.stringify(direct));
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(keys.filter(k => !k.provider || k.provider === "opencode")));
+    localStorage.setItem(DIRECT_KEY, JSON.stringify(keys.filter(k => k.provider && k.provider !== "opencode")));
     return true;
   } catch {
     return false;

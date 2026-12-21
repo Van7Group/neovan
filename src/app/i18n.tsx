@@ -64,11 +64,11 @@ const en = {
   copy: "Copy",
   changed: "Changed",
   filesWord: "files",
-  updateAvailable: "A new version of NeoVan is available — {version}",
+  updateAvailable: "A new version of NeoVan is available: {version}",
   openRelease: "Open release",
   addKeyFirst:
     "Connect a provider in Settings to start chatting.",
-  emptyResponse: "— empty response from the model.",
+  emptyResponse: "Empty response from the model.",
   providerHttpError:
     "The provider returned HTTP {status}. Check the model and keys in settings.",
   keysUnavailable:
@@ -159,8 +159,10 @@ const en = {
   profileError: "Could not update the profile. Check the name and local storage.",
   profileLoginError: "Sign-in was cancelled or failed. Try again.",
   localProfile: "OpenCode profile",
-  localTemp: "Temporary · no account",
-  localMain: "#1 · Main",
+  localTemp: "No account (temporary)",
+  profileNumber: "Profile {id}",
+  newKeyFor: "New {provider} key",
+  localMain: "Main",
   localSwitch: "Switch profile",
   localActive: "Active profile: {profile}",
   localStart: "Connect OpenCode",
@@ -199,7 +201,7 @@ const en = {
   updateCheckFailed: "Couldn't check ({message})",
   interfaceRow: "Interface",
   themesRow: "Themes",
-  themesValue: "{count} palettes · Light and dark",
+  themesValue: "{count} palettes, light and dark",
 };
 
 type Strings = typeof en;
@@ -217,8 +219,10 @@ const ru: Strings = {
   profileError: "Не удалось обновить профиль. Проверьте название и доступ к диску.",
   profileLoginError: "Вход отменён или не удался. Попробуйте снова.",
   localProfile: "Профиль OpenCode",
-  localTemp: "Временный · без аккаунта",
-  localMain: "#1 · Основной",
+  localTemp: "Без аккаунта (временный)",
+  profileNumber: "Профиль {id}",
+  newKeyFor: "Новый ключ {provider}",
+  localMain: "Основной",
   localSwitch: "Сменить профиль",
   localActive: "Активный профиль: {profile}",
   localStart: "Подключить OpenCode",
@@ -279,11 +283,11 @@ const ru: Strings = {
   copy: "Копировать",
   changed: "Изменено",
   filesWord: "файлов",
-  updateAvailable: "Доступна новая версия NeoVan — {version}",
+  updateAvailable: "Доступна новая версия NeoVan: {version}",
   openRelease: "Открыть релиз",
   addKeyFirst:
     "Подключите провайдера в настройках чата.",
-  emptyResponse: "— пустой ответ от модели.",
+  emptyResponse: "Пустой ответ от модели.",
   providerHttpError:
     "Провайдер вернул ошибку HTTP {status}. Проверьте модель и ключи в настройках.",
   keysUnavailable:
@@ -394,7 +398,7 @@ const ru: Strings = {
   updateCheckFailed: "Не удалось проверить ({message})",
   interfaceRow: "Интерфейс",
   themesRow: "Темы",
-  themesValue: "{count} палитр · Светлые и тёмные",
+  themesValue: "{count} палитр, светлые и тёмные",
 };
 
 const DICTS: Record<Lang, Strings> = { en, ru };

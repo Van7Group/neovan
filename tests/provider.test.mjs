@@ -19,7 +19,10 @@ const list = (base_url, id = "shared", protocol = "chat-completions") => ({
 const catalog = { opencode: list(standard), "opencode-go": list(go) };
 const time = Date.parse("2030-01-01T00:00Z");
 const memory = new Map();
-const saved = "neovan.keys.opencode.v1";
+const legacy = "neovan.keys.opencode.v1";
+const saved = "neovan.keys.direct.v1";
+const routed = {data:[{id:"a/b"}]};
+const direct = record => ({provider:"openrouter", ...record});
 let store;
 const rows = () => store.snapshot().connections;
 const wait = async () => {
@@ -34,7 +37,7 @@ const reply = () => Response.json({
 }, { headers: { "x-ratelimit-remaining-requests": "0", "x-ratelimit-limit-requests": "10" } });
 beforeEach(() => {
   memory.clear();
-  globalThis.localStorage = { getItem: key => memory.get(key), setItem: (k, v) => memory.set(k, v) };
+  globalThis.localStorage = { getItem: key => memory.get(key), setItem: (k, v) => memory.set(k, v), removeItem: k => memory.delete(k) };
   globalThis.fetch = async () => { throw Error("Unexpected request"); };
   store = new ProviderStore();
 });
@@ -70,7 +73,7 @@ test("rate headers preserve zero, retry seconds and dates", () => {
 });
 
 test("migration removes previously saved billing fields without losing request counts", () => {
-  memory.set(saved,JSON.stringify([{id:"example",secret:"fixture",requests:7,cost:2,allowance:3}]));
+  memory.set(saved,JSON.stringify([direct({id:"example",secret:"fixture",requests:7,cost:2,allowance:3})]));
   store = new ProviderStore();
   assert.equal(rows()[0].record.requests,7);
   assert.equal("cost" in rows()[0].record,false);
@@ -78,12 +81,12 @@ test("migration removes previously saved billing fields without losing request c
 });
 
 test("legacy settings migrate, a valid catalog restores access, denied listings clear stale entries", async () => {
-  memory.set(saved,JSON.stringify([{secret:"fixture",addedAt:1,disabled:true,requests:9,cooldownUntil:0}]));
+  memory.set(saved,JSON.stringify([direct({secret:"fixture",addedAt:1,disabled:true,requests:9,cooldownUntil:0})]));
   store = new ProviderStore();
   const id = rows()[0].record.id;
   assert.ok(id);
   assert.equal(new ProviderStore().snapshot().connections[0].record.id,id);
-  globalThis.fetch = async () => Response.json({opencode:list(standard)});
+  globalThis.fetch = async () => Response.json(routed);
   store.refresh(); await wait();
   assert.equal(rows()[0].record.disabled,false);
   assert.equal(rows()[0].record.requests,9);
@@ -98,9 +101,9 @@ test("legacy settings migrate, a valid catalog restores access, denied listings 
 });
 
 test("catalog checks do not count as chat attempts and retain data on network failures", async () => {
-  globalThis.fetch = async () => Response.json(catalog);
-  assert.ok(store.add("fixture"));
-  assert.equal(store.add("fixture"), false);
+  globalThis.fetch = async () => Response.json({data:[{id:"a/b"},{id:"c/d"}]});
+  assert.ok(store.add("fixture","openrouter"));
+  assert.equal(store.add("fixture","openrouter"), false);
   await wait();
   globalThis.fetch = async () => { throw Error("offline"); };
   store.refresh(); await wait();
@@ -113,47 +116,15 @@ test("catalog checks do not count as chat attempts and retain data on network fa
 test("deletion while catalog is in flight never restores an old key", async () => {
   let done;
   globalThis.fetch = () => new Promise(resolve => { done = resolve; });
-  store.add("first");
+  store.add("first","openrouter");
   store.remove(rows()[0].record.id);
-  globalThis.fetch = async () => Response.json({opencode:list(standard, "second")});
-  store.add("second");
-  done(Response.json(catalog));
+  globalThis.fetch = async () => Response.json({data:[{id:"x/second"}]});
+  store.add("second","openrouter");
+  done(Response.json(routed));
   await wait();
   assert.equal(rows().length,1);
-  assert.equal(rows()[0].models[0].id,"second");
+  assert.equal(rows()[0].models[0].id,"x/second");
   assert.equal(JSON.parse(memory.get(saved)).length,1);
-});
-
-test("Auto stops on a client restriction across seven keys, isolates routes and restores the pause", async () => {
-  let posts = 0;
-  globalThis.fetch = async url => {
-    if (url === CATALOG) return Response.json(catalog);
-    posts++;
-    return posts === 1 ? Response.json({error:{name:"RateLimit.FreeUsageLimitError",message:"Free models work in OpenCode (https://opencode.ai)"}},
-      {status:429,headers:{"retry-after":"3600"}}) : reply();
-  };
-  for (let i = 0; i < 7; i++) store.add("fixture-" + i);
-  await wait();
-  const [a,b] = rows()[0].models;
-  const send = (value, id = "") => store.chat("s", value, id, [], () => {});
-  const pause = await send(a.value);
-  assert.equal(pause.clientHint,true);
-  assert.ok(pause.until > Date.now() + 3500000);
-  store = new ProviderStore();
-  store.refresh();
-  await wait();
-  assert.deepEqual(await send(a.value),pause);
-  assert.deepEqual(await send(a.value,rows()[0].record.id),pause);
-  assert.equal(posts,1);
-  assert.deepEqual(rows().map(c=>c.record.requests),[1,0,0,0,0,0,0]);
-  assert.equal(rows()[0].record.limited,1);
-  assert.equal(rows()[0].record.cooldownUntil,0);
-  assert.deepEqual(chatModels(rows(),Date.now()).map(m=>m.ready),[0,7]);
-  assert.deepEqual(chatModels(rows(),pause.until).map(m=>m.ready),[7,7]);
-  assert.equal(await send(b.value,rows()[0].record.id),"ok");
-  const r = new ProviderStore().snapshot().connections[0].record;
-  assert.deepEqual([r.messages,r.requests,r.input,r.output,r.requestRate.remaining,r.successes],[2,2,4,5,0,1]);
-  assert.equal(r.modelPauses[a.value].until,pause.until);
 });
 
 test("ordinary 429 leaves six other keys available without replaying the message", async () => {
@@ -197,20 +168,6 @@ test("agent steps count as separate attempts but one message for the first key",
     assert.equal(await store.chat("s",rows()[0].models[0].value,"",[],()=>{},first),"ok");
   }
   assert.deepEqual(rows().map(c=>[c.record.messages,c.record.requests]),[[1,1],[0,1]]);
-});
-
-test("legacy 429 migrates only to the unique matching model", async () => {
-  memory.set(saved,JSON.stringify([{id:"id",secret:"fixture",requests:7,lastStatus:429,
-    cooldownUntil:Date.now()+60000,lastModel:"shared"}]));
-  store = new ProviderStore();
-  globalThis.fetch = async () => Response.json({opencode:{models:{
-    ...list(standard).models,...list(standard,"other").models,
-  }}});
-  store.refresh();
-  await wait();
-  assert.deepEqual(chatModels(rows(),Date.now()).map(m=>[m.id,m.ready]),[["other",1],["shared",0]]);
-  assert.equal(rows()[0].record.requests,7);
-  assert.equal(rows()[0].record.messages,undefined);
 });
 
 test("discovery and chat only call catalog and chat endpoints, honoring the selected key", async () => {
@@ -336,7 +293,7 @@ test("OpenAI, Groq and OpenRouter isolate catalogs, credentials, requests and ef
   for (const [provider] of targets) store.add("fixture-" + provider, provider);
   await wait();
   assert.equal(calls.length,3);
-  assert.deepEqual(JSON.parse(memory.get(saved)), [], "older OpenCode-only builds must not see third-party keys");
+  assert.equal(memory.get(legacy), undefined, "older OpenCode-only builds must not see third-party keys");
   const options = chatModels(rows(),Date.now());
   assert.equal(options.length,3);
   assert.equal(new Set(options.map(m=>m.value)).size,3);
@@ -371,6 +328,13 @@ test("unknown or cross-provider endpoints are denied and non-chat models are not
   assert.equal(store.add("fixture","other"),false);
   memory.set(saved,JSON.stringify([{secret:"fixture",provider:"other"}]));
   assert.equal(new ProviderStore().snapshot().connections.length,0);
+  // Direct OpenCode keys from earlier builds are dropped, never loaded.
+  memory.set(legacy,JSON.stringify([{secret:"fixture"}]));
+  memory.set("neovan.keys.opencode.ptr","3");
+  memory.set(saved,JSON.stringify([{secret:"fixture",provider:"opencode"}]));
+  assert.equal(new ProviderStore().snapshot().connections.length,0);
+  assert.equal(memory.has(legacy),false);
+  assert.equal(memory.has("neovan.keys.opencode.ptr"),false);
   for (const [provider,model] of [
     ["openai",{id:"text-embedding-3-small"}], ["openai",{id:"gpt-4o-transcribe"}],
     ["groq",{id:"whisper-large-v3"}], ["openrouter",{id:"some/image",architecture:{output_modalities:["image"]}}],

@@ -70,7 +70,7 @@ export function SessionMeters({ provider, tokens, messages, onLimits }: MeterPro
     </button>
     {menu && <section className="meter-pop" aria-label={menu==="context"?context:limit}>
       <strong>{menu==="context"?context:limit}</strong>
-      {selected && <p>{selected.name} · {local ? "ACP" : "API"}</p>}
+      {selected && <p>{selected.name} ({local ? "ACP" : "API"})</p>}
       {menu==="context" ? <>
         <div>{ru ? "Оценка токенов" : "Estimated tokens"}<b>≈ {fmt(tokens)}</b></div>
         <div>{ru ? "Окно модели" : "Context window"}<b>{max ? fmt(max) : "—"}</b></div>

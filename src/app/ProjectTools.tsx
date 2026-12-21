@@ -41,7 +41,7 @@ export function useApproval() {
       <h3 id="approval-title">{title[prompt.kind]}</h3>
       <div className="project-path">{prompt.root}</div>
       <strong>{prompt.label}</strong>
-      {prompt.native && <p>{prompt.model} · {ru
+      {prompt.native && <p>{prompt.model}. {ru
         ? "OpenCode передаст результат инструмента модели. Разрешение действует один раз."
         : "OpenCode will send the tool result to the model. Permission applies once."}</p>}
       {prompt.kind === "run" && <p>{ru

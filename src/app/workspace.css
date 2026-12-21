@@ -48,3 +48,4 @@
   .meter-pop {width:min(268px,calc(100cqw - 62px))}
   .head-right .token-ring {font-size:0;gap:0}
 }
+.pv-count { margin-left:6px; padding:0 6px; border-radius:8px; background:var(--selected); color:var(--dim); font-size:11.5px; font-weight:500 }

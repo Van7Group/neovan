@@ -22,8 +22,8 @@ export function TeamPanel({ runs }: { runs: TeamRun[] }) {
     <header><strong>Orchestrator</strong><span aria-live="polite">{labels[state.phase]}</span></header>
     {runs.length > 1 && <select className="set-select" value={state.id}
       aria-label={ru ? "История запусков" : "Run history"} onChange={e => setSelected(e.target.value)}>
-      {runs.map((run, i) => <option key={run.id} value={run.id} title={date.format(run.startedAt) + " · " + labels[run.phase]}>
-        {i === 0 ? (ru ? "Последний" : "Latest") : "#" + (runs.length - i)} · {run.title}
+      {runs.map((run, i) => <option key={run.id} value={run.id} title={date.format(run.startedAt) + ", " + labels[run.phase]}>
+        {i === 0 ? (ru ? "Последний" : "Latest") : runs.length - i}: {run.title}
       </option>)}
     </select>}
     <div className="team-meta">

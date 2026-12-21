@@ -183,7 +183,7 @@ export default function Composer({
               ? "До двух агентов параллельно читают и правят заявленные файлы. Основной агент проверит результат и запросит разрешение на команды. Расход лимита выше."
               : "Up to two agents read and edit their assigned files in parallel. The lead checks the result and asks before commands. Uses extra requests."}</div>}
             {hasSource && <button type="button" className="connection-chip" onClick={openProviders} title={t("providers")}>
-              {provider.local ? provider.profile ? "ACP #" + provider.profile : "ACP" : "API"}
+              {provider.local ? provider.profile ? "ACP " + provider.profile : "ACP" : "API"}
             </button>}
             {(!provider.local || projectOpen) && <PickButton label={agent} open={menu === "agent"} onClick={() => toggle("agent")} />}
             <PickButton model label={modelName} open={menu === "model"} onClick={() => {

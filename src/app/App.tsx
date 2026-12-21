@@ -381,7 +381,7 @@ function Shell() {
       root, model: model.id, profile: provider.profile, history, display,
       stopped: () => stopped.current,
       progress: state => { if (run) setRuns(prev => recordRun(prev, { ...run, ...state })); },
-      approve: (name, action) => approval.ask(root, name + " · " + model.name, action),
+      approve: (name, action) => approval.ask(root, name + " (" + model.name + ")", action),
       automatic: action => currentScope.current === scope && automatic(access, "Build", action),
       dismiss: approval.dismiss, refresh: () => setRevision(n => n + 1),
     }) : root && !provider.local ? runAgent({
@@ -689,7 +689,7 @@ function Shell() {
 
       {removing && <dialog className="remove-project" ref={removal} aria-labelledby="remove-title"
         onCancel={() => setRemoveId("")}>
-        <h3 id="remove-title">{t("removeProject")} · {removing.name}?</h3>
+        <h3 id="remove-title">{t("removeProject")} «{removing.name}»?</h3>
         <p>{blocked ? (lang === "ru" ? "Сначала остановите агента в этом проекте." : "Stop the agent in this project first.")
           : lang === "ru" ? "Из NeoVan будут удалены чаты, черновики и отчёты проекта. Папка и файлы останутся на диске."
           : "Project chats, drafts and reports will be removed from NeoVan. Files and folders will stay on disk."}</p>

@@ -3,8 +3,9 @@ use std::{
     env, fs,
     io::Write,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
 };
 
 // Profile IDs, never paths or shell arguments, cross the IPC boundary.
@@ -112,6 +113,89 @@ pub fn configure(cmd: &mut Command, profile: u8) -> Result<(), String> {
     Ok(())
 }
 
+// Extract the OpenCode account email from `opencode auth list`. Other providers are ignored.
+fn account_email(output: &str) -> Option<String> {
+    let mut plain = String::with_capacity(output.len());
+    let mut chars = output.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            // Skip an ANSI escape sequence such as ESC [ 1 ; 32 m.
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                while let Some(&n) = chars.peek() {
+                    chars.next();
+                    if n.is_ascii_alphabetic() { break; }
+                }
+            }
+            continue;
+        }
+        plain.push(c);
+    }
+    plain.lines().find_map(|line| {
+        let words: Vec<&str> = line.split_whitespace()
+            .map(|w| w.trim_matches(|c: char| !c.is_ascii_alphanumeric() && !"@._%+-".contains(c)))
+            .filter(|w| !w.is_empty()).collect();
+        if words.first().map(|w| w.eq_ignore_ascii_case("opencode")) != Some(true) { return None; }
+        if words.get(1).is_some_and(|w| w.eq_ignore_ascii_case("go")) { return None; }
+        words.iter().copied().find(|w| valid_email(w)).map(str::to_owned)
+    })
+}
+
+fn valid_email(word: &str) -> bool {
+    let Some((user, host)) = word.split_once('@') else { return false };
+    word.len() <= 100 && !user.is_empty()
+        && user.chars().all(|c| c.is_ascii_alphanumeric() || "._%+-".contains(c))
+        && host.contains('.') && !host.starts_with('.') && !host.ends_with('.')
+        && host.chars().all(|c| c.is_ascii_alphanumeric() || ".-".contains(c))
+}
+
+fn lookup_email(profile: u8) -> Option<String> {
+    let exe = crate::engine::executable().ok()?;
+    let work = tempfile::tempdir().ok()?;
+    let mut cmd = Command::new(exe);
+    cmd.env_clear().current_dir(work.path()).args(["auth", "list"])
+        .env("OPENCODE_DISABLE_AUTOUPDATE", "1").env("NO_COLOR", "1")
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    for key in ["SystemRoot", "PATH", "TEMP", "TMP", "COMSPEC", "PATHEXT"] {
+        if let Some(value) = env::var_os(key) { cmd.env(key, value); }
+    }
+    configure(&mut cmd, profile).ok()?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    let mut child = cmd.spawn().ok()?;
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = std::io::Read::read_to_string(&mut std::io::Read::take(&mut stdout, 65_536), &mut text);
+        text
+    });
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while child.try_wait().ok()?.is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    account_email(&reader.join().ok()?)
+}
+
+// Account emails stay on this device. They label profiles instead of folder names.
+#[tauri::command]
+pub async fn profile_emails() -> BTreeMap<u8, String> {
+    let ids = opencode_profiles();
+    tauri::async_runtime::spawn_blocking(move || {
+        let handles: Vec<_> = ids.into_iter()
+            .map(|id| (id, std::thread::spawn(move || lookup_email(id)))).collect();
+        handles.into_iter()
+            .filter_map(|(id, handle)| Some((id, handle.join().ok()??))).collect()
+    }).await.unwrap_or_default()
+}
+
 static LOGIN: AtomicBool = AtomicBool::new(false);
 
 fn login(profile: u8) -> Result<(), String> {
@@ -162,6 +246,31 @@ mod tests {
         assert_eq!(index[&8], base.join("8/profile.name"));
         assert_eq!(create_at(base, "New").unwrap(), 6);
         assert!(managed_index(base).contains_key(&6));
+    }
+
+    #[test]
+    fn account_email_comes_only_from_the_opencode_row() {
+        let table = "\u{1b}[1mCredentials\u{1b}[0m\n  OpenCode    user.name+x@example.com   stored\n  OpenRouter  OpenRouter   stored\n";
+        assert_eq!(account_email(table).as_deref(), Some("user.name+x@example.com"));
+        assert_eq!(account_email("\u{25cf}  OpenCode \u{1b}[90mdev@example.org\u{1b}[0m"), Some("dev@example.org".into()));
+        assert_eq!(account_email("OpenRouter other@example.com stored"), None);
+        assert_eq!(account_email("OpenCode Go go@example.com"), None);
+        assert_eq!(account_email("OpenCode api stored"), None);
+        assert_eq!(account_email("OpenCode a@b stored"), None);
+        assert_eq!(account_email("OpenCode @example.com"), None);
+        assert_eq!(account_email(""), None);
+    }
+
+    // Reads the owner's real profiles through the bundled CLI. Prints counts only.
+    #[test]
+    #[ignore = "runs the bundled CLI against this machine's OpenCode profiles"]
+    fn live_profile_emails() {
+        let ids = opencode_profiles();
+        let found = tauri::async_runtime::block_on(profile_emails());
+        println!("profiles {} with email {}", ids.len(), found.len());
+        assert!(found.keys().all(|id| ids.contains(id)));
+        assert!(found.values().all(|e| valid_email(e)));
+        assert!(!found.is_empty());
     }
 
     #[test]
