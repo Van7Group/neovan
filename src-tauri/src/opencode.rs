@@ -363,6 +363,14 @@ struct Engine {
     models: Vec<Value>,
     // Tools refused during the current prompt because they left the worker's files.
     refused: u8,
+    pid: u32,
+}
+
+// Timing of each ACP call, printed by live tests only.
+fn trace(pid: u32, method: &str, started: Instant, what: &str) {
+    if cfg!(test) {
+        eprintln!("[acp {pid}] {method} {what} after {:.1}s", started.elapsed().as_secs_f32());
+    }
 }
 
 impl Drop for Engine {
@@ -406,7 +414,8 @@ impl Engine {
             .env("OPENCODE_DISABLE_AUTOUPDATE", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            // Live tests show the engine's own diagnostics; the app discards them.
+            .stderr(if cfg!(test) { Stdio::inherit() } else { Stdio::null() });
         // No inherited API keys. Pass only what the Windows toolchain needs.
         let shell = system.join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
         let permission = if lease.pool.explore && project.as_ref().is_some_and(|p| p.build) {
@@ -461,6 +470,7 @@ impl Engine {
         let mut child = cmd.spawn().map_err(|_| "launch")?;
         let input = child.stdin.take().ok_or("pipe")?;
         let output = child.stdout.take().ok_or("pipe")?;
+        let pid = child.id();
         let child = Arc::new(Mutex::new(child));
         *lease.pool.current.lock().map_err(|_| "busy")? = Arc::downgrade(&child);
         let (tx, rx) = mpsc::sync_channel(16);
@@ -494,6 +504,7 @@ impl Engine {
             turn: None,
             models: Vec::new(),
             refused: 0,
+            pid,
         };
         // Stop may have raced with cmd.spawn before the child was registered.
         if !lease.current() { return Err("closed".into()); }
@@ -517,13 +528,25 @@ impl Engine {
         let mut deadline =
             Instant::now() + Duration::from_secs(if method == "session/prompt" { 180 } else { 40 });
         let request = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
+        let started = Instant::now();
+        trace(self.pid, method, started, "start");
         let mut strikes = 0;
         writeln!(self.input, "{}", request).map_err(|_| "pipe")?;
         loop {
             let wait = deadline
                 .checked_duration_since(Instant::now())
                 .ok_or("timeout")?;
-            let line = self.rx.recv_timeout(wait).map_err(|_| "closed")?;
+            let line = match self.rx.recv_timeout(wait) {
+                Ok(line) => line,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    trace(self.pid, method, started, "timeout");
+                    return Err("timeout".into());
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    trace(self.pid, method, started, "exited");
+                    return Err("exited".into());
+                }
+            };
             let msg: Value = serde_json::from_str(&line).map_err(|_| "protocol")?;
             if msg["method"] == "session/update" {
                 let u = &msg["params"]["update"];
@@ -582,8 +605,10 @@ impl Engine {
                 continue;
             }
             if let Some(error) = msg.get("error") {
+                trace(self.pid, method, started, "rpc error");
                 return Err(rpc_failure(error).into());
             }
+            trace(self.pid, method, started, "ok");
             return Ok(msg["result"].clone());
         }
     }
