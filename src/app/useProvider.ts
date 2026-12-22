@@ -1,6 +1,6 @@
 import { useRef, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useRatings } from "./useRatings";
-import { teamModels } from "./ratings";
+import { teamModels, type TeamChoice } from "./ratings";
 import { invoke } from "@tauri-apps/api/core";
 import { isTauri } from "./updates";
 import { startupProfile, type EngineStage, engineFailure, localCatalog, stopLocal } from "./localOpenCode";
@@ -122,7 +122,19 @@ export function useProvider(working: boolean) {
   const models = local ? localModels : direct;
   const selected = checkingLocal ? undefined : models.find(m => m.value === (local ? localChoice : choice));
   const ratings = useRatings(working);
-  const team = local && selected ? teamModels(models, selected, ratings.scores) : undefined;
+  const [teamChoice, setTeamChoice] = useState<TeamChoice>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem("neovan.teamModels") ?? "{}") as TeamChoice;
+      return { lead: typeof saved?.lead === "string" ? saved.lead : undefined,
+        worker: typeof saved?.worker === "string" ? saved.worker : undefined };
+    } catch { return {}; }
+  });
+  const chooseTeam = (role: keyof TeamChoice, value?: string) => {
+    const next = { ...teamChoice, [role]: value };
+    try { localStorage.setItem("neovan.teamModels", JSON.stringify(next)); } catch { /* in memory */ }
+    setTeamChoice(next);
+  };
+  const team = local && selected ? teamModels(models, selected, ratings.scores, teamChoice) : undefined;
   const loading = scoped.some(c => c.refreshing);
   const remove = (id: string) => {
     if (id === keyId) {
@@ -131,7 +143,7 @@ export function useProvider(working: boolean) {
     }
     store.remove(id);
   };
-  return { ratings, team, store, saveFailed, connections, scoped, models, keyId, setKeyId, selected, usage, recordLocal, selectModel: local ? chooseLocal : selectModel, loading, remove,
+  return { ratings, team, teamChoice, chooseTeam, store, saveFailed, connections, scoped, models, keyId, setKeyId, selected, usage, recordLocal, selectModel: local ? chooseLocal : selectModel, loading, remove,
     local, profile, working, toggleLocal, checkingLocal, engineStage, localFailed };
 }
 

@@ -67,6 +67,14 @@ export default function Composer({
   const variants = effortOptions(selected);
   const hasSource = provider.local || connections.length > 0;
   const [query, setQuery] = useState("");
+  // The same model list serves the chat and both Orchestrator roles.
+  const [role, setRole] = useState<"lead" | "worker">();
+  const current = team && role ? team[role].value : selected?.value;
+  const chooseModel = (value?: string) => {
+    if (team && role) provider.chooseTeam(role, value);
+    else if (value) provider.selectModel(value);
+    setMenu(null);
+  };
   const modelName = provider.engineStage ? t(provider.engineStage) : selected ? selected.name + (provider.local ? "" : " (" + sourceName(selected) + ")") + (selected.ready ? "" : ", " + unavailable(selected.pause))
     : t(!hasSource ? "missingKey" : models.length ? "chooseModel" : loading ? "checking" : "noModels");
   const matches = models.filter(m =>
@@ -192,9 +200,12 @@ export default function Composer({
               {provider.local ? provider.profile ? "ACP " + provider.profile : "ACP" : "API"}
             </button>}
             {(!provider.local || projectOpen) && <PickButton label={agent} open={menu === "agent"} onClick={() => toggle("agent")} />}
-            {team ? <span className="team-models">{t("teamModels", {lead:team.lead.name, worker:team.worker.name})}</span>
+            {team ? (["lead", "worker"] as const).map(who => <PickButton key={who} model
+              label={t(who === "lead" ? "teamLead" : "teamWorker", { name: team[who].name.replace(/^OpenCode API \/ /, "") })}
+              open={menu === "model" && role === who} onClick={() => { setQuery(""); setRole(who); toggle("model"); }} />)
               : <PickButton model label={modelName} open={menu === "model"} onClick={() => {
               setQuery("");
+              setRole(undefined);
               if (!hasSource) openProviders();
               else toggle("model");
             }} />}
@@ -241,20 +252,24 @@ export default function Composer({
                 if (e.key === "Escape") setMenu(null);
                 if (e.key === "Enter" && e.target instanceof HTMLInputElement) {
                   const first = matches.find(m => m.ready);
-                  if (first) { provider.selectModel(first.value); setMenu(null); }
+                  if (first) chooseModel(first.value);
                 }
               }}>
                 <label className="pv-search"><Search size={15} />
                   <input autoFocus value={query} onChange={e => setQuery(e.target.value)} placeholder={t("searchModel")} />
                 </label>
                 <div className="model-results">
+                  {team && role && !query && <button type="button" onClick={() => chooseModel()}>
+                    <span>{t("teamAuto")}</span>
+                    {!provider.teamChoice[role] && <Check size={14} />}
+                  </button>}
                   {matches.map(m => (
                     <button key={m.value} type="button" disabled={!m.ready} title={m.id} onClick={() => {
-                      provider.selectModel(m.value); setMenu(null); taRef.current?.focus();
+                      chooseModel(m.value); taRef.current?.focus();
                     }}>
                       <span>{m.name}</span>
                       <small>{sourceName(m)}{!m.ready && ", " + unavailable(m.pause)}</small>
-                      {m.value === selected?.value && <Check size={14} />}
+                      {m.value === current && (!team || !role || !!provider.teamChoice[role]) && <Check size={14} />}
                     </button>
                   ))}
                   {!matches.length && <div className="palette-empty">{t(loading ? "checking" : query ? "noMatches" : "noModels")}</div>}

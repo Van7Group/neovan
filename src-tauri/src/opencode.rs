@@ -130,15 +130,19 @@ fn permitted(tool: &Value, project: &Project) -> bool {
 }
 
 // Return a stable classification only. RPC error text may contain sensitive data.
-fn rpc_failure(error: &Value) -> &'static str {
+// A server-provided pause is a plain number and may be appended to the limit.
+fn rpc_failure(error: &Value) -> String {
     for field in ["/data/statusCode", "/data/status", "/data/error/statusCode", "/data/error/data/statusCode", "/code"] {
         if let Some(value) = error.pointer(field) {
             if value.as_u64() == Some(429) || value.as_str() == Some("429") {
-                return "rate_limited";
+                return match error.pointer("/data/retryAfterMs").and_then(Value::as_u64) {
+                    Some(ms @ 1..=691_200_000) => format!("rate_limited:{ms}"),
+                    _ => "rate_limited".into(),
+                };
             }
         }
     }
-    "rejected"
+    "rejected".into()
 }
 
 const IDLE: Duration = Duration::from_secs(300);
@@ -647,7 +651,7 @@ impl Engine {
             }
             if let Some(error) = msg.get("error") {
                 trace(self.pid, method, started, "rpc error");
-                return Err(rpc_failure(error).into());
+                return Err(rpc_failure(error));
             }
             trace(self.pid, method, started, "ok");
             return Ok(msg["result"].clone());
@@ -877,6 +881,11 @@ mod tests {
         assert_eq!(rpc_failure(&json!({"data":{"statusCode":429}})), "rate_limited");
         assert_eq!(rpc_failure(&json!({"data":{"error":{"data":{"statusCode":"429"}}}})), "rate_limited");
         assert_eq!(rpc_failure(&json!({"message":"429","code":-32603})), "rejected");
+        let paused = |ms: Value| rpc_failure(&json!({"message":"private","data":{"status":429,"retryAfterMs":ms}}));
+        assert_eq!(paused(json!(4110000)), "rate_limited:4110000");
+        for bad in [json!(0), json!(-5), json!("4110000"), json!(u64::MAX), Value::Null] {
+            assert_eq!(paused(bad), "rate_limited");
+        }
     }
 
     #[test]

@@ -45,15 +45,20 @@ export function scoreFor(model: Model, scores: Record<string, number>) {
   if (key && Object.hasOwn(scores, key) && Number.isFinite(scores[key])) return scores[key];
 }
 
-export function teamModels<T extends Model & { ready: number }>(
-  models: T[], selected: T, scores = baseline,
+export type TeamChoice = { lead?: string; worker?: string };
+
+export function teamModels<T extends Model & { ready: number; value?: string }>(
+  models: T[], selected: T, scores = baseline, chosen: TeamChoice = {},
 ) {
   const ranked = models.flatMap(model => {
     const score = scoreFor(model, scores);
     return model.ready && score !== undefined ? [{model, score}] : [];
   }).sort((a,b) => b.score - a.score);
-  const lead = ranked[0]?.model ?? selected;
-  return { lead, worker: ranked.find(item => item.score < ranked[0].score)?.model ?? lead };
+  // A manual choice wins while that model is still offered. Otherwise the ranking decides.
+  const pick = (value?: string) => value ? models.find(m => m.value === value && m.ready) : undefined;
+  const best = ranked[0]?.model ?? selected;
+  const next = ranked.find(item => item.score < ranked[0].score)?.model ?? best;
+  return { lead: pick(chosen.lead) ?? best, worker: pick(chosen.worker) ?? next };
 }
 
 type Page = {

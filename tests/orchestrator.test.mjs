@@ -137,6 +137,11 @@ test("rank ready models, keep manual fallback, leave catalog order intact", () =
   deep.ready = 0;
   assert.deepEqual(teamModels(catalog, unknown), {lead:muse,worker:muse});
   assert.deepEqual(teamModels([unknown],unknown), {lead:unknown,worker:unknown});
+  const [a,b] = [{...deep,value:"d",ready:1},{...muse,value:"m",ready:1}];
+  assert.deepEqual(teamModels([a,b],a), {lead:a,worker:b});
+  assert.deepEqual(teamModels([a,b],a,undefined,{lead:"m"}), {lead:b,worker:b});
+  assert.deepEqual(teamModels([a,b],a,undefined,{lead:"m",worker:"d"}), {lead:b,worker:a});
+  assert.deepEqual(teamModels([a,{...b,ready:0}],a,undefined,{lead:"m",worker:"gone"}), {lead:a,worker:a});
 });
 
 test("broad edits and oversized tasks stay with the reviewing lead", async () => {

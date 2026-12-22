@@ -66,8 +66,10 @@ export async function runTeam(o: Team) {
       stopped: o.stopped, progress: o.progress, cancel,
       plan: async prompt => {
         let text = "";
+        // Plan inside the project like any read-only agent. OpenCode limits sessions
+        // without a project or tools separately, so planning there failed on its own.
         const outcome = await localChat(o.model, turn(context + prompt), value => { text = value; },
-          stopped, o.profile);
+          stopped, o.profile, "", project(1, "Plan"), 1);
         return { outcome, text };
       },
       work: async (slot, job) => {

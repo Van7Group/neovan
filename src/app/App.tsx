@@ -439,8 +439,8 @@ function Shell() {
         const message = typeof result === "object"
           ? t(result.clientHint ? "clientLimit" : result.free ? "freeLimit" : "rateLimited") + " " + t(result.estimated ? "localPause" : "retryTime", {
             time: new Date(result.until).toLocaleString(lang === "ru" ? "ru-RU" : "en-US"),
-          })
-          : provider.local && result === 429 ? t("profileRateLimit")
+          }) + (team ? " " + t("teamLimit") : "")
+          : provider.local && result === 429 ? t("profileRateLimit") + (team ? " " + t("teamLimit") : "")
           : result === "engineTimeout" || result === "engineDisconnected" ? t(result) + " " + t("checkBeforeRetry")
           : result === "localError" ? t("localReplyError")
           : result === 403 ? t("deniedModel")

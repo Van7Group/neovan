@@ -15,7 +15,7 @@ export function totalUsage(usage: Record<number, ProfileUsage>) {
 
 export function recordTurn(previous: ProfileUsage | undefined, outcome: Outcome, model: string, at: number): ProfileUsage {
   const last = outcome === "ok" ? "done" : outcome === "cancelled" ? "stopped" :
-    outcome === 429 ? "limited" : "failed";
+    outcome === 429 || typeof outcome === "object" ? "limited" : "failed";
   return {
     sent: (previous?.sent ?? 0) + 1,
     completed: (previous?.completed ?? 0) + Number(last === "done"),

@@ -136,7 +136,9 @@ export async function localChat(id: string, history: ChatMessage[], display: (te
     return "ok";
   } catch (error) {
     if (stopped() || error === "denied") return "cancelled";
-    return error === "rate_limited" ? 429 : engineFailure(error) ?? "localError";
+    const limit = /^rate_limited(?::(\d+))?$/.exec(String(error));
+    if (limit) return limit[1] ? { name: id, until: Date.now() + Number(limit[1]), free: true } : 429;
+    return engineFailure(error) ?? "localError";
   } finally {
     closed = true;
     project?.close();

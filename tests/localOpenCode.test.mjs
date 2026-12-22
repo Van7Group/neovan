@@ -221,3 +221,11 @@ test("worker reports omit successful activity and keep failures and refreshes", 
   assert.match(output,/failed.ts/);
   assert.ok(output.endsWith("Exact result"));
 });
+
+test("a server-provided reset time reaches the chat", async () => {
+  native(async () => { throw "rate_limited:60000"; });
+  const before = Date.now();
+  const limit = await localChat(model, history, () => {}, () => false);
+  assert.equal(limit.free, true);
+  assert.ok(limit.until >= before + 60000 && limit.until <= Date.now() + 60000);
+});
