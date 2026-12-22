@@ -13,6 +13,7 @@ Made by [Van7 Group](https://van7-moldova.com/projects.html). Windows, early ver
 - **Several agents at once.** Orchestrator splits a task between up to six agents, then a lead agent checks the result.
 - **Shows every change.** See added and removed lines in the chat and next to the file list.
 - **You set the limits.** Ask before edits and commands, allow edits only, or give full access for one chat.
+- **Free models and your own keys.** Nine providers with free access are listed with their limits, and 315 can be connected with a key.
 - **Readable answers.** Tables, code blocks and diagrams.
 - **Your data stays with you.** Chats, settings and keys are stored on your computer. Text and file contents that a model needs are sent to the provider you chose.
 
@@ -22,7 +23,7 @@ The interface is available in English, Russian, Ukrainian and Romanian.
 
 1. Download the installer from the [latest release](https://github.com/Van7Group/neovan/releases/latest) and run it.
    The app is not signed with a paid certificate yet, so Windows may show a warning. Choose **More info**, then **Run anyway**.
-2. Open **Settings, Providers** and connect OpenCode, or add your own OpenAI, Groq or OpenRouter key.
+2. Open **Settings, Providers**. Connect OpenCode, or get a free key at one of the listed providers and paste it.
 3. Choose **Open folder** and write what you need.
 
 Installed copies find updates themselves and install them when you agree.
@@ -33,7 +34,8 @@ NeoVan is free. Models belong to their providers, who decide which of them are f
 and may use requests to free models for training. Check the provider's terms before sending private files.
 A list of free models with sources is kept by [Van7Labs](https://van7-moldova.com/labs/access/).
 
-Orchestrator and the built-in agent tools currently run through the bundled OpenCode engine.
+Models without the **Free** mark may cost money at the provider. NeoVan never picks them by itself.
+Keys are kept in Windows Credential Manager. Agents run through the bundled OpenCode engine.
 
 ## Stay safe
 
