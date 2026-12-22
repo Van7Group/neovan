@@ -40,7 +40,7 @@ type Event = string | Progress | { permission: number; tool: Tool } | { finished
 
 export function engineFailure(error: unknown): "engineTimeout" | "engineDisconnected" | undefined {
   if (error === "timeout") return "engineTimeout";
-  if (error === "exited" || error === "pipe") return "engineDisconnected";
+  if (error === "exited" || error === "pipe" || error === "unavailable") return "engineDisconnected";
   return undefined;
 }
 

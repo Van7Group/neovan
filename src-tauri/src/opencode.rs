@@ -143,6 +143,9 @@ fn rpc_failure(error: &Value) -> String {
             }
         }
     }
+    if error.pointer("/data/errorName").and_then(Value::as_str) == Some("ServerUnavailable") {
+        return "unavailable".into();
+    }
     "rejected".into()
 }
 
@@ -491,7 +494,7 @@ fn close(routes: &Mutex<Routes>) {
 // stalls or loses its process may be retried once. Prompts are never replayed.
 fn retry_start<T>(mut start: impl FnMut() -> Result<T, String>, current: impl Fn() -> bool) -> Result<T, String> {
     match start() {
-        Err(error) if (error == "timeout" || error == "exited") && current() => start(),
+        Err(error) if matches!(error.as_str(), "timeout" | "exited" | "unavailable") && current() => start(),
         result => result,
     }
 }
@@ -801,11 +804,22 @@ impl Engine {
         }
     }
 
+    // OpenCode's inner server is sometimes not ready yet. Setup sends nothing to a model,
+    // so it may be asked again. Never used for prompts.
+    fn setup(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        let mut result = self.call(method, params.clone(), |_| true);
+        for wait in [300, 1000, 2500] {
+            if result.as_ref().err().map(String::as_str) != Some("unavailable") { break; }
+            std::thread::sleep(Duration::from_millis(wait));
+            result = self.call(method, params.clone(), |_| true);
+        }
+        result
+    }
+
     fn new_session(&mut self) -> Result<(), String> {
-        let session = self.call(
+        let session = self.setup(
             "session/new",
             json!({"cwd":dunce::simplified(&self.process.work),"mcpServers":[]}),
-            |_| true,
         )?;
         let id = session["sessionId"].as_str().ok_or("session")?.to_owned();
         {
@@ -853,10 +867,9 @@ impl Engine {
         let mode = if self.project.as_ref().is_some_and(|p| p.build) { "build" } else { "plan" };
         if !continuation {
             for (key, value) in [("mode", mode), ("model", model.as_str())] {
-                let res = self.call(
+                let res = self.setup(
                     "session/set_config_option",
                     json!({"sessionId":sid,"configId":key,"value":value}),
-                    |_| true,
                 )?;
                 if !res["configOptions"]
                     .as_array()
@@ -1015,7 +1028,7 @@ mod tests {
 
     #[test]
     fn only_a_stalled_or_lost_start_is_retried_once() {
-        for (first, calls, expected) in [("timeout", 2, Ok(7)), ("exited", 2, Ok(7)), ("denied", 1, Err("denied")),
+        for (first, calls, expected) in [("timeout", 2, Ok(7)), ("exited", 2, Ok(7)), ("unavailable", 2, Ok(7)), ("denied", 1, Err("denied")),
             ("rate_limited", 1, Err("rate_limited")), ("launch", 1, Err("launch"))] {
             let mut n = 0;
             let result = retry_start(|| { n += 1; if n == 1 { Err(first.to_string()) } else { Ok(7) } }, || true);
@@ -1059,6 +1072,7 @@ mod tests {
         assert_eq!(rpc_failure(&json!({"data":{"statusCode":429}})), "rate_limited");
         assert_eq!(rpc_failure(&json!({"data":{"error":{"data":{"statusCode":"429"}}}})), "rate_limited");
         assert_eq!(rpc_failure(&json!({"message":"429","code":-32603})), "rejected");
+        assert_eq!(rpc_failure(&json!({"code":-32603,"data":{"errorName":"ServerUnavailable"}})), "unavailable");
         let paused = |ms: Value| rpc_failure(&json!({"message":"private","data":{"status":429,"retryAfterMs":ms}}));
         assert_eq!(paused(json!(4110000)), "rate_limited:4110000");
         for bad in [json!(0), json!(-5), json!("4110000"), json!(u64::MAX), Value::Null] {

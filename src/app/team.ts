@@ -89,7 +89,8 @@ export async function runTeam(o: Team) {
         const outcome = await localChat(o.workerModel, turn(prompt), show,
           stopped, o.profile, "", project(slot, (edit ? "Edit " : "Explore ") + slot + ": " + job.title,
             edit ? job.files : undefined, (tool, changes) => {
-              log += (log && !log.endsWith("\n") ? "\n" : "") + (tool.ok ? "✓ " : "✗ ") + relative(o.root, tool.name) + "\n";
+              // Failed calls already appear in the agent's text.
+              if (tool.ok) log += (log && !log.endsWith("\n") ? "\n" : "") + "✓ " + relative(o.root, tool.name) + "\n";
               update({ log: log.slice(-8000), ...(changes && { changes }) });
             }), slot);
         return { outcome, text };
