@@ -60,3 +60,37 @@ pub async fn aa_page(page: u32, key: Option<String>) -> Result<Value, String> {
         _ => Err("network".into()),
     }
 }
+
+// Public leaderboard requests contain neither credentials nor catalog details.
+#[tauri::command]
+pub async fn aa_leaderboard() -> Result<String, String> {
+    const LIMIT: usize = 5 * 1024 * 1024;
+    let mut response = Client::builder()
+        .redirect(redirect::Policy::none())
+        .timeout(Duration::from_secs(45))
+        .user_agent(concat!("NeoVan/", env!("CARGO_PKG_VERSION")))
+        .build().map_err(|_| "network")?
+        .get("https://artificialanalysis.ai/leaderboards/models")
+        .header(header::ACCEPT, "text/html")
+        .send().await.map_err(|_| "network")?;
+    match response.status() {
+        StatusCode::OK => {}
+        StatusCode::TOO_MANY_REQUESTS => {
+            let seconds = response.headers().get(header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok()?.parse::<u32>().ok()).unwrap_or(86400);
+            return Err(format!("limited:{seconds}"));
+        }
+        StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED => return Err("blocked".into()),
+        _ => return Err("network".into()),
+    }
+    if !response.headers().get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok()).is_some_and(|v| v.starts_with("text/html")) {
+        return Err("invalid".into());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| "network")? {
+        if bytes.len() + chunk.len() > LIMIT { return Err("invalid".into()); }
+        bytes.extend_from_slice(&chunk);
+    }
+    String::from_utf8(bytes).map_err(|_| "invalid".into())
+}

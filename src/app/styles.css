@@ -500,3 +500,5 @@ svg { flex: none; }
 
 .aa-settings .set-row { flex-wrap: wrap; gap: 8px; }
 .aa-settings .key-input { flex: 1 1 170px; min-width: 0; }
+
+.aa-advanced summary { padding: 10px 16px; font-size: 13px; color: var(--dim); cursor: pointer; }

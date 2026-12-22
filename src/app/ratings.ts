@@ -12,7 +12,7 @@ export const baseline: Record<string, number> = {
   "nemotron-3-5-super-vl": 13,
 };
 
-export type RatingSet = { updated: number; version: number; scores: Record<string, number> };
+export type RatingSet = { updated: number; version: number | null; scores: Record<string, number> };
 type Model = { id: string; name?: string };
 
 function normalize(s: string) {
@@ -106,8 +106,49 @@ export function readRatings(raw: string | null): RatingSet | undefined {
   try {
     const r = JSON.parse(raw ?? "null");
     if (r && Number.isFinite(r.updated) && r.updated > 0 && r.updated <= Date.now() &&
-        Number.isFinite(r.version) && r.version > 0 && r.scores && !Array.isArray(r.scores) &&
+        (r.version === null || (Number.isFinite(r.version) && r.version > 0)) && r.scores && !Array.isArray(r.scores) &&
         typeof r.scores === "object" && Object.keys(r.scores).length &&
         Object.values(r.scores).every(s => typeof s === "number" && Number.isFinite(s) && s >= 0 && s <= 100)) return r;
   } catch { /* A damaged cache never replaces the offline reference. */ }
+}
+
+// Read only the visible leaderboard. Never mount remote markup in the WebView.
+function cellText(cell: string) {
+  return cell.replace(/<[^>]*>/g, " ").replace(/&nbsp;|&#160;/gi, " ").replace(/\s+/g, " ").trim();
+}
+
+export function publicRatings(html: string): RatingSet {
+  if (!html || html.length > 5 * 1024 * 1024) throw Error("invalid");
+  const content = html.replace(/<(script|style|template)\b[^>]*>[\s\S]*?<\/\1>/gi, "")
+    .replace(/<!--[\s\S]*?-->/g, "").replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, "");
+  for (const [table] of content.matchAll(/<table\b[^>]*>[\s\S]*?<\/table>/gi)) {
+    const scores: Record<string, number> = Object.create(null);
+    let model = -1, index = -1;
+    for (const [row] of table.matchAll(/<tr\b[^>]*>[\s\S]*?<\/tr>/gi)) {
+      const headers = Array.from(row.matchAll(/<th\b[^>]*>([\s\S]*?)<\/th>/gi), m => cellText(m[1]));
+      if (headers.length) {
+        model = headers.indexOf("Model");
+        index = headers.indexOf("Artificial Analysis Intelligence Index");
+        continue;
+      }
+      if (model < 0 || index < 0) continue;
+      const cells = Array.from(row.matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/gi), m => m[1]);
+      if (!cells[model] || !cells[index]) throw Error("invalid");
+      const raw = cellText(cells[index]);
+      if (["--", "N/A", "—", "-"].includes(raw)) continue;
+      if (!/^\d{1,3}(?:\.\d+)?$/.test(raw) || Number(raw) > 100) throw Error("invalid");
+      const slug = row.match(/href=["']\/models\/([a-z0-9.-]+)\/?["']/i)?.[1];
+      if (!slug) continue;
+      // Effort is a badge, not a model revision. Keep numeric suffixes.
+      const name = cellText(cells[model].replace(/<span\b[^>]*>\s*(?:max|xhigh|high|medium|low|minimal|thinking|reasoning|non-reasoning|default)\s*<\/span>/gi, ""));
+      const key = benchmarkKey(name, slug);
+      if (key) scores[key] = Math.max(scores[key] ?? 0, Number(raw));
+    }
+    // Reject a partial table or an unrelated leaderboard before replacing the cache.
+    if (Object.keys(scores).length >= 10 && Object.keys(scores).some(key =>
+      Object.hasOwn(baseline, key) || /^deepseek-v4-1-flash-\d{4}$/.test(key))) {
+      return {updated: Date.now(), version: null, scores};
+    }
+  }
+  throw Error("invalid");
 }

@@ -61,3 +61,38 @@ test("invalid caches, failed requests, mixed versions and partial snapshots are 
   }
   await assert.rejects(downloadRatings(async n=>{if(n===1)return a; throw Error("limited:3600")}),/limited/);
 });
+
+import {publicRatings} from "../src/app/ratings.ts";
+
+function table(extra, title="Artificial Analysis Intelligence Index") {
+  return '<table><thead><tr><th>Price</th><th>Model</th><th><span>'+title+
+    '</span></th><th>Details</th></tr></thead><tbody>'+
+    Array.from({length:10},(_,i)=>row("Example "+i,"example-"+i,10+i)).join("")+
+    extra+'</tbody></table>';
+}
+function row(name,slug,value) {
+  return '<tr><td>71</td><td><button>'+name+'<!-- --> <span class="effort">Max</span></button></td>'+
+    '<td><div>'+value+'</div></td><td><a href="/models/'+slug+'">Model</a></td></tr>';
+}
+
+test("public page follows named columns, ignores unscored models and never runs embedded content",()=>{
+  const html=table(row("DeepSeek V4.1 Flash 1214","deepseek-v4-1-flash",38)+
+    row("Muse Ember 1.1","muse-ember-1-1",37)+row("Unrated","unrated","--")+
+    row("DeepSeek V4.1 Flash","deepseek-v4-1-flash",80));
+  const hidden=table(row("Muse Ember 1.1","muse-ember-1-1",90));
+  const result=publicRatings("<script>"+hidden+"</script>"+html);
+  assert.equal(scoreFor(deep("1214"),result.scores),38);
+  assert.equal(scoreFor(deep("1017"),result.scores),undefined);
+  assert.equal(scoreFor(muse,result.scores),37);
+  assert.equal(result.scores.unrated,undefined);
+  assert.deepEqual(readRatings(JSON.stringify(result)).scores,{...result.scores});
+});
+
+test("unexpected public HTML cannot replace a working snapshot",()=>{
+  const good=row("Muse Ember 1.1","muse-ember-1-1",37);
+  for(const html of ["", "<html>Forbidden</html>",table(good,"Price"),
+      table(row("Muse Ember 1.1","muse-ember-1-1",105)),table(good).slice(0,-10),
+      table(row("DeepSeek V4.1 Flash 1017","deepseek-v4-1-flash-1214",50))]){
+    assert.throws(()=>publicRatings(html), /invalid/);
+  }
+});

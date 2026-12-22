@@ -13,7 +13,7 @@ pub fn run() {
             project::pick_project, project::restore_project, project::forget_project, project::project_action,
             profiles::opencode_profiles, profiles::profile_names, profiles::create_profile,
             profiles::rename_profile, profiles::login_profile, profiles::profile_emails, opencode::local_opencode,
-            ratings::aa_configured, ratings::aa_page, ratings::aa_key,
+            ratings::aa_leaderboard, ratings::aa_configured, ratings::aa_page, ratings::aa_key,
             opencode::stop_opencode, opencode::answer_opencode
         ])
         .plugin(tauri_plugin_updater::Builder::new().build())

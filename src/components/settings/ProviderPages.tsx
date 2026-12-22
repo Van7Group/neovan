@@ -269,32 +269,37 @@ function RatingsSettings({ provider }: { provider: Provider }) {
   const { ratings } = provider;
   const [value, setValue] = useState("");
   const { snapshot, status, configured, limited } = ratings;
-  const busy = status === "aaUpdating" || provider.working;
+  const busy = status === "aaUpdating" || provider.working || configured === undefined;
   const date = (ms: number) => new Date(ms).toLocaleString(lang);
   return <section className="set-group aa-settings">
     <div className="set-row">
       <div className="info">
-        <strong className="name">Artificial Analysis Intelligence Index v{snapshot?.version ?? 5.1}</strong>
+        <strong className="name">Artificial Analysis Intelligence Index{snapshot?.version === null ? "" : " v" + (snapshot?.version ?? 5.1)}</strong>
         <div className="desc">{snapshot ? t("aaDate", {date: date(snapshot.updated)}) : t("aaBaseline")}</div>
         <div className="desc">{t(configured ? "aaDaily" : "aaSetup")}</div>
-        <div className="desc">https://artificialanalysis.ai/data-api</div>
+        <div className="desc">https://artificialanalysis.ai/{configured ? "data-api" : "leaderboards/models"}</div>
       </div>
     </div>
+    <div className="set-row">
+      <button type="button" className="set-btn" disabled={busy || limited}
+        onClick={()=>void ratings.refresh()}>{t("refresh")}</button>
+      {configured && <button type="button" className="set-btn" disabled={busy}
+        onClick={()=>{setValue(""); void ratings.remove();}}>{t("aaRemove")}</button>}
+    </div>
+    <details className="aa-advanced">
+    <summary>{t("aaKey")}</summary>
     <form className="set-row" onSubmit={async e => {
       e.preventDefault();
-      if (!busy && !limited && (configured || value.trim())) {
+      if (!busy && !limited && value.trim()) {
         if (await ratings.refresh(value.trim() || undefined)) setValue("");
       }
     }}>
       <input type="password" className="key-input" autoComplete="off" spellCheck={false}
         aria-label={t("aaKey")} placeholder={t("aaKey")} value={value}
         onChange={e=>setValue(e.target.value)} disabled={busy}/>
-      <button className="set-btn" disabled={busy || limited || (!value.trim() && !configured)}>
-        {t(value.trim() || !configured ? "save" : "refresh")}
-      </button>
-      {configured && <button type="button" className="set-btn" disabled={busy}
-        onClick={()=>{setValue(""); void ratings.remove();}}>{t("aaRemove")}</button>}
+      <button className="set-btn" disabled={busy || limited || !value.trim()}>{t("save")}</button>
     </form>
+    </details>
     {status && <div className="set-row" role="status">{t(status, {date:date(ratings.blocked)})}</div>}
   </section>;
 }

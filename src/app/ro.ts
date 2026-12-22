@@ -185,7 +185,7 @@ export const ro = {
   aaDate: "Actualizat la {date}",
   aaBaseline: "Scoruri incluse din 22 decembrie 2026",
   aaDaily: "Actualizare zilnică. Cheia este salvată în Windows Credential Manager.",
-  aaSetup: "Adaugă o cheie API gratuită pentru actualizări zilnice. Cheia se păstrează în Windows.",
+  aaSetup: "Actualizare zilnică din clasamentul public fără cheie. Pentru versiunile absente se folosesc scorurile incluse.",
   aaKey: "Cheie API Artificial Analysis",
   aaRemove: "Elimină cheia",
   aaUnknown: "Fără scor",
