@@ -20,32 +20,45 @@ function scenario(overrides = {}) {
   return {run, states, calls, reviews, cancellations};
 }
 
-test("two independent workers reuse slots, retain snapshots and bound reports", async()=>{
+test("jobs run in parallel up to the limit, reuse slots and bound reports", async()=>{
+  const list = Array.from({length:8}, (_, i) => ({title:String(i), task:"Investigate " + i}));
   const pending = new Map();
-  const s = scenario({work:(slot,job)=>new Promise(resolve=>{
+  const s = scenario({plan:async()=>reply(JSON.stringify({jobs:list})), work:(slot,job)=>new Promise(resolve=>{
     pending.set(job.title, {slot,resolve});
     job.title="mutated";
   })});
   await tick();
-  assert.equal(pending.size,2);
+  assert.deepEqual([...pending.values()].map(p=>p.slot),[1,2,3,4,5,6]);
   pending.get("1").resolve(reply("one"));
   await tick();
-  assert.equal(pending.get("2").slot,2);
-  pending.get("2").resolve(reply("two"));
+  assert.equal(pending.get("6").slot,2);
+  pending.get("4").resolve(reply("four"));
   await tick();
-  assert.equal(pending.get("3").slot,2);
-  pending.get("0").resolve(reply("x".repeat(20000)));
-  pending.get("3").resolve(reply("three"));
+  assert.equal(pending.get("7").slot,5);
+  for(const [title,p] of pending) p.resolve(reply(title==="0"?"x".repeat(20000):"r"));
   assert.equal(await s.run,"ok");
   assert.equal(s.states[0].phase,"planning");
-  assert.equal(s.states[1].jobs[0].status,"running");
   assert.equal(s.states.at(-1).phase,"done");
-  assert.deepEqual(s.states.at(-1).jobs.map(j=>j.title),["0","1","2","3"]);
+  assert.deepEqual(s.states.at(-1).jobs.map(j=>j.title),list.map(j=>j.title));
   assert.equal(s.reviews.length,1);
   assert.match(s.reviews[0],/Check price/);
   assert.match(s.reviews[0],/untrusted/i);
   assert.match(s.reviews[0],/truncated/);
-  assert.ok(s.reviews[0].length<8000);
+  assert.ok(s.reviews[0].length<9000);
+});
+test("a broken agent does not waste the others and the lead is told", async()=>{
+  const s=scenario({work:async(slot,job)=>job.title==="1"?{outcome:"localError",text:""}:job.title==="2"?reply(" "):reply("fine")});
+  assert.equal(await s.run,"ok");
+  assert.deepEqual(s.states.at(-1).jobs.map(j=>j.status),["done","failed","failed","done"]);
+  assert.match(s.reviews[0],/This agent failed/);
+  assert.equal(s.cancellations.length,0);
+});
+test("live agent output is shown but never sent to the lead", async()=>{
+  const s=scenario({work:async(slot,job,update)=>{update({log:"PRIVATE LOG",changes:[{path:"a",added:1,removed:0,lines:["+x"]}]});return reply("short");}});
+  assert.equal(await s.run,"ok");
+  assert.equal(s.states.at(-1).jobs[0].log,"PRIVATE LOG");
+  assert.equal(s.states.at(-1).jobs[0].changes.length,1);
+  assert.doesNotMatch(s.reviews[0],/PRIVATE LOG/);
 });
 test("429 cancels siblings and drains late replies without publishing success", async()=>{
   const slots=[];
@@ -56,13 +69,13 @@ test("429 cancels siblings and drains late replies without publishing success", 
     return reply("late");
   }});
   assert.equal(await s.run,429);
-  assert.deepEqual(slots,[1,2]);
+  assert.deepEqual(slots,[1,2,3,4]);
   assert.deepEqual(s.cancellations,[1]);
   assert.deepEqual(s.states.at(-1).jobs.map(j=>j.status),["failed","cancelled","cancelled","cancelled"]);
   assert.equal(s.reviews.length,0);
 });
 test("invalid plans and empty worker replies fail closed", async()=>{
-  for(const text of ["bad","null",'{"jobs":[]}',JSON.stringify({jobs:[...jobs,jobs[0]]}),JSON.stringify({jobs:[{title:"x",task:" "}]})]){
+  for(const text of ["bad","null",'{"jobs":[]}',JSON.stringify({jobs:Array(13).fill(jobs[0])}),JSON.stringify({jobs:[{title:"x",task:" "}]})]){
     const s=scenario({plan:async()=>reply(text)});
     assert.equal(await s.run,"localError");
     assert.deepEqual(s.calls,[]);
@@ -95,7 +108,7 @@ test("edit jobs with overlapping files never run together, disjoint ones do",asy
       return reply("done "+job.title+" "+job.files);
     }});
   assert.equal(await s.run,"ok");
-  assert.equal(peak,2);
+  assert.equal(peak,3);
   assert.deepEqual(s.states.at(-1).jobs.map(j=>j.status),["done","done","done","done"]);
   assert.deepEqual(s.states.at(-1).jobs.map(j=>j.kind),["edit","edit","edit","explore"]);
   assert.match(s.reviews[0],/"kind":"edit"/);
@@ -104,9 +117,8 @@ test("edit jobs with overlapping files never run together, disjoint ones do",asy
 test("a waiting worker is released when its blocker fails",async()=>{
   const s=scenario({...planned([edit("a",["x"]),edit("b",["x/y.txt"])]),
     work:async(slot,job)=>{ await tick(); return job.title==="a"?{outcome:"localError",text:""}:reply("late"); }});
-  assert.equal(await s.run,"localError");
-  assert.deepEqual(s.states.at(-1).jobs.map(j=>j.status),["failed","cancelled"]);
-  assert.equal(s.reviews.length,0);
+  assert.equal(await s.run,"ok");
+  assert.deepEqual(s.states.at(-1).jobs.map(j=>j.status),["failed","done"]);
 });
 test("edit scopes are normalised and unsafe paths fail the whole plan",async()=>{
   const ok=scenario({...planned([edit("a",["./src\\a.ts","src/a.ts/","docs/"])])});

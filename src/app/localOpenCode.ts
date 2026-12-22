@@ -21,6 +21,8 @@ interface Project {
   approve: (item: Approval) => Promise<boolean>;
   close: () => void;
   refresh: () => void;
+  // A finished tool call, with file contents when it was an edit.
+  done?: (tool: { name: string; ok: boolean; edit?: { path: string; before: string; after: string } }) => void;
 }
 
 interface Tool {
@@ -72,7 +74,7 @@ function preview(tool: Tool): Approval {
 }
 
 export async function localChat(id: string, history: ChatMessage[], display: (text: string) => void,
-  stopped: () => boolean, profile = 0, chat = "", project?: Project, worker?: 1 | 2, progress?: OnStage): Promise<Outcome> {
+  stopped: () => boolean, profile = 0, chat = "", project?: Project, worker?: number, progress?: OnStage): Promise<Outcome> {
   let text = "";
   const scope = JSON.stringify([profile, id, chat, project?.root, project?.mode]);
   const parent = !worker && chat && cursor?.scope === scope && history.length > 2 ? cursor.turn : null;
@@ -95,8 +97,12 @@ export async function localChat(id: string, history: ChatMessage[], display: (te
       if (!tool) return;
       tools.delete(event.finished);
       if (!["read", "search"].includes(tool.kind)) project?.refresh();
-      if (worker && event.status === "completed") return;
-      const name = tool.rawInput.path || tool.title || tool.kind;
+      const name = tool.kind === "execute" ? tool.rawInput.command ?? "shell" : tool.rawInput.path || tool.title || tool.kind;
+      const change = tool.content?.find(c => c.type === "diff" && typeof c.newText === "string");
+      const ok = event.status === "completed";
+      project?.done?.({ name: name.split("\n")[0].slice(0, 200), ok,
+        edit: ok && change ? { path: change.path, before: change.oldText ?? "", after: change.newText! } : undefined });
+      if (worker && ok) return;
       text += (text && !text.endsWith("\n") ? "\n" : "") +
         (event.status === "completed" ? "✓ " : "✗ ") + name + "\n";
       display(text);

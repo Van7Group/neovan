@@ -2,6 +2,7 @@ export interface SessionItem {
   id: string;
   title: string;
   letter: string;
+  archived?: boolean;
   permission?: { scope: string; mode: "edits" | "autoaccept" };
 }
 
@@ -26,7 +27,7 @@ export type Seg = { t: string; b?: boolean };
 
 export type Block =
   | { type: "user"; text: string }
-  | { type: "assistant"; text: string }
+  | { type: "assistant"; text: string; changes?: import("./app/diff").FileChange[] }
   | { type: "tools"; segs: Seg[] }
   | { type: "changed"; count: number }
   | { type: "note"; text: string };

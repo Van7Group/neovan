@@ -57,7 +57,7 @@ export default function Composer({
     edits: [t("autoEdit"), t("autoDesc")],
     autoaccept: ["Full Access", t("fullDesc")],
   };
-  const showAccess = projectOpen && agent === "Build";
+  const showAccess = projectOpen;
   const unavailable = (pause?: { until: number; estimated?: boolean }) => pause
     ? t(pause.estimated ? "localPause" : "pausedUntil", {
       time: new Date(pause.until).toLocaleString(lang),
@@ -195,7 +195,6 @@ export default function Composer({
             >
               <Plus size={17} />
             </button>
-            {agent === "Orchestrator" && <div className="team-hint">{t("teamHint")}</div>}
             {hasSource && <button type="button" className="connection-chip" onClick={openProviders} title={t("providers")}>
               {provider.local ? provider.profile ? "ACP " + provider.profile : "ACP" : "API"}
             </button>}

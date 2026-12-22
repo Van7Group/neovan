@@ -479,7 +479,8 @@ fn route(routes: &Mutex<Routes>, line: String) {
 }
 
 fn close(routes: &Mutex<Routes>) {
-    let Ok(mut routes) = routes.lock() else { return };
+    let Ok(mut guard) = routes.lock() else { return };
+    let routes = &mut *guard;
     routes.closed = true;
     let waiting: Vec<_> = routes.calls.drain().map(|(_, tx)| tx)
         .chain(routes.sessions.drain().map(|(_, tx)| tx)).collect();
@@ -768,12 +769,11 @@ impl Engine {
                 let fits = ours && self.project.as_ref().is_some_and(|p| permitted(tool, p));
                 let allowed = fits && once.is_some() && emit(json!({"ask":tool}));
                 deadline += started.elapsed();
-                // A write worker that strays outside its files is refused once and may continue.
+                // A tool outside the agent's rights is refused, the agent may go on without it.
                 let reject = params["options"].as_array()
                     .and_then(|items| items.iter().find(|v| v["kind"] == "reject_once"))
                     .and_then(|v| v["optionId"].as_str());
-                let soft = ours && !fits && strikes < 3 && reject.is_some()
-                    && self.project.as_ref().is_some_and(|p| p.scope.is_some());
+                let soft = ours && !fits && strikes < 5 && reject.is_some();
                 let outcome = if allowed {
                     json!({"outcome":"selected","optionId":once})
                 } else if soft {

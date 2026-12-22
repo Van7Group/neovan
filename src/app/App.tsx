@@ -3,11 +3,11 @@ import { isTauri } from "./updates";
 import { type EngineStage, localChat, stopLocal } from "./localOpenCode";
 import { runTeam } from "./team";
 import { SessionMeters } from "../components/layout/SessionMeters";
-import { TeamPanel } from "./TeamPanel";
+import { ChangeList } from "../components/chat/Changes";
 import { automatic, type PermissionMode } from "./access";
 import { runAgent, type Approval } from "./agent";
 import { useApproval, FileBrowser } from "./ProjectTools";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
 import Titlebar from "../components/layout/Titlebar";
 import Sidebar from "../components/layout/Sidebar";
@@ -24,7 +24,8 @@ import { removeProject, recordRun, restoreWorkspace, saveWorkspace, SESSION_KEY 
 import { useProvider } from "./useProvider";
 import type { ChatMessage } from "./protocols";
 import type { Block, ProjectIcon, ProjectItem } from "../types";
-import { LanguageProvider, useLang } from "./i18n";
+import { LanguageProvider, newTitles, useLang } from "./i18n";
+import { changeLog, type FileChange } from "./diff";
 
 const THEME_KEY = "neovan-theme";
 const AUTOSCROLL_KEY = "neovan-autoscroll";
@@ -206,7 +207,12 @@ function Shell() {
   const [runs, setRuns] = useState(initial.runs);
   const savedRuns = useRef(runs);
   const [archiveLimited, setArchiveLimited] = useState(false);
-  const chatRuns = runs.filter(run => run.sid === activeSessionId);
+  const chatRuns = useMemo(() => runs.filter(run => run.sid === activeSessionId), [runs, activeSessionId]);
+  // An agent of a run opened as its own chat.
+  const [agentView, setAgentView] = useState<{ run: string; index: number }>();
+  const viewed = agentView && chatRuns.find(run => run.id === agentView.run)?.jobs[agentView.index];
+  const openAgent = useCallback((run: string, index: number) => setAgentView({ run, index }), []);
+  useEffect(() => setAgentView(undefined), [activeSessionId]);
   const [working, setWorking] = useState(false);
   const provider = useProvider(working);
   const [chatStage, setChatStage] = useState<EngineStage>();
@@ -318,25 +324,30 @@ function Shell() {
   }, [root, restoring]);
   const agent = selectedAgent === "Orchestrator" && (!root || !provider.local) ? "Build" : selectedAgent;
   const team = agent === "Orchestrator" ? provider.team : undefined;
-  const modelScope = team ? [team.lead.value, team.lead.name, team.worker.value, team.worker.name] : provider.selected?.value;
-  const scope = JSON.stringify([activeSessionId, root, connected, agent, provider.local, provider.profile,
-    modelScope, provider.keyId]);
-  const permissionScope = JSON.stringify([root, agent, provider.local, provider.local ? provider.profile : null,
-    modelScope, provider.local ? null : provider.keyId]);
+  // Access belongs to the chat and its folder. Changing the agent or model keeps it.
+  const permissionScope = JSON.stringify([root, provider.local]);
   const saved = activeProject?.sessions.find(s => s.id === activeSessionId)?.permission;
   const access = saved?.scope === permissionScope && (saved.mode === "edits" || saved.mode === "autoaccept")
     ? saved.mode : "prompt";
-  const chooseAccess = (mode: PermissionMode) => {
-    setProjects(ps => ps.map(p => p.id !== activeProjectId ? p : { ...p,
-      sessions: p.sessions.map(s => s.id !== activeSessionId ? s : { ...s,
+  const chooseAccess = (mode: PermissionMode, sid = activeSessionId) => {
+    setProjects(ps => ps.map(p => !p.sessions.some(s => s.id === sid) ? p : { ...p,
+      sessions: p.sessions.map(s => s.id !== sid ? s : { ...s,
         permission: mode === "prompt" ? undefined : {scope: permissionScope, mode} })
     }));
   };
-  const currentScope = useRef(scope);
-  useEffect(() => { currentScope.current = scope; }, [scope]);
+  // A run keeps the access it started with, even while another chat is open.
+  const grantedNow = useRef(granted);
+  useEffect(() => { grantedNow.current = granted; }, [granted]);
   const activeTitle =
     activeProject?.sessions.find((s) => s.id === activeSessionId)?.title ?? t("sessionFallback");
   const blocks = blocksBySession[activeSessionId] ?? [];
+
+  const agentBlocks = useMemo<Block[] | undefined>(() => viewed && [
+    { type: "user", text: viewed.task },
+    { type: "assistant", text: viewed.log || viewed.report || "", changes: viewed.changes },
+  ], [viewed]);
+  const lastChanges = useMemo(() => viewed ? viewed.changes : blocks.reduce<FileChange[] | undefined>((found, b) =>
+    b.type === "assistant" && b.changes?.length ? b.changes : found, undefined), [blocks, viewed]);
 
   // Rough context estimate: ~4 chars per token (label only, not a bill).
   const counts = useMemo(() => {
@@ -351,10 +362,19 @@ function Shell() {
   const setLastAssistantText = (sid: string, value: string) => {
     setBlocksBySession((m) => {
       const arr = [...(m[sid] ?? [])];
-      arr[arr.length - 1] = { type: "assistant", text: value };
+      const last = arr[arr.length - 1];
+      arr[arr.length - 1] = { ...(last?.type === "assistant" && last), type: "assistant", text: value };
       return { ...m, [sid]: arr };
     });
   };
+
+  const setChanges = (sid: string, changes: FileChange[]) => setBlocksBySession(m => {
+    const arr = [...(m[sid] ?? [])];
+    const last = arr[arr.length - 1];
+    if (last?.type !== "assistant") return m;
+    arr[arr.length - 1] = { ...last, changes };
+    return { ...m, [sid]: arr };
+  });
 
   const send = (text: string, historyText?: string): boolean => {
     if (workingSession.current || updates.installing || !provider.selected?.ready) return false;
@@ -363,6 +383,10 @@ function Shell() {
     stopped.current = false;
     const sid = activeSessionId;
     if (!activeProjectId) createProject(t("chats"), sid);
+    // Name a new chat after its first request.
+    const title = text.trim().split("\n")[0].replace(/^[#*\s]+/, "").slice(0, 60);
+    if (title && !blocksBySession[sid]?.length) setProjects(ps => ps.map(p => ({ ...p, sessions: p.sessions.map(s =>
+      s.id === sid && newTitles.includes(s.title) ? { ...s, title } : s) })));
     workingSession.current = sid;
     setStartedAt(Date.now());
     const history: ChatMessage[] = [
@@ -389,11 +413,18 @@ function Shell() {
 
     let textSoFar = "";
     const model = team?.lead ?? provider.selected;
-    const approve = (action: Approval) => {
-      if (!root || stopped.current) return Promise.resolve(false);
-      if (automatic(access, agent, action)) return Promise.resolve(currentScope.current === scope);
-      return approval.ask(root, model.name, action);
+    let mode: PermissionMode = access;
+    const held = () => !!root && !stopped.current && grantedNow.current.includes(root);
+    const always = (action: Approval) => () => {
+      mode = action.kind === "run" ? "autoaccept" : "edits";
+      chooseAccess(mode, sid);
     };
+    const approve = (action: Approval) => {
+      if (!root || !held()) return Promise.resolve(false);
+      if (automatic(mode, agent, action)) return Promise.resolve(true);
+      return approval.ask(root, model.name, action, agent === "Build" ? always(action) : undefined);
+    };
+    const log = root ? changeLog(root) : undefined;
     let step = 0;
     const request = (onText: (value: string) => void) =>
       provider.local ? localChat(model.id, history, onText, () => stopped.current, provider.profile, sid, root ? {
@@ -401,6 +432,7 @@ function Shell() {
         approve,
         close: approval.dismiss,
         refresh: () => setRevision(n => n + 1),
+        done: ({ edit }) => { if (edit && log) setChanges(sid, log(edit.path, edit.before, edit.after)); },
       } : undefined, undefined, setChatStage)
         : provider.store.chat(sid, model.value, provider.keyId, history, onText, step++ === 0, variant);
     const display = (reply: string) => {
@@ -408,14 +440,14 @@ function Shell() {
       setLastAssistantText(sid, reply);
     };
     const coordinated = root && provider.local && agent === "Orchestrator";
-    const run = coordinated ? { id: crypto.randomUUID(), sid, startedAt: Date.now(), title: text.trim().slice(0, 100) } : null;
-    if (coordinated) setPanelOpen(true);
+    const run = coordinated ? { id: crypto.randomUUID(), sid, at: (blocksBySession[sid]?.length ?? 0) + 1, startedAt: Date.now(), title: text.trim().slice(0, 100) } : null;
     const task = coordinated ? runTeam({
       root, model: model.id, workerModel: team?.worker.id ?? model.id, profile: provider.profile, history, display,
       stopped: () => stopped.current,
       progress: state => { if (run) setRuns(prev => recordRun(prev, { ...run, ...state })); },
-      approve: (name, action) => approval.ask(root, name, action),
-      automatic: action => currentScope.current === scope && automatic(access, "Build", action),
+      approve: (name, action) => approval.ask(root, name, action, always(action)),
+      automatic: action => held() && automatic(mode, "Build", action),
+      changes: files => setChanges(sid, files),
       dismiss: approval.dismiss, refresh: () => setRevision(n => n + 1),
     }) : root && !provider.local ? runAgent({
       history, request, display, build: agent === "Build", ru: lang === "ru",
@@ -423,6 +455,7 @@ function Shell() {
       approve,
       perform: async action => {
         const output = await invoke<string | null>("project_action", { root, action });
+        if (action.tool === "write") setChanges(sid, log!(action.path, action.before ?? "", action.content));
         if (action.tool === "write" || action.tool === "run") setRevision(n => n + 1);
         return output;
       },
@@ -495,6 +528,17 @@ function Shell() {
 
   const renameProject = (id: string, name: string) =>
     setProjects((ps) => ps.map((p) => (p.id === id ? { ...p, name } : p)));
+
+  const archiveSession = (pid: string, sid: string, archived: boolean) => {
+    if (archived && workingSession.current === sid) return;
+    const target = projects.find(p => p.id === pid);
+    if (!target) return;
+    let sessions = target.sessions.map(s => s.id === sid ? { ...s, archived: archived || undefined } : s);
+    const next = sessions.find(s => !s.archived);
+    if (!next) sessions = [...sessions, { id: crypto.randomUUID(), title: t("newSession"), letter: "N" }];
+    setProjects(ps => ps.map(p => p.id === pid ? { ...p, sessions } : p));
+    if (archived && sid === activeSessionId) setActiveSessionId((next ?? sessions[sessions.length - 1]).id);
+  };
 
   const newSessionInProject = (pid: string) => {
     if (!pid) return createProject(t("chats"));
@@ -621,6 +665,9 @@ function Shell() {
       <Sidebar
         projects={projects}
         activeSessionId={activeSessionId}
+        runs={runs} agentView={agentView}
+        onOpenAgent={(project, run, index) => { openSession(project, run.sid); window.setTimeout(() => openAgent(run.id, index)); }}
+        onArchive={archiveSession}
         onPin={id => setProjects(ps => ps.map(p => p.id === id ? {...p, pinned: !p.pinned} : p))}
         onPickFolder={isTauri() ? () => pickFolder() : undefined}
         onCreateProject={createProject}
@@ -682,9 +729,10 @@ function Shell() {
                   : "Chats could not be saved. Copy important text before restarting."}
               </div>}
 
-              <MessageList
-                blocks={blocks}
-                working={working && workingSession.current === activeSessionId}
+              <MessageList key={activeSessionId + (viewed ? agentView!.run + agentView!.index : "")}
+                blocks={agentBlocks ?? blocks}
+                runs={chatRuns} onOpenAgent={viewed ? undefined : openAgent}
+                working={viewed ? viewed.status === "running" : working && workingSession.current === activeSessionId}
                 startedAt={startedAt}
                 autoScroll={autoScroll}
               />
@@ -695,7 +743,10 @@ function Shell() {
                 provider.store.stopChat();
               }}>{lang === "ru" ? "Остановить после текущей операции" : "Stop after current operation"}</button>}
               {connectionStage && <div role="status" className="engine-status">{t(connectionStage)}</div>}
-              <Composer
+              {viewed ? <div className="composer-wrap"><div className="composer-col agent-bar">
+                <span><strong>{viewed.title}</strong><small>{t("agentsLabel")}</small></span>
+                <button className="set-btn primary" onClick={() => setAgentView(undefined)}>{t("backToChat")}</button>
+              </div></div> : <Composer
                 key={activeSessionId}
                 previous={counts.previous}
                 draft={drafts[activeSessionId] ?? ""}
@@ -711,7 +762,7 @@ function Shell() {
                 onAgentChange={setAgent}
                 onVariantChange={setVariant}
                 onSend={send}
-              />
+              />}
             </div>
 
             {panelOpen && (
@@ -722,8 +773,8 @@ function Shell() {
                     <X size={14} />
                   </button>
                 </div>
-                {chatRuns.length > 0 && <TeamPanel key={chatRuns[0].id} runs={chatRuns} />}
-                {root && connected && <FileBrowser key={root} root={root} revision={revision} />}
+                {lastChanges && <ChangeList changes={lastChanges} />}
+                {root && connected && <FileBrowser key={root} root={root} revision={revision} changes={lastChanges} />}
                 {!connected && !restoring && isTauri() && <button className="set-btn panel-folder" onClick={() => pickFolder(activeProjectId || undefined)}>
                   {activeProject && !root ? t("assignFolder") : t("openFolder")}
                 </button>}

@@ -1,7 +1,20 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { Fragment, memo, useEffect, useRef, useState } from "react";
 import { Check, Copy } from "lucide-react";
 import type { Block } from "../../types";
 import { useLang } from "../../app/i18n";
+import type { TeamRun } from "../../app/sessions";
+import { ChangeList } from "./Changes";
+import { Markdown } from "./Markdown";
+import { RunCard } from "./RunCard";
+
+// Long pasted prompts stay readable without pushing the answer off the screen.
+function Bubble({ text }: { text: string }) {
+  const { t } = useLang();
+  const [open, setOpen] = useState(false);
+  const long = text.length > 1200 || text.split("\n").length > 14;
+  return <div className="bubble"><div className={long && !open ? "clipped" : undefined}>{text}</div>
+    {long && <button type="button" onClick={() => setOpen(!open)}>{t(open ? "showLess" : "showAll")}</button>}</div>;
+}
 
 function WorkingIndicator({startedAt}: {startedAt:number}) {
   const { t } = useLang();
@@ -17,25 +30,35 @@ function WorkingIndicator({startedAt}: {startedAt:number}) {
   </div>;
 }
 
+const noRuns: TeamRun[] = [];
+
 function MessageList({
   blocks,
+  runs = noRuns,
+  onOpenAgent,
   working,
   startedAt,
   autoScroll,
 }: {
   blocks: Block[];
+  runs?: TeamRun[];
+  onOpenAgent?: (run: string, index: number) => void;
   working: boolean;
   startedAt: number;
   autoScroll: boolean;
 }) {
   const { t } = useLang();
+  // Runs saved by older versions do not know their reply.
+  const lastReply = blocks.map(b => b.type).lastIndexOf("assistant");
   const ref = useRef<HTMLDivElement>(null);
+  // Follow new text only while the reader is at the bottom.
+  const follow = useRef(true);
   const [copiedAt, setCopiedAt] = useState<number | null>(null);
 
   useEffect(() => {
-    if (!autoScroll) return;
+    if (!autoScroll || !follow.current) return;
     ref.current?.scrollTo({ top: ref.current.scrollHeight });
-  }, [blocks, working, autoScroll]);
+  }, [blocks, working, autoScroll, runs]);
 
   const copyBlock = async (index: number, text: string) => {
     try {
@@ -48,7 +71,10 @@ function MessageList({
   };
 
   return (
-    <div className="chat-scroll" ref={ref}>
+    <div className="chat-scroll" ref={ref} onScroll={e => {
+      const el = e.currentTarget;
+      follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    }}>
       <div className="chat-col">
         {blocks.length === 0 && !working && (
           <div className="empty-chat">{t("emptySession")}</div>
@@ -57,19 +83,23 @@ function MessageList({
           if (b.type === "user")
             return (
               <div key={i} className="block user">
-                <div className="bubble">{b.text}</div>
+                <Bubble text={b.text} />
               </div>
             );
           if (b.type === "assistant")
             return (
-              <div key={i} className="block assistant">
-                <div>{b.text}</div>
+              <Fragment key={i}>
+              {onOpenAgent && runs.filter(run => (run.at ?? lastReply) === i).reverse().map(run => <RunCard key={run.id} run={run} onOpen={onOpenAgent} />)}
+              <div className="block assistant">
+                <Markdown text={b.text} />
+                {!!b.changes?.length && <ChangeList changes={b.changes} />}
                 {b.text && <button type="button" className="reply-copy"
                   onClick={() => void copyBlock(i, b.text)}>
                   {copiedAt === i ? <Check size={13} /> : <Copy size={13} />}
                   {copiedAt === i ? t("copied") : t("copy")}
                 </button>}
               </div>
+              </Fragment>
             );
           if (b.type === "tools")
             return (

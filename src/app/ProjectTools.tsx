@@ -3,18 +3,21 @@ import { invoke } from "@tauri-apps/api/core";
 import { Search, ArrowLeft, FileText, Folder, RefreshCw } from "lucide-react";
 import type { Approval } from "./agent";
 import { useLang } from "./i18n";
+import { diffFile, type FileChange } from "./diff";
+import { Counts, DiffView } from "../components/chat/Changes";
 
 export function useApproval() {
-  const [prompt, setPrompt] = useState<(Approval & { root: string; model: string }) | null>(null);
+  const [prompt, setPrompt] = useState<(Approval & { root: string; model: string; always?: () => void }) | null>(null);
   const pending = useRef<((allow: boolean) => void) | null>(null);
   const decide = (allow: boolean) => {
     pending.current?.(allow);
     pending.current = null;
     setPrompt(null);
   };
-  const ask = (root: string, model: string, action: Approval) => new Promise<boolean>(resolve => {
+  // "always" raises the access of this chat, so the same question is not asked again.
+  const ask = (root: string, model: string, action: Approval, always?: () => void) => new Promise<boolean>(resolve => {
     pending.current = resolve;
-    setPrompt({ ...action, root, model });
+    setPrompt({ ...action, root, model, always });
   });
   const { t } = useLang();
   const title = {
@@ -34,8 +37,9 @@ export function useApproval() {
       onKeyDown={e => { if (e.key === "Escape") decide(false);
         if (e.key === "Tab") {
           e.preventDefault();
-          const [deny, allow] = e.currentTarget.querySelectorAll("button");
-          (document.activeElement === deny ? allow : deny).focus();
+          const all = [...e.currentTarget.querySelectorAll("button")];
+          const at = all.indexOf(document.activeElement as HTMLButtonElement);
+          all[(at + (e.shiftKey ? all.length - 1 : 1)) % all.length].focus();
         } }}>
       <h3 id="approval-title">{title[prompt.kind]}</h3>
       <div className="project-path">{prompt.root}</div>
@@ -44,12 +48,15 @@ export function useApproval() {
       {prompt.kind === "run" && <p>{t("shellNote")}</p>}
       {prompt.kind === "share" && <p>{prompt.model}, {t("privateNote")}</p>}
       <div className="preview-scroll">
-        {prompt.before != null && <><b>{t("before")}</b><pre>{prompt.before}</pre></>}
-        {prompt.kind === "write" && <b>{t("after")}</b>}
-        <pre>{prompt.text || (t("blank"))}</pre>
+        {prompt.kind === "write" && prompt.before != null
+          ? <DiffView change={diffFile(prompt.label, prompt.before, prompt.text)} />
+          : <pre>{prompt.text || (t("blank"))}</pre>}
       </div>
       <footer>
         <button className="set-btn" autoFocus onClick={() => decide(false)}>{t("stop")}</button>
+        {prompt.always && (prompt.kind === "write" || prompt.kind === "run") && <button className="set-btn"
+          title={t(prompt.kind === "write" ? "autoDesc" : "fullDesc")}
+          onClick={() => { prompt.always?.(); decide(true); }}>{t(prompt.kind === "write" ? "allowEdits" : "allowEverything")}</button>}
         <button className="set-btn primary" onClick={() => decide(true)}>{confirm[prompt.kind]}</button>
       </footer>
     </section>
@@ -57,7 +64,7 @@ export function useApproval() {
   return { ask, dialog, pending, dismiss: () => { if (pending.current) decide(false); } };
 }
 
-export const FileBrowser = memo(function FileBrowser({ root, revision }: { root: string; revision: number }) {
+export const FileBrowser = memo(function FileBrowser({ root, revision, changes = [] }: { root: string; revision: number; changes?: FileChange[] }) {
   const [path, setPath] = useState("");
   const [query, setQuery] = useState("");
   const [file, setFile] = useState("");
@@ -99,11 +106,13 @@ export const FileBrowser = memo(function FileBrowser({ root, revision }: { root:
     </div>
     {!file && <label className="pv-search"><Search size={14}/><input placeholder={t("filterFiles")} value={query} onChange={e=>setQuery(e.target.value)}/><small>{entries.length}</small></label>}
     {!file && query && !entries.length && <p>{t("noMatches")}</p>}
-    {error ? <p role="alert">{error}</p> : file ? <pre>{content}</pre> :
+    {error ? <p role="alert">{error}</p> : file ? <>{changes.filter(c => c.path === path + file).map(c => <DiffView key={c.path} change={c} />)}<pre>{content}</pre></> :
       entries.map(name => {
         const folder = name.endsWith("/");
+        const here = changes.filter(c => folder ? c.path.startsWith(path + name) : c.path === path + name);
         return <button className="file-entry" title={path + name} key={name} onClick={() => folder ? setPath(path + name) : setFile(name)}>
           {folder ? <Folder size={14}/> : <FileText size={14}/>}<span>{name}</span>
+          {here.length > 0 && <Counts changes={here} />}
         </button>;
       })}
   </section>;

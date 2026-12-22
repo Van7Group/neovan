@@ -1,5 +1,6 @@
 import type { Block, ProjectItem } from "../types";
-import type { Job, Progress } from "./orchestrator";
+import { MAX_JOBS, type Job, type Progress } from "./orchestrator.ts";
+import { readChanges } from "./diff.ts";
 
 export const SESSION_KEY = "neovan-sessions-v1";
 
@@ -39,7 +40,8 @@ export function restoreWorkspace(raw: string | null): Workspace {
         const messages = saved.blocksBySession?.[s.id];
         const draft = saved.drafts?.[s.id];
         const blocks = Array.isArray(messages) ? messages.filter(m =>
-          (m?.type === "user" || m?.type === "assistant") && typeof m.text === "string" && m.text) : [];
+          (m?.type === "user" || m?.type === "assistant") && typeof m.text === "string" && m.text)
+          .map(m => m.type === "assistant" && "changes" in m ? { ...m, changes: readChanges(m.changes) } : m) : [];
         if (!blocks.length && !draft && samples.get(s.id) === s.title) continue;
         if (blocks.length) blocksBySession[s.id] = blocks;
         if (typeof draft === "string" && draft) drafts[s.id] = draft;
@@ -61,6 +63,8 @@ export function restoreWorkspace(raw: string | null): Workspace {
 export interface TeamRun {
   id: string;
   sid: string;
+  // Index of the reply this run belongs to.
+  at?: number;
   startedAt: number;
   title: string;
   phase: Progress["phase"] | "interrupted";
@@ -82,6 +86,7 @@ function restoreJob(job: Job): Job | undefined {
   return {
     title: job.title.slice(0, 120), task: job.task.slice(0, 3000), kind: job.kind,
     files: job.files, report: typeof job.report === "string" ? job.report.slice(0, 6020) : undefined,
+    ...(typeof job.log === "string" && { log: job.log.slice(-8000) }), ...(readChanges(job.changes) && { changes: readChanges(job.changes) }),
     status: job.status === "running" || job.status === "queued" ? "cancelled" : job.status,
   };
 }
@@ -92,12 +97,12 @@ function restoreRuns(runs: TeamRun[] | undefined, sessions: Set<string>) {
   for (const r of runs.slice(0, 50).reverse()) {
     if (!r || !sessions.has(r.sid) || typeof r.id !== "string" || !r.id || r.id.length > 100 ||
         typeof r.title !== "string" || !Number.isSafeInteger(r.startedAt) || r.startedAt < 0 ||
-        r.startedAt > 8640000000000000 || !Array.isArray(r.jobs) || r.jobs.length > 4 ||
+        r.startedAt > 8640000000000000 || !Array.isArray(r.jobs) || r.jobs.length > MAX_JOBS ||
         !["planning", "exploring", "reviewing", "done", "failed", "cancelled", "interrupted"].includes(r.phase)) continue;
     const jobs = r.jobs.map(restoreJob);
     if (!jobs.every((j): j is Job => !!j)) continue;
     const phase = ["planning", "exploring", "reviewing"].includes(r.phase) ? "interrupted" : r.phase;
-    result = recordRun(result, { id: r.id, sid: r.sid, title: r.title.slice(0, 100), startedAt: r.startedAt, phase, jobs });
+    result = recordRun(result, { id: r.id, sid: r.sid, ...(Number.isSafeInteger(r.at) && { at: r.at }), title: r.title.slice(0, 100), startedAt: r.startedAt, phase, jobs });
   }
   return result;
 }

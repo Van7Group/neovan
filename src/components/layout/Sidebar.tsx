@@ -1,12 +1,18 @@
-import { useEffect, useState, type MouseEvent as ReactMouseEvent } from "react";
-import { Pin, PinOff, Eraser, FolderOpen, MessageSquare, Palette, PencilLine, Plus, Search, Settings as SettingsIcon, SquarePen, Trash2, X } from "lucide-react";
+import { Fragment, useEffect, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { Archive, ArchiveRestore, ChevronRight, Pin, PinOff, Eraser, FolderOpen, MessageSquare, Palette, PencilLine, Plus, Search, Settings as SettingsIcon, SquarePen, Trash2, X } from "lucide-react";
 import type { ProjectIcon, ProjectItem } from "../../types";
 import { ProjectIconMenu, ProjectTile } from "../ui/controls";
 import { useLang } from "../../app/i18n";
+import type { TeamRun } from "../../app/sessions";
+import { JobIcon } from "../chat/RunCard";
 
 interface SidebarProps {
   projects: ProjectItem[];
   activeSessionId: string;
+  runs: TeamRun[];
+  agentView?: { run: string; index: number };
+  onOpenAgent: (project: ProjectItem, run: TeamRun, index: number) => void;
+  onArchive: (projectId: string, sessionId: string, archived: boolean) => void;
   onAssignFolder?: (id: string) => void;
   onPin: (id: string) => void;
   onPickFolder?: () => void;
@@ -30,6 +36,7 @@ type CtxMenu =
 export default function Sidebar({
   projects,
   activeSessionId,
+  runs, agentView, onOpenAgent, onArchive,
   onPin, onAssignFolder, onPickFolder,
   onCreateProject,
   onNewSession,
@@ -48,6 +55,7 @@ export default function Sidebar({
   const [query, setQuery] = useState("");
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [pickerFor, setPickerFor] = useState<string | null>(null);
+  const [archiveOpen, setArchiveOpen] = useState<Record<string, boolean>>({});
   const [ctxMenu, setCtxMenu] = useState<CtxMenu | null>(null);
   const [confirmKind, setConfirmKind] = useState<"clear" | "delete" | null>(null);
   const [renamingProject, setRenamingProject] = useState<string | null>(null);
@@ -108,7 +116,23 @@ export default function Sidebar({
     }))
     .filter((p) => p.sessions.length > 0)
     .sort((a,b) => Number(!!b.pinned) - Number(!!a.pinned));
+  const menuSession = ctxMenu?.kind === "session" ? projects.find(p => p.id === ctxMenu.pid)?.sessions.find(s => s.id === ctxMenu.sid) : undefined;
   const pinned = projects.find(p => p.id === ctxMenu?.pid)?.pinned;
+
+  // Active chats first, then the archive. A search looks through both.
+  const rows = (p: ProjectItem): (ProjectItem["sessions"][number] | "archive")[] => {
+    const archived = p.sessions.filter(s => s.archived);
+    if (q || !archived.length) return p.sessions;
+    const open = archiveOpen[p.id] || archived.some(s => s.id === activeSessionId);
+    return [...p.sessions.filter(s => !s.archived), "archive", ...(open ? archived : [])];
+  };
+  // Agents of the latest run sit under their chat while it is open or still working.
+  const agentsOf = (sid: string) => {
+    const mine = runs.filter(run => run.sid === sid);
+    const run = mine.find(r => r.id === agentView?.run) ?? mine[0];
+    if (!run || (sid !== activeSessionId && run.phase !== "exploring")) return [];
+    return run.jobs.map((job, index) => ({ run, job, index }));
+  };
 
   const closeSearch = () => {
     setSearchOpen(false);
@@ -204,7 +228,12 @@ export default function Sidebar({
             )}
             {!collapsed[p.id] && (
               <div className="proj-sessions">
-                {p.sessions.map((s) => renamingSession?.sid === s.id ? (
+                {rows(p).map((s) => s === "archive" ? (
+                  <button key="archive" type="button" className="session-row archive-row" aria-expanded={!!archiveOpen[p.id]}
+                    onClick={() => setArchiveOpen(a => ({ ...a, [p.id]: !a[p.id] }))}>
+                    <ChevronRight size={12} /><span className="s-title">{t("archived", { count: p.sessions.filter(x => x.archived).length })}</span>
+                  </button>
+                ) : renamingSession?.sid === s.id ? (
                   <form
                     key={s.id}
                     className="session-row session-rename"
@@ -225,10 +254,10 @@ export default function Sidebar({
                     />
                   </form>
                 ) : (
+                  <Fragment key={s.id}>
                   <button
-                    key={s.id}
                     type="button"
-                    className={`session-row${s.id === activeSessionId ? " active" : ""}`}
+                    className={`session-row${s.id === activeSessionId && !agentView ? " active" : ""}${s.archived ? " is-archived" : ""}`}
                     onClick={() => onOpenSession(p, s.id)}
                     onContextMenu={(e) => openCtx(e, { x: e.clientX, y: e.clientY, kind: "session", pid: p.id, sid: s.id })}
                   >
@@ -237,6 +266,14 @@ export default function Sidebar({
                     </span>
                     <span className="s-title">{s.title}</span>
                   </button>
+                  {agentsOf(s.id).map(({ run, job, index }) => (
+                    <button key={run.id + index} type="button" title={job.title}
+                      className={`session-row agent-row${agentView?.run === run.id && agentView.index === index ? " active" : ""}`}
+                      onClick={() => onOpenAgent(p, run, index)}>
+                      <JobIcon status={job.status} /><span className="s-title">{job.title}</span>
+                    </button>
+                  ))}
+                  </Fragment>
                 ))}
               </div>
             )}
@@ -253,7 +290,7 @@ export default function Sidebar({
             role="menu"
             style={{
               left: Math.min(ctxMenu.x, window.innerWidth - 230),
-              top: Math.min(ctxMenu.y, window.innerHeight - 280),
+              top: Math.min(ctxMenu.y, window.innerHeight - 320),
             }}
             onContextMenu={(e) => e.preventDefault()}
           >
@@ -313,6 +350,10 @@ export default function Sidebar({
                 }}>
                   <PencilLine size={14} />
                   {t("rename")}
+                </button>
+                <button type="button" onClick={() => { onArchive(ctxMenu.pid, ctxMenu.sid, !menuSession?.archived); closeCtx(); }}>
+                  {menuSession?.archived ? <ArchiveRestore size={14} /> : <Archive size={14} />}
+                  {t(menuSession?.archived ? "unarchive" : "archive")}
                 </button>
                 <button type="button" onClick={() => setConfirmKind("clear")}>
                   <Eraser size={14} />
