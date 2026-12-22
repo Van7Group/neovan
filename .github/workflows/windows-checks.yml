@@ -48,3 +48,8 @@ jobs:
           name: windows-tests
           path: neovan-tests.exe
           retention-days: 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web
+          path: dist
+          retention-days: 1

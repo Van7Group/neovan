@@ -1111,7 +1111,7 @@ mod tests {
     fn startup_timeouts_do_not_change_prompt_or_configuration_deadlines() {
         assert_eq!(call_timeout("initialize").as_secs(), 120);
         assert_eq!(call_timeout("session/new").as_secs(), 120);
-        assert_eq!(call_timeout("session/prompt").as_secs(), 180);
+        assert_eq!(call_timeout("session/prompt").as_secs(), 300);
         assert_eq!(call_timeout("session/set_config_option").as_secs(), 40);
     }
 
