@@ -729,7 +729,7 @@ function Shell() {
                   : "Chats could not be saved. Copy important text before restarting."}
               </div>}
 
-              <MessageList key={activeSessionId + (viewed ? agentView!.run + agentView!.index : "")}
+              <MessageList key={"chat-" + activeSessionId + (viewed ? agentView!.run + agentView!.index : "")}
                 blocks={agentBlocks ?? blocks}
                 runs={chatRuns} onOpenAgent={viewed ? undefined : openAgent}
                 working={viewed ? viewed.status === "running" : working && workingSession.current === activeSessionId}
