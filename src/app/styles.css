@@ -60,6 +60,19 @@ svg { flex: none; }
   display: flex; align-items: center; gap: 4px; padding: 0 6px 0 10px;
   user-select: none; position: relative; z-index: 40;
 }
+.titlebar-strip:has(.window-controls) {
+  background: var(--outer); color: var(--text); padding-right: 0;
+  z-index: auto;
+}
+.window-title { font-size: 12px; font-weight: 500; color: var(--dim); margin-left: 6px; }
+.window-controls {
+  display: flex; height: 100%; margin-left: auto; position: relative; z-index: 200;
+  background: var(--outer); color: var(--text);
+}
+.window-controls button { width: 46px; display: grid; place-items: center; }
+.window-controls button:hover { background: var(--hover); }
+.window-controls button:last-child:hover { background: #c42b1c; color: white; }
+.window-controls svg { stroke-width: 1.5; }
 .tb-icon { width: 30px; height: 26px; display: grid; place-items: center; border-radius: 6px; color: var(--dim); }
 .tb-icon:hover { background: var(--hover); color: var(--text); }
 .tb-icon.active { color: var(--text); }

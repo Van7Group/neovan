@@ -62,6 +62,7 @@ export const ro = {
   sidebar: "Bară laterală",
   minimize: "Minimizează",
   maximize: "Maximizează",
+  restoreWindow: "Restabilește",
   close: "Închide",
   closePanel: "Închide panoul",
   panel: "Panou",

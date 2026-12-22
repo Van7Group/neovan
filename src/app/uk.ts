@@ -62,6 +62,7 @@ export const uk = {
   sidebar: "Бічна панель",
   minimize: "Згорнути",
   maximize: "Розгорнути",
+  restoreWindow: "Відновити",
   close: "Закрити",
   closePanel: "Закрити панель",
   panel: "Панель",
