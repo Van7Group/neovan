@@ -229,3 +229,22 @@ test("a server-provided reset time reaches the chat", async () => {
   assert.equal(limit.free, true);
   assert.ok(limit.until >= before + 60000 && limit.until <= Date.now() + 60000);
 });
+
+import { attachmentPrompt, canReadAttachment } from "../src/app/attachments.ts";
+
+test("attachments preserve the user's instructions and file order", async () => {
+  const files = [new File(["first"],"x.md"),new File(["second"],"y.rs")];
+  const prompt = await attachmentPrompt("compare these", "x.md, y.rs", files);
+  assert.equal(prompt, "compare these\n\nx.md, y.rs\n\n--- x.md ---\nfirst\n\n--- y.rs ---\nsecond");
+});
+
+test("binary, unreadable and large attachments do not replace or erase the prompt", async () => {
+  const binary = new File(["data"],"image.png");
+  const large = new File(["z".repeat(100001)],"large.md");
+  const moved = new File(["missing"],"lost.txt");
+  moved.text = async () => { throw Error("moved"); };
+  assert.ok(!canReadAttachment(large) && !canReadAttachment(binary));
+  assert.equal(await attachmentPrompt("ask","list",[binary,large,moved]),"ask\n\nlist");
+  const long = new File(["x".repeat(8100)],"note.md");
+  assert.equal(await attachmentPrompt("", "files", [long]),"files\n\n--- note.md ---\n"+"x".repeat(8000));
+});

@@ -2,12 +2,13 @@ import { invoke } from "@tauri-apps/api/core";
 import { isTauri } from "./updates";
 import { type EngineStage, localChat, stopLocal } from "./localOpenCode";
 import { runTeam } from "./team";
+import { useRunLabels } from "../components/chat/RunCard";
 import { SessionMeters } from "../components/layout/SessionMeters";
 import { ChangeList } from "../components/chat/Changes";
 import { automatic, type PermissionMode } from "./access";
 import { runAgent, type Approval } from "./agent";
 import { useApproval, FileBrowser } from "./ProjectTools";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Activity, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
 import Titlebar from "../components/layout/Titlebar";
 import Sidebar from "../components/layout/Sidebar";
@@ -16,12 +17,14 @@ import MessageList from "../components/chat/MessageList";
 import Composer from "../components/chat/Composer";
 import SettingsDialog, { type PageId } from "../components/settings/SettingsDialog";
 import { effortOptions } from "./provider";
+import { profileCandidates, rotationOrder, withCandidates } from "./fallback";
 import { agents } from "../data/mock";
-import { DEFAULT_THEME_ID } from "../themes/themes";
+import { DEFAULT_THEME_ID, THEMES } from "../themes/themes";
 import { useUpdates } from "./useUpdates";
 import "./workspace.css";
 import { removeProject, recordRun, restoreWorkspace, saveWorkspace, SESSION_KEY, type TeamRun } from "./sessions";
 import { useProvider } from "./useProvider";
+import { withQuotes, type Quote } from "./quotes";
 import type { ChatMessage } from "./protocols";
 import type { Block, ProjectIcon, ProjectItem } from "../types";
 import { LanguageProvider, newTitles, useLang } from "./i18n";
@@ -113,7 +116,8 @@ function CommandPalette({
 
 function Shell() {
   const { t, lang } = useLang();
-  const [sideOpen, setSideOpen] = useState(true);
+  const [sideOpen, setSideOpen] = useState(() => loadBool("neovan-sidebar", true));
+  useEffect(() => { localStorage.setItem("neovan-sidebar", sideOpen ? "1" : "0"); }, [sideOpen]);
   const [panelOpen, setPanelOpen] = useState(false);
   const [settingsPage, setSettingsPage] = useState<PageId | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -122,7 +126,7 @@ function Shell() {
   const [motion, setMotion] = useState(() => loadBool(MOTION_KEY, true));
   const [fontSize, setFontSize] = useState(() => {
     const v = Number(localStorage.getItem(FONT_SIZE_KEY));
-    return v >= 13 && v <= 16 ? v : 15;
+    return Number.isInteger(v) && v >= 13 && v <= 16 ? v : 15;
   });
   const [initial] = useState(() => restoreWorkspace(localStorage.getItem(SESSION_KEY)));
   const [removeId, setRemoveId] = useState("");
@@ -130,9 +134,29 @@ function Shell() {
   useEffect(() => { if (removeId) removal.current?.showModal(); }, [removeId]);
   const [projects, setProjects] = useState(initial.projects);
   const [activeProjectId, setActiveProjectId] = useState(initial.activeProjectId);
-  const [activeSessionId, setActiveSessionId] = useState(initial.activeSessionId);
+  const [activeSessionId, setSessionId] = useState(initial.activeSessionId);
+  const [agentView, setAgentView] = useState<{ run: string; index: number }>();
+  // Selecting a parent also leaves its agent when the session ID stays the same.
+  const selectChat = (id: string) => {
+    setSessionId(id);
+    setAgentView(undefined);
+  };
   const [blocksBySession, setBlocksBySession] = useState(initial.blocksBySession);
   const [drafts, setDrafts] = useState(initial.drafts);
+  const [quoteDrafts, setQuoteDrafts] = useState(initial.quoteDrafts ?? {});
+  const focusQuote = useRef("");
+  const updateQuotes = (quotes: Quote[], sid = activeSessionId) => setQuoteDrafts(prev => {
+    const next = { ...prev };
+    if (quotes.length) next[sid] = quotes;
+    else delete next[sid];
+    return next;
+  });
+  const addQuote = useCallback((text: string, source: string) => {
+    const item = { id: crypto.randomUUID(), source, text, comment: "" };
+    focusQuote.current = item.id;
+    setQuoteDrafts(prev => ({ ...prev, [activeSessionId]: [...(prev[activeSessionId] ?? []), item] }));
+    setAgentView(undefined);
+  }, [activeSessionId]);
   const [saveFailed, setSaveFailed] = useState(false);
   const [granted, setGranted] = useState<string[]>([]);
   const [checkedRoot, setCheckedRoot] = useState<string>();
@@ -146,7 +170,7 @@ function Shell() {
     const session = { id: sid, title: t("newSession"), letter: "N" };
     setProjects(ps => [...ps, { id, name, root, dot: "#4f83cc", icon: "folder", sessions: [session] }]);
     setActiveProjectId(id);
-    setActiveSessionId(sid);
+    selectChat(sid);
     setSettingsPage(null);
   };
   const forgetFolder = (root?: string) => {
@@ -184,7 +208,7 @@ function Shell() {
       } else if (project) {
         setSettingsPage(null);
         setActiveProjectId(project.id);
-        setActiveSessionId(project.id === activeProjectId ? activeSessionId : project.sessions[0].id);
+        selectChat(project.id === activeProjectId ? activeSessionId : project.sessions[0].id);
       } else {
         createProject(root.split(/[\\/]/).pop() || root, undefined, root);
       }
@@ -209,10 +233,8 @@ function Shell() {
   const [archiveLimited, setArchiveLimited] = useState(false);
   const chatRuns = useMemo(() => runs.filter(run => run.sid === activeSessionId), [runs, activeSessionId]);
   // An agent of a run opened as its own chat.
-  const [agentView, setAgentView] = useState<{ run: string; index: number }>();
   const viewed = agentView && chatRuns.find(run => run.id === agentView.run)?.jobs[agentView.index];
   const openAgent = useCallback((run: string, index: number) => setAgentView({ run, index }), []);
-  useEffect(() => setAgentView(undefined), [activeSessionId]);
   const [working, setWorking] = useState(false);
   const provider = useProvider(working);
   const [chatStage, setChatStage] = useState<EngineStage>();
@@ -236,7 +258,10 @@ function Shell() {
     return () => query.removeEventListener("change", update);
   }, []);
   const [themeId, setThemeId] = useState<string>(
-    () => localStorage.getItem(THEME_KEY) || DEFAULT_THEME_ID,
+    () => {
+      const saved = localStorage.getItem(THEME_KEY);
+      return THEMES.find(theme => theme.id === saved)?.id ?? DEFAULT_THEME_ID;
+    },
   );
   const workingSession = useRef<string | null>(null);
   const updates = useUpdates(lang, working);
@@ -245,7 +270,7 @@ function Shell() {
   useEffect(() => {
     const save = () => {
       try {
-        const kept = saveWorkspace({ projects, activeProjectId, activeSessionId, blocksBySession, drafts, runs }, localStorage);
+        const kept = saveWorkspace({ projects, activeProjectId, activeSessionId, blocksBySession, drafts, quoteDrafts, runs }, localStorage);
         // Keep the live panel usable even when the browser cannot persist all reports.
         savedRuns.current = runs;
         setArchiveLimited(kept !== runs);
@@ -254,7 +279,7 @@ function Shell() {
         setSaveFailed(true);
       }
     };
-    if (savedRuns.current !== runs || (!working && !drafts[activeSessionId])) return save();
+    if (savedRuns.current !== runs || (!working && !drafts[activeSessionId] && !quoteDrafts[activeSessionId]?.length)) return save();
     // Avoid serializing the whole history on every streamed token.
     const timer = window.setTimeout(save, 250);
     const onHide = () => { if (document.hidden) save(); };
@@ -265,7 +290,7 @@ function Shell() {
       document.removeEventListener("visibilitychange", onHide);
       window.removeEventListener("pagehide", save);
     };
-  }, [projects, activeProjectId, activeSessionId, blocksBySession, drafts, working, runs]);
+  }, [projects, activeProjectId, activeSessionId, blocksBySession, drafts, quoteDrafts, working, runs]);
 
   useLayoutEffect(() => {
     document.documentElement.dataset.mode = light ? "light" : "dark";
@@ -307,6 +332,8 @@ function Shell() {
 
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0];
   const root = activeProject?.root;
+  const background = working && workingSession.current !== activeSessionId
+    ? projects.find(p => p.sessions.some(s => s.id === workingSession.current)) : undefined;
   const connected = !!root && granted.includes(root);
   const restoring = !!root && isTauri() && !connected && checkedRoot !== root;
   // Check only the visible project. A slow or disconnected drive must not block other chats.
@@ -342,6 +369,7 @@ function Shell() {
     activeProject?.sessions.find((s) => s.id === activeSessionId)?.title ?? t("sessionFallback");
   const blocks = blocksBySession[activeSessionId] ?? [];
 
+  const runLabels = useRunLabels();
   const agentBlocks = useMemo<Block[] | undefined>(() => viewed && [
     { type: "user", text: viewed.task },
     { type: "assistant", text: viewed.log || viewed.report || "", changes: viewed.changes },
@@ -352,13 +380,22 @@ function Shell() {
   // Rough context estimate: ~4 chars per token (label only, not a bill).
   const counts = useMemo(() => {
     let total = 0, user = 0, previous = "";
-    for (const block of blocks) {
-      if ("text" in block) total += block.text.length;
-      if (block.type === "user") { user += block.text.length; previous = block.text; }
+    for (const block of agentBlocks ?? blocks) {
+      if (block.type === "user") {
+        const size = withQuotes(block.text, block.quotes).length;
+        total += size;
+        user += size;
+        previous = block.text;
+      } else if ("text" in block) total += block.text.length;
     }
     return {tokens: Math.round(total / 4), userTokens: Math.round(user / 4), previous};
-  }, [blocks]);
-  const meters = { provider, userTokens: counts.userTokens, tokens: counts.tokens, messages: blocks.length, onLimits: () => setSettingsPage("limits") };
+  }, [blocks, agentBlocks]);
+  const meters = {
+    provider, userTokens: counts.userTokens, tokens: counts.tokens,
+    messages: (agentBlocks ?? blocks).length,
+    modelName: viewed ? viewed.model ?? t("agentsLabel") : team?.lead.name,
+    onLimits: () => setSettingsPage("limits"),
+  };
   const setLastAssistantText = (sid: string, value: string) => {
     setBlocksBySession((m) => {
       const arr = [...(m[sid] ?? [])];
@@ -385,12 +422,14 @@ function Shell() {
     const sid = activeSessionId;
     if (!activeProjectId) createProject(t("chats"), sid);
     // Name a new chat after its first request.
-    const title = text.trim().split("\n")[0].replace(/^[#*\s]+/, "").slice(0, 60);
+    const requestTitle = text.trim() || quoteDrafts[sid]?.find(q => q.comment.trim())?.comment.trim() || "";
+    const title = requestTitle.split("\n")[0].replace(/^[#*\s]+/, "").slice(0, 60);
     if (title && !blocksBySession[sid]?.length) setProjects(ps => ps.map(p => ({ ...p, sessions: p.sessions.map(s =>
       s.id === sid && newTitles.includes(s.title) ? { ...s, title } : s) })));
     workingSession.current = sid;
     setStartedAt(Date.now());
     const crew = resume ? provider.team : team;
+    const quotes = resume ? undefined : quoteDrafts[sid];
     const earlier = resume ? (blocksBySession[sid] ?? []).slice(0, resume.at! - 1) : blocksBySession[sid] ?? [];
     const history: ChatMessage[] = [
       {
@@ -401,8 +440,8 @@ function Shell() {
         .filter((b): b is Extract<Block, { type: "user" } | { type: "assistant" }> =>
           b.type === "user" || b.type === "assistant",
         )
-        .map((b) => ({ role: b.type, content: b.text })),
-      { role: "user", content: historyText ?? text },
+        .map((b) => ({ role: b.type, content: b.type === "user" ? withQuotes(b.text, b.quotes) : b.text })),
+      { role: "user", content: withQuotes(historyText ?? text, quotes) },
     ];
     const priorChanges = resume ? (blocksBySession[sid]?.[resume.at!] as { changes?: FileChange[] } | undefined)?.changes ?? [] : [];
     if (resume) setLastAssistantText(sid, "");
@@ -410,7 +449,7 @@ function Shell() {
       ...m,
       [sid]: [
         ...(m[sid] ?? []),
-        { type: "user", text },
+        { type: "user", text, ...(quotes?.length && { quotes }) },
         { type: "assistant", text: "" },
       ],
     }));
@@ -432,22 +471,25 @@ function Shell() {
     const log = root ? changeLog(root) : undefined;
     let step = 0;
     const request = (onText: (value: string) => void) =>
-      provider.local ? localChat(model.id, history, onText, () => stopped.current, provider.profile, sid, root ? {
-        root, mode: agent,
-        approve,
-        close: approval.dismiss,
-        refresh: () => setRevision(n => n + 1),
-        done: ({ edit }) => { if (edit && log) setChanges(sid, log(edit.path, edit.before, edit.after)); },
-      } : undefined, undefined, setChatStage)
+      provider.local ? withCandidates(
+        profileCandidates([model.id, ...provider.spare], rotationOrder(provider.profile, provider.profiles)),
+        provider.limitsOf(), () => stopped.current,
+        ({ model: candidateModel, profile }) => localChat(candidateModel, history, onText, () => stopped.current, profile, sid, root ? {
+          root, mode: agent,
+          approve,
+          close: approval.dismiss,
+          refresh: () => setRevision(n => n + 1),
+          done: ({ edit }) => { if (edit && log) setChanges(sid, log(edit.path, edit.before, edit.after)); },
+        } : undefined, undefined, setChatStage))
         : provider.store.chat(sid, model.value, provider.keyId, history, onText, step++ === 0, variant);
     const display = (reply: string) => {
       textSoFar = reply;
       setLastAssistantText(sid, reply);
     };
     const coordinated = root && provider.local && (!!resume || agent === "Orchestrator");
-    const run = coordinated ? resume ? { id: resume.id, sid, at: resume.at, startedAt: resume.startedAt, title: resume.title } : { id: crypto.randomUUID(), sid, at: (blocksBySession[sid]?.length ?? 0) + 1, startedAt: Date.now(), title: text.trim().slice(0, 100) } : null;
+    const run = coordinated ? resume ? { id: resume.id, sid, at: resume.at, startedAt: resume.startedAt, title: resume.title } : { id: crypto.randomUUID(), sid, at: (blocksBySession[sid]?.length ?? 0) + 1, startedAt: Date.now(), title: requestTitle.slice(0, 100) } : null;
     const task = coordinated ? runTeam({
-      root, model: model.id, workerModel: crew?.worker.id ?? model.id, spare: provider.spare, limits: provider.limitsOf(), resume: resume?.jobs, profile: provider.profile, history, display,
+      root, model: model.id, workerModel: crew?.worker.id ?? model.id, spare: provider.spare, limits: provider.limitsOf(), resume: resume?.jobs, profile: provider.profile, profiles: provider.profiles, history, display,
       stopped: () => stopped.current,
       progress: state => { if (run) setRuns(prev => recordRun(prev, { ...run, ...state })); },
       approve: (name, action) => approval.ask(root, name, action, always(action)),
@@ -497,7 +539,7 @@ function Shell() {
   const resumeRun = (id: string) => {
     const run = runs.find(r => r.id === id);
     const asked = run?.at ? blocks[run.at - 1] : undefined;
-    if (run && asked?.type === "user" && run.at === blocks.length - 1) send(asked.text, undefined, run);
+    if (run && asked?.type === "user" && run.at === blocks.length - 1) send(asked.text, withQuotes(asked.text, asked.quotes), run);
   };
 
   const newSession = () => {
@@ -510,12 +552,12 @@ function Shell() {
           : p,
       ),
     );
-    setActiveSessionId(id);
+    selectChat(id);
   };
 
   const openSession = (project: ProjectItem, sessionId: string) => {
     setActiveProjectId(project.id);
-    setActiveSessionId(sessionId);
+    selectChat(sessionId);
   };
 
   const changeProjectStyle = (projectId: string, icon: ProjectIcon, color: string) => {
@@ -548,7 +590,7 @@ function Shell() {
     const next = sessions.find(s => !s.archived);
     if (!next) sessions = [...sessions, { id: crypto.randomUUID(), title: t("newSession"), letter: "N" }];
     setProjects(ps => ps.map(p => p.id === pid ? { ...p, sessions } : p));
-    if (archived && sid === activeSessionId) setActiveSessionId((next ?? sessions[sessions.length - 1]).id);
+    if (archived && sid === activeSessionId) selectChat((next ?? sessions[sessions.length - 1]).id);
   };
 
   const newSessionInProject = (pid: string) => {
@@ -562,12 +604,14 @@ function Shell() {
       ),
     );
     setActiveProjectId(pid);
-    setActiveSessionId(id);
+    selectChat(id);
   };
 
   const clearSessionById = (sid: string) => {
     if (working && workingSession.current === sid) return;
+    if (sid === activeSessionId) setAgentView(undefined);
     setProjects(ps => ps.map(p => ({ ...p, sessions: p.sessions.map(s => s.id === sid ? { ...s, permission: undefined } : s) })));
+    updateQuotes([], sid);
     setRuns(prev => prev.filter(run => run.sid !== sid));
     if (provider.local && !working && sid === activeSessionId) stopLocal();
     setBlocksBySession((m) => {
@@ -581,6 +625,7 @@ function Shell() {
 
   const deleteSessionById = (pid: string, sid: string) => {
     if (working && workingSession.current === sid) return;
+    updateQuotes([], sid);
     setRuns(prev => prev.filter(run => run.sid !== sid));
     const wasActive = sid === activeSessionId;
     if (wasActive && provider.local && !working) stopLocal();
@@ -606,7 +651,7 @@ function Shell() {
     if (wasActive) {
       const project = next.find(p => p.id === pid) ?? next[0];
       setActiveProjectId(project?.id ?? "");
-      setActiveSessionId(project?.sessions[0]?.id ?? "unsaved");
+      selectChat(project?.sessions[0]?.id ?? "unsaved");
     }
   };
 
@@ -614,7 +659,7 @@ function Shell() {
   const blocked = removing?.sessions.some(s => s.id === workingSession.current);
   const confirmRemoval = () => {
     if (!removing || blocked) return;
-    const next = removeProject({projects, activeProjectId, activeSessionId, blocksBySession, drafts, runs}, removing.id);
+    const next = removeProject({projects, activeProjectId, activeSessionId, blocksBySession, drafts, quoteDrafts, runs}, removing.id);
     if (removing.id === activeProjectId) {
       if (provider.local && !working) stopLocal();
       setPanelOpen(false);
@@ -622,9 +667,10 @@ function Shell() {
     forgetFolder(removing.root);
     setProjects(next.projects);
     setActiveProjectId(next.activeProjectId);
-    setActiveSessionId(next.activeSessionId);
+    selectChat(next.activeSessionId);
     setBlocksBySession(next.blocksBySession);
     setDrafts(next.drafts);
+    setQuoteDrafts(next.quoteDrafts ?? {});
     setRuns(next.runs);
     setRemoveId("");
   };
@@ -644,15 +690,24 @@ function Shell() {
     },
   ];
 
+  const viewingAgent = !!viewed;
   // Shortcuts listed in Settings -> Shortcuts.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!e.ctrlKey && !e.metaKey) return;
+      if (e.key === "Escape" && viewingAgent && !settingsPage && !paletteOpen && !removal.current?.open &&
+          !approval.pending.current && !e.defaultPrevented && !e.isComposing &&
+          !(e.target instanceof HTMLInputElement) && !document.querySelector(".ctx-menu, .proj-menu-backdrop, .drop-menu, .meter-pop, dialog[open]")) {
+        setAgentView(undefined);
+        return;
+      }
+      if ((!e.ctrlKey && !e.metaKey) || e.isComposing || e.defaultPrevented) return;
       const k = e.key.toLowerCase();
       if (removal.current?.open || settingsPage || approval.pending.current) return;
       if (k === "p" || e.code === "KeyP") {
         e.preventDefault();
         setPaletteOpen((v) => !v);
+      } else if (paletteOpen) {
+        return;
       } else if (k === "b" || e.code === "KeyB") {
         e.preventDefault();
         setSideOpen((v) => !v);
@@ -666,7 +721,7 @@ function Shell() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [activeProjectId, lang, settingsPage]);
+  }, [activeProjectId, lang, settingsPage, paletteOpen, viewingAgent]);
 
   return (
     <div
@@ -676,8 +731,8 @@ function Shell() {
       <Sidebar
         projects={projects}
         activeSessionId={activeSessionId}
-        runs={runs} agentView={agentView}
-        onOpenAgent={(project, run, index) => { openSession(project, run.sid); window.setTimeout(() => openAgent(run.id, index)); }}
+        runs={runs} agentView={viewed ? agentView : undefined}
+        onOpenAgent={(project, run, index) => { openSession(project, run.sid); openAgent(run.id, index); }}
         onArchive={archiveSession}
         onPin={id => setProjects(ps => ps.map(p => p.id === id ? {...p, pinned: !p.pinned} : p))}
         onPickFolder={isTauri() ? () => pickFolder() : undefined}
@@ -702,6 +757,7 @@ function Shell() {
               {activeProject && <SessionHeader key={"header-" + activeSessionId}
                 project={activeProject}
                 title={activeTitle}
+                onReturn={viewed ? () => setAgentView(undefined) : undefined}
                 working={working && workingSession.current === activeSessionId}
                 meters={meters}
                 panelOpen={panelOpen}
@@ -716,7 +772,7 @@ function Shell() {
 
               {updates.banner}
               {folderError && <div className="update-banner" role="alert"><span>{folderError}</span>
-                <button onClick={() => setFolderError("")}><X size={14}/></button></div>}
+                <button aria-label={t("close")} onClick={() => setFolderError("")}><X size={14}/></button></div>}
               {root && <div className="folder-status">
                 <span className="project-path" title={root}>{root}</span>
                 {restoring && <small role="status">{t("checking")}</small>}
@@ -740,15 +796,21 @@ function Shell() {
                   : "Chats could not be saved. Copy important text before restarting."}
               </div>}
 
-              <MessageList key={"chat-" + activeSessionId + (viewed ? agentView!.run + agentView!.index : "")}
-                blocks={agentBlocks ?? blocks}
-                onResume={working || !connected || !provider.team ? undefined : resumeRun}
-                runs={chatRuns} onOpenAgent={viewed ? undefined : openAgent}
-                working={viewed ? viewed.status === "running" : working && workingSession.current === activeSessionId}
-                startedAt={startedAt}
-                autoScroll={autoScroll}
-              />
-              {working && <button className="set-btn stop-agent" onClick={() => {
+              <Activity mode={viewed ? "hidden" : "visible"}>
+                <MessageList key={activeSessionId} blocks={blocks}
+                  onResume={working || !connected || !provider.team ? undefined : resumeRun}
+                  runs={chatRuns} onOpenAgent={openAgent} onQuote={addQuote}
+                  working={working && workingSession.current === activeSessionId}
+                  startedAt={startedAt} autoScroll={autoScroll} />
+              </Activity>
+              {agentBlocks && viewed && agentView && <MessageList
+                key={agentView.run + ":" + agentView.index} blocks={agentBlocks}
+                onQuote={addQuote} quoteSource={viewed.title}
+                working={viewed.status === "running"} startedAt={startedAt} autoScroll={autoScroll} />}
+              {background && <button className="set-btn stop-agent" onClick={() => {
+                if (workingSession.current) openSession(background, workingSession.current);
+              }}>{t("activeChat")}</button>}
+              {working && workingSession.current === activeSessionId && <button className="set-btn stop-agent" onClick={() => {
                 stopped.current = true;
                 approval.dismiss();
                 if (provider.local) stopLocal();
@@ -756,25 +818,29 @@ function Shell() {
               }}>{lang === "ru" ? "Остановить после текущей операции" : "Stop after current operation"}</button>}
               {connectionStage && <div role="status" className="engine-status">{t(connectionStage)}</div>}
               {viewed ? <div className="composer-wrap"><div className="composer-col agent-bar">
-                <span><strong>{viewed.title}</strong><small>{t("agentsLabel")}</small></span>
+                <span><strong>{viewed.title}</strong><small>{[runLabels[viewed.status], viewed.model].filter(Boolean).join(" ")}</small></span>
                 <button className="set-btn primary" onClick={() => setAgentView(undefined)}>{t("backToChat")}</button>
-              </div></div> : <Composer
-                key={activeSessionId}
-                previous={counts.previous}
-                draft={drafts[activeSessionId] ?? ""}
-                setDraft={setDraft}
-                projectOpen={!!root}
-                access={access}
-                onAccessChange={chooseAccess}
-                agent={agent}
-                provider={provider}
-                busy={working || restoring || updates.installing}
-                openProviders={() => setSettingsPage("providers")}
-                variant={variant}
-                onAgentChange={setAgent}
-                onVariantChange={setVariant}
-                onSend={send}
-              />}
+              </div></div> : null}
+              <Activity mode={viewed ? "hidden" : "visible"}>
+                <Composer
+                  key={activeSessionId}
+                  previous={counts.previous}
+                  quotes={quoteDrafts[activeSessionId] ?? []} onQuotes={updateQuotes} focusQuote={focusQuote}
+                  draft={drafts[activeSessionId] ?? ""}
+                  setDraft={setDraft}
+                  projectOpen={!!root}
+                  access={access}
+                  onAccessChange={chooseAccess}
+                  agent={agent}
+                  provider={provider}
+                  busy={working || restoring || updates.installing}
+                  openProviders={() => setSettingsPage("providers")}
+                  variant={variant}
+                  onAgentChange={setAgent}
+                  onVariantChange={setVariant}
+                  onSend={send}
+                />
+              </Activity>
             </div>
 
             {panelOpen && (

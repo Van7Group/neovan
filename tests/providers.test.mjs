@@ -4,8 +4,20 @@ import { build } from "esbuild";
 
 const { outputFiles } = await build({ stdin: { contents: 'export * from "./src/app/providerList"; export * from "./src/app/ratings"', resolveDir: process.cwd() },
   bundle: true, write: false, format: "esm" });
-const { PROVIDER_LIST, FREE_PROVIDERS, findProviders, freeModel, providerInfo, teamModels } =
+const { defaultLocalModel, PROVIDER_LIST, FREE_PROVIDERS, findProviders, freeModel, providerInfo, teamModels } =
   await import("data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64"));
+
+test("missing local choices do not select a paid model from the top of the catalog", () => {
+  const paid = {id:"example/paid",value:"paid",free:false};
+  const unknown = {id:"example/unknown",value:"unknown"};
+  const free = {id:"example/free",value:"free",free:true};
+  const muse = {id:"opencode/muse-ember-1.1-free",value:"muse",free:true};
+  assert.equal(defaultLocalModel([paid,unknown], "gone"), "");
+  assert.equal(defaultLocalModel([paid,free], "gone"), "free");
+  assert.equal(defaultLocalModel([paid,free,muse]), "muse");
+  assert.equal(defaultLocalModel([paid,free,muse], "paid"), "paid");
+  assert.equal(defaultLocalModel([]), "");
+});
 
 test("only models a provider publishes as free are marked free", () => {
   for (const id of ["opencode/muse-ember-1.1-free", "openrouter/recursive/flint-v1.1:free", "openrouter/openrouter/free", "groq/openai/gpt-oss-120b",

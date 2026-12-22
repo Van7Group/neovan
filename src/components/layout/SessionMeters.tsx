@@ -10,6 +10,7 @@ export interface MeterProps {
   provider: Provider;
   userTokens: number;
   tokens: number;
+  modelName?: string;
   messages: number;
   onLimits: () => void;
 }
@@ -17,7 +18,7 @@ function fresh(rate: Rate | undefined, now: number) {
   return rate && (!rate.resetsAt || rate.resetsAt > now) ? rate : undefined;
 }
 
-export function SessionMeters({ provider, userTokens, tokens, messages, onLimits }: MeterProps) {
+export function SessionMeters({ provider, userTokens, tokens, messages, modelName, onLimits }: MeterProps) {
   const { t, lang } = useLang();
   const ru = lang === "ru";
   const fmt = (v: number) => v.toLocaleString(lang);
@@ -26,7 +27,7 @@ export function SessionMeters({ provider, userTokens, tokens, messages, onLimits
   const [clock, tick] = useState(0);
   const now = Date.now();
   const {selected, local, scoped, profile, usage} = provider;
-  const max = selected?.context;
+  const max = modelName && modelName !== selected?.name ? undefined : selected?.context;
   const matching = local ? [] : scoped.filter(c => c.models?.some(m => m.value === selected?.value));
   const record = matching.length === 1 && matching[0].record.lastModel === selected?.name ? matching[0].record : undefined;
   const requests = fresh(record?.requestRate, now);
@@ -42,6 +43,7 @@ export function SessionMeters({ provider, userTokens, tokens, messages, onLimits
     const outside = (e: Event) => { if (!box.current?.contains(e.target as Node)) setMenu(null); };
     const escape = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        e.stopPropagation();
         box.current?.querySelector<HTMLButtonElement>('[aria-expanded="true"]')?.focus();
         setMenu(null);
       }
@@ -72,7 +74,7 @@ export function SessionMeters({ provider, userTokens, tokens, messages, onLimits
     </button>
     {menu && <section className="meter-pop" aria-label={menu==="context"?context:limit}>
       <strong>{menu==="context"?context:limit}</strong>
-      {selected && <p>{selected.name} ({local ? "ACP" : "API"})</p>}
+      {menu === "context" && modelName ? <p>{modelName}</p> : selected && <p>{selected.name} ({local ? "ACP" : "API"})</p>}
       {menu==="context" ? <>
         <section className="metric-total"><strong>{fmt(tokens)}</strong> {t("estimatedTokens")}</section>
         {max && <><progress max={max} value={tokens}/><p>{t("windowSize")} {fmt(max)}</p></>}

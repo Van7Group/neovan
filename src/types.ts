@@ -26,7 +26,7 @@ export interface ProjectItem {
 export type Seg = { t: string; b?: boolean };
 
 export type Block =
-  | { type: "user"; text: string }
+  | { type: "user"; text: string; quotes?: import("./app/quotes").Quote[] }
   | { type: "assistant"; text: string; changes?: import("./app/diff").FileChange[] }
   | { type: "tools"; segs: Seg[] }
   | { type: "changed"; count: number }

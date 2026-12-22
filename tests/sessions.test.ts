@@ -98,3 +98,22 @@ test("removing a project cleans only its chats, drafts and reports and selects a
   assert.equal(removeProject(next,"other").activeSessionId,"unsaved");
   assert.equal(state.projects.length,2);
 });
+
+import { readQuotes, withQuotes } from "../src/app/quotes.ts";
+
+test("quotes stay with their comment and multiline code remains quoted", () => {
+  const ref = {id:"1",source:"Agent",text:"first\n  second",comment:"why?"};
+  assert.equal(withQuotes("unchanged"),"unchanged");
+  assert.equal(withQuotes("also", [ref]),"> Agent\n> first\n>   second\n\nwhy?\n\nalso");
+  assert.deepEqual(readQuotes([null, ref, ref, { ...ref, id:"2", comment:42 }]), [ref]);
+});
+
+test("quote-only replies and drafts survive reload and follow session removal", () => {
+  const ref = {id:"a",source:"Assistant",text:"a line",comment:"explain"};
+  const p = { ...project, sessions:[{id:"s", title:"One",letter:"O"}] };
+  const block = {type:"user",text:"",quotes:[ref]};
+  const ws = restoreWorkspace(JSON.stringify({projects:[p],blocksBySession:{s:[block]},quoteDrafts:{s:[ref],unknown:[ref]}}));
+  assert.deepEqual(ws.blocksBySession.s,[block]);
+  assert.deepEqual(ws.quoteDrafts,{s:[ref]});
+  assert.deepEqual(removeProject(ws,p.id).quoteDrafts,{});
+});

@@ -68,14 +68,14 @@ export const FileBrowser = memo(function FileBrowser({ root, revision, changes =
   const [path, setPath] = useState("");
   const [query, setQuery] = useState("");
   const [file, setFile] = useState("");
-  const [content, setContent] = useState("");
+  const [content, setContent] = useState<string>();
   const [error, setError] = useState("");
   const [refresh, setRefresh] = useState(0);
   const { lang, t } = useLang();
   useEffect(() => { setQuery(""); }, [path]);
   useEffect(() => {
     let active = true;
-    setContent("");
+    setContent(undefined);
     setError("");
     const action = { tool: file ? "read" : "list", path: path + file || "." };
     invoke<string | null>("project_action", { root, action })
@@ -84,13 +84,13 @@ export const FileBrowser = memo(function FileBrowser({ root, revision, changes =
     return () => { active = false; };
   }, [root, path, file, refresh, revision]);
   const sorted = useMemo(() => {
-    if (file) return [];
+    if (file || !content) return [];
     const byName = new Intl.Collator(lang, {numeric:true});
     return content.split("\n").filter(Boolean)
       .sort((a,b) => Number(b.endsWith("/")) - Number(a.endsWith("/")) || byName.compare(a,b));
   }, [file, content, lang]);
   const entries = useMemo(() => {
-    const filter = query.toLowerCase();
+    const filter = query.trim().toLowerCase();
     return filter ? sorted.filter(name => name.toLowerCase().includes(filter)) : sorted;
   }, [sorted,query]);
   return <section className="file-browser">
@@ -104,9 +104,11 @@ export const FileBrowser = memo(function FileBrowser({ root, revision, changes =
         <RefreshCw size={14}/>
       </button>
     </div>
-    {!file && <label className="pv-search"><Search size={14}/><input placeholder={t("filterFiles")} value={query} onChange={e=>setQuery(e.target.value)}/><small>{entries.length}</small></label>}
-    {!file && query && !entries.length && <p>{t("noMatches")}</p>}
-    {error ? <p role="alert">{error}</p> : file ? <>{changes.filter(c => c.path === path + file).map(c => <DiffView key={c.path} change={c} />)}<pre>{content}</pre></> :
+    {!file && <label className="pv-search"><Search size={14}/><input type="search" aria-label={t("filterFiles")} placeholder={t("filterFiles")} value={query} onChange={e=>setQuery(e.target.value)}/><small>{entries.length}</small></label>}
+    {error ? <p role="alert">{error}</p>
+      : content === undefined ? <p role="status">{t("checking")}</p>
+      : !file && !entries.length ? <p role="status">{t(query.trim() ? "noMatches" : "emptyFolder")}</p>
+      : file ? <>{changes.filter(c => c.path === path + file).map(c => <DiffView key={c.path} change={c} />)}{content ? <pre>{content}</pre> : <p role="status">{t("emptyFile")}</p>}</> :
       entries.map(name => {
         const folder = name.endsWith("/");
         const here = changes.filter(c => folder ? c.path.startsWith(path + name) : c.path === path + name);

@@ -2,7 +2,7 @@ import type { Approval } from "./agent";
 import { localChat, stopLocal } from "./localOpenCode";
 import { orchestrate, workerPrompt, type Job, type Progress } from "./orchestrator";
 import type { ChatMessage } from "./protocols";
-import { withFallback, type Limits } from "./fallback";
+import { profileCandidates, rotationOrder, workerStart, withCandidates, type Limits } from "./fallback";
 import { changeLog, relative, type FileChange } from "./diff";
 
 interface Team {
@@ -14,6 +14,8 @@ interface Team {
   limits: Limits;
   resume?: Job[];
   profile: number;
+  // Other existing OpenCode profiles to rotate to at a limit. Defaults to the selected one only.
+  profiles?: number[];
   history: ChatMessage[];
   stopped: () => boolean;
   progress: (state: Progress) => void;
@@ -75,8 +77,10 @@ export async function runTeam(o: Team) {
     JSON.stringify(earlier).slice(-12000) + "\n" : "";
   // A new model starts the task again, so it must not trust half-finished work.
   const again = (retry: boolean) => retry ? "An earlier attempt was cut off. Files may already be partly changed: read them first.\n" : "";
-  const lead = (attempt: (model: string, retry: boolean) => ReturnType<typeof localChat>) =>
-    withFallback([o.model, ...o.spare], o.limits, stopped, attempt);
+  const rotation = rotationOrder(o.profile, o.profiles ?? []);
+  const lead = (attempt: (model: string, retry: boolean, profile: number) => ReturnType<typeof localChat>) =>
+    withCandidates(profileCandidates([o.model, ...o.spare], rotation), o.limits, stopped,
+      ({ model, profile }, retry) => attempt(model, retry, profile));
   try {
     return await orchestrate({
       simpleJobs: true, resume: o.resume,
@@ -86,10 +90,10 @@ export async function runTeam(o: Team) {
         let text = "";
         // Plan inside the project like any read-only agent. OpenCode limits sessions
         // without a project or tools separately, so planning there failed on its own.
-        const outcome = await lead(model => {
+        const outcome = await lead((model, _retry, profile) => {
           text = "";
           return localChat(model, turn(context + prompt), value => { text = value; },
-            stopped, o.profile, "", project(1, "Plan", model), 1);
+            stopped, profile, "", project(1, "Plan", model), 1);
         });
         return { outcome, text };
       },
@@ -98,11 +102,13 @@ export async function runTeam(o: Team) {
         const show = (value: string) => { log += value.slice(text.length); text = value; update({ log: log.slice(-8000) }); };
         const edit = job.kind === "edit";
         const prompt = workerPrompt(job);
-        const outcome = await withFallback([o.workerModel, ...o.spare], o.limits, stopped, (model, retry) => {
+        // Each worker starts on its own profile (the lead keeps the selected one),
+        // then rotates through the rest before spare models are used.
+        const outcome = await withCandidates(profileCandidates([o.workerModel, ...o.spare], rotation, workerStart(slot, rotation.length)), o.limits, stopped, ({ model, profile }, retry) => {
           text = "";
           update({ model });
           return localChat(model, turn(again(retry || !!o.resume) + prompt), show,
-          stopped, o.profile, "", project(slot, (edit ? "Edit " : "Explore ") + slot + ": " + job.title, model,
+          stopped, profile, "", project(slot, (edit ? "Edit " : "Explore ") + slot + ": " + job.title, model,
             edit ? job.files : undefined, (tool, changes) => {
               // Failed calls already appear in the agent's text.
               if (tool.ok) log += (log && !log.endsWith("\n") ? "\n" : "") + "✓ " + relative(o.root, tool.name) + "\n";
@@ -111,7 +117,7 @@ export async function runTeam(o: Team) {
         });
         return { outcome, text };
       },
-      review: prompt => lead((model, retry) => localChat(model, turn(context + again(retry) + prompt), o.display, stopped, o.profile, "",
+      review: prompt => lead((model, retry, profile) => localChat(model, turn(context + again(retry) + prompt), o.display, stopped, profile, "",
         project(0, "Orchestrator", model))),
     });
   } finally { o.dismiss(); }

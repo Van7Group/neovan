@@ -1,6 +1,6 @@
 import { useRef, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useRatings } from "./useRatings";
-import { freeModel } from "./providerList";
+import { defaultLocalModel, freeModel } from "./providerList";
 import type { Limits } from "./fallback";
 import { spareModels, teamModels, type TeamChoice } from "./ratings";
 import { invoke } from "@tauri-apps/api/core";
@@ -29,6 +29,7 @@ export function useProvider(working: boolean) {
     const id = Number(localStorage.getItem("neovan.lastProfile"));
     return Number.isInteger(id) && id > 0 && id <= 255 ? id : 0;
   });
+  const [profiles, setProfiles] = useState<number[]>([]);
   const choices = useRef(new Map<number, string>());
   const [usage, setUsage] = useState<Record<number, ProfileUsage>>(() => {
     try {
@@ -74,8 +75,10 @@ export function useProvider(working: boolean) {
       if (!list.length) throw Error("empty");
       setProfile(target);
       try { localStorage.setItem("neovan.lastProfile", String(target)); localStorage.setItem("neovan.acpConnected","1"); } catch { /* in memory */ }
+      setProfiles(prev => prev.includes(target) ? prev : [...prev, target]);
       setLocalModels(list);
-      setLocalChoice((list.find(m => m.value === (choices.current.get(target) ?? localStorage.getItem("neovan.acpModel." + target))) ?? list.find(m => m.id === "opencode/muse-ember-1.1-free") ?? list[0]).value);
+      const saved = choices.current.get(target) ?? localStorage.getItem("neovan.acpModel." + target);
+      setLocalChoice(defaultLocalModel(list, saved));
     } catch (error) {
       const reason = engineFailure(error);
       setFailed(reason ?? "localFailed");
@@ -117,6 +120,7 @@ export function useProvider(working: boolean) {
     let active = true;
     void invoke<number[]>("opencode_profiles").then(ids => {
       if (!active || !Array.isArray(ids)) return;
+      setProfiles(ids);
       const target = startupProfile(ids, profile, preference, connections.length > 0);
       if (target !== undefined) void toggleLocal(target, true);
     }).catch(() => { if (active) setFailed("localFailed"); });
@@ -166,12 +170,10 @@ export function useProvider(working: boolean) {
   };
   const team = local && selected ? teamModels(models, selected, ratings.scores, teamChoice) : undefined;
   const spare = local ? spareModels(models, ratings.scores) : [];
-  // Pauses reported by the providers, kept per signed-in profile while the app is open.
-  const limits = useRef(new Map<number, Limits>());
-  const limitsOf = () => {
-    if (!limits.current.has(profile)) limits.current.set(profile, new Map());
-    return limits.current.get(profile)!;
-  };
+  // Pauses reported by the providers, kept while the app is open. Local keys are
+  // "profile:model", so one shared map serves every profile in a rotation.
+  const limits = useRef(new Map<string, number>());
+  const limitsOf = (): Limits => limits.current;
   const loading = scoped.some(c => c.refreshing);
   const remove = (id: string) => {
     if (id === keyId) {
@@ -181,7 +183,7 @@ export function useProvider(working: boolean) {
     store.remove(id);
   };
   return { spare, limitsOf, providerIds, setProviderKey, ratings, team, teamChoice, chooseTeam, store, saveFailed, connections, scoped, models, keyId, setKeyId, selected, usage, recordLocal, selectModel: local ? chooseLocal : selectModel, loading, remove,
-    local, profile, working, toggleLocal, checkingLocal, engineStage, localFailed };
+    local, profile, profiles, working, toggleLocal, checkingLocal, engineStage, localFailed };
 }
 
 export type Provider = ReturnType<typeof useProvider>;

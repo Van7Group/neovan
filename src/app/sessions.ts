@@ -1,5 +1,6 @@
 import type { Block, ProjectItem } from "../types";
 import { MAX_JOBS, type Job, type Progress } from "./orchestrator.ts";
+import { readQuotes, type Quote } from "./quotes.ts";
 import { readChanges } from "./diff.ts";
 
 export const SESSION_KEY = "neovan-sessions-v1";
@@ -11,6 +12,7 @@ export interface Workspace {
   activeSessionId: string;
   blocksBySession: Record<string, Block[]>;
   drafts: Record<string, string>;
+  quoteDrafts?: Record<string, Quote[]>;
 }
 
 // Only discard untouched sample sessions from older installations.
@@ -30,6 +32,7 @@ export function restoreWorkspace(raw: string | null): Workspace {
     const projects: ProjectItem[] = [];
     const blocksBySession: Workspace["blocksBySession"] = {};
     const drafts: Workspace["drafts"] = {};
+    const quoteDrafts: Record<string, Quote[]> = {};
     const seen = new Set<string>();
     for (const p of saved.projects) {
       if (!p?.id || typeof p.id !== "string" || typeof p.name !== "string" || !Array.isArray(p.sessions)) continue;
@@ -39,10 +42,19 @@ export function restoreWorkspace(raw: string | null): Workspace {
           || typeof s.title !== "string" || typeof s.letter !== "string") continue;
         const messages = saved.blocksBySession?.[s.id];
         const draft = saved.drafts?.[s.id];
-        const blocks = Array.isArray(messages) ? messages.filter(m =>
-          (m?.type === "user" || m?.type === "assistant") && typeof m.text === "string" && m.text)
-          .map(m => m.type === "assistant" && "changes" in m ? { ...m, changes: readChanges(m.changes) } : m) : [];
-        if (!blocks.length && !draft && samples.get(s.id) === s.title) continue;
+        const quotes = readQuotes(saved.quoteDrafts?.[s.id]);
+        if (quotes.length) quoteDrafts[s.id] = quotes;
+        const blocks: Block[] = [];
+        if (Array.isArray(messages)) for (const m of messages) {
+          if (!m || (m.type !== "user" && m.type !== "assistant") || typeof m.text !== "string") continue;
+          if (m.type === "assistant" && m.text) {
+            blocks.push("changes" in m ? { ...m, changes: readChanges(m.changes) } : m);
+          } else if (m.type === "user") {
+            const refs = readQuotes(m.quotes);
+            if (refs.length || m.text) blocks.push({ type: "user", text: m.text, ...(refs.length && { quotes: refs }) });
+          }
+        }
+        if (!blocks.length && !draft && !quotes.length && samples.get(s.id) === s.title) continue;
         if (blocks.length) blocksBySession[s.id] = blocks;
         if (typeof draft === "string" && draft) drafts[s.id] = draft;
         sessions.push(s);
@@ -54,7 +66,7 @@ export function restoreWorkspace(raw: string | null): Workspace {
     if (!projects.length) return empty;
     const active = projects.find(p => p.id === saved.activeProjectId) ?? projects[0];
     const session = active.sessions.find(s => s.id === saved.activeSessionId) ?? active.sessions[0];
-    return { projects, runs: restoreRuns(saved.runs, seen), activeProjectId: active.id, activeSessionId: session.id, blocksBySession, drafts };
+    return { projects, runs: restoreRuns(saved.runs, seen), activeProjectId: active.id, activeSessionId: session.id, blocksBySession, drafts, quoteDrafts };
   } catch {
     return empty;
   }
@@ -128,13 +140,15 @@ export function removeProject(workspace: Workspace, id: string): Workspace {
   const projects = workspace.projects.filter(project => project.id !== id);
   const sessions = new Set(target.sessions.map(session => session.id));
   const drafts = { ...workspace.drafts };
+  const quoteDrafts = { ...workspace.quoteDrafts };
   const blocksBySession = { ...workspace.blocksBySession };
   for (const sid of sessions) {
     delete drafts[sid];
+    delete quoteDrafts[sid];
     delete blocksBySession[sid];
   }
   const active = workspace.activeProjectId === id;
-  return { projects, drafts, blocksBySession, runs: workspace.runs.filter(run => !sessions.has(run.sid)),
+  return { projects, drafts, quoteDrafts, blocksBySession, runs: workspace.runs.filter(run => !sessions.has(run.sid)),
     activeProjectId: active ? projects[0]?.id ?? "" : workspace.activeProjectId,
     activeSessionId: active ? projects[0]?.sessions[0]?.id ?? "unsaved" : workspace.activeSessionId };
 }

@@ -5,11 +5,11 @@ export interface FreeProvider { id: string; kind: "models" | "plan" | "credit"; 
 export const FREE_PROVIDERS: FreeProvider[] = [
   { id: "openrouter", kind: "models", keys: "https://openrouter.ai/settings/keys", source: "https://openrouter.ai/docs/faq" },
   { id: "groq", kind: "plan", keys: "https://console.groq.com/keys", source: "https://console.groq.com/docs/rate-limits" },
-  { id: "google", kind: "models", keys: "https://aistudio.google.com/apikey", source: "https://aistudio.google.com/docs/pricing" },
-  { id: "nvidia", kind: "plan", keys: "https://build.nvidia.com/settings/api-keys", source: "https://build.nvidia.com/" },
+  { id: "google", kind: "models", keys: "https://aistudio.google.com/apikey", source: "https://ai.google.dev/gemini-api/docs/pricing" },
+  { id: "nvidia", kind: "plan", keys: "https://build.nvidia.com/settings/api-keys", source: "https://developer.nvidia.com/nim" },
   { id: "zai", kind: "models", keys: "https://z.ai/manage-apikey/apikey-list", source: "https://docs.z.ai/guides/overview/pricing" },
   { id: "sambanova", kind: "plan", keys: "https://cloud.sambanova.ai/apis", source: "https://docs.sambanova.ai/docs/en/models/rate-limits" },
-  { id: "requesty", kind: "models", keys: "https://app.requesty.ai/", source: "https://docs.requesty.ai/" },
+  { id: "requesty", kind: "models", keys: "https://app.requesty.ai/", source: "https://docs.requesty.ai/features/free-models" },
   { id: "vercel", kind: "credit", keys: "https://vercel.com/dashboard/ai-gateway/api-keys", source: "https://vercel.com/docs/ai-gateway/pricing" },
   { id: "cohere", kind: "credit", keys: "https://dashboard.cohere.com/api-keys", source: "https://docs.cohere.com/docs/rate-limits" },
 ];

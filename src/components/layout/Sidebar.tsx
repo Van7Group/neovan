@@ -226,7 +226,7 @@ export default function Sidebar({
                 onCancel={() => setRenamingProject(null)}
               />
             )}
-            {!collapsed[p.id] && (
+            {(q || !collapsed[p.id]) && (
               <div className="proj-sessions">
                 {rows(p).map((s) => s === "archive" ? (
                   <button key="archive" type="button" className="session-row archive-row" aria-expanded={!!archiveOpen[p.id]}
@@ -258,7 +258,8 @@ export default function Sidebar({
                   <button
                     type="button"
                     className={`session-row${s.id === activeSessionId && !agentView ? " active" : ""}${s.archived ? " is-archived" : ""}`}
-                    onClick={() => onOpenSession(p, s.id)}
+                    title={s.title} aria-current={s.id === activeSessionId && !agentView ? "page" : undefined}
+                    onClick={() => { closeSearch(); setCollapsed(c => ({ ...c, [p.id]: false })); onOpenSession(p, s.id); }}
                     onContextMenu={(e) => openCtx(e, { x: e.clientX, y: e.clientY, kind: "session", pid: p.id, sid: s.id })}
                   >
                     <span className="session-ico">
@@ -269,6 +270,7 @@ export default function Sidebar({
                   {agentsOf(s.id).map(({ run, job, index }) => (
                     <button key={run.id + index} type="button" title={job.title}
                       className={`session-row agent-row${agentView?.run === run.id && agentView.index === index ? " active" : ""}`}
+                      aria-current={agentView?.run === run.id && agentView.index === index ? "page" : undefined}
                       onClick={() => onOpenAgent(p, run, index)}>
                       <JobIcon status={job.status} /><span className="s-title">{job.title}</span>
                     </button>

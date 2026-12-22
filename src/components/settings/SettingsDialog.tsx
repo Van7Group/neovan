@@ -1,6 +1,7 @@
 import { ProjectForm } from "../layout/Sidebar";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
+  Check, Monitor, Moon, Sun, Search,
   Cpu,
   ChartColumn,
   FolderGit2,
@@ -43,8 +44,8 @@ function Row({ name, desc, children }: { name: string; desc?: string; children: 
   );
 }
 
-function Toggle({ on, onClick }: { on: boolean; onClick: () => void }) {
-  return <button type="button" aria-pressed={on} className={`switch${on ? " on" : ""}`} onClick={onClick} />;
+function Toggle({ label, on, onClick }: { label: string; on: boolean; onClick: () => void }) {
+  return <button type="button" aria-label={label} aria-pressed={on} className={`switch${on ? " on" : ""}`} onClick={onClick} />;
 }
 
 interface SettingsDialogProps {
@@ -102,7 +103,27 @@ export default function SettingsDialog({
   const { t, lang, setLang } = useLang();
   const [editingProject, setEditingProject] = useState("");
   const [themeSearch, setThemeSearch] = useState("");
+  const palette = THEMES.map(th => ({
+    ...th, ...(light ? th.light : {}),
+    name: th.id === "white" ? t(light ? "whiteTheme" : "graphiteTheme") : th.name,
+  }));
+  const current = palette.find(th => th.id === themeId);
+  const matches = palette.filter(th => th.name.toLowerCase().includes(themeSearch.trim().toLowerCase()));
   const [page, setPage] = useState<PageId>(initialPage);
+
+  const dialog = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const previous = document.activeElement;
+    dialog.current?.querySelector<HTMLElement>(".nav-item.active")?.focus({ preventScroll: true });
+    return () => { if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true }); };
+  }, []);
+
+  const themes = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const list = themes.current;
+    const active = list?.querySelector<HTMLButtonElement>('[aria-pressed="true"]');
+    if (list && active && !themeSearch) list.scrollTop = active.offsetTop - (list.clientHeight - active.offsetHeight) / 2;
+  }, [page, themeSearch]);
 
   const GROUPS: { label: string; items: NavItem[] }[] = [
     {
@@ -130,7 +151,19 @@ export default function SettingsDialog({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !document.querySelector("dialog[open]")) onClose();
+      if (e.isComposing || e.defaultPrevented || document.querySelector("dialog[open]")) return;
+      if (e.key === "Escape" && e.target instanceof HTMLInputElement && e.target.type === "search" && e.target.value) return;
+      if (e.key === "Escape") { onClose(); return; }
+      if (e.key !== "Tab" || !dialog.current) return;
+      const items = Array.from(dialog.current.querySelectorAll<HTMLElement>(
+        "button:enabled, input:enabled, select:enabled, a[href], summary, [tabindex='0']",
+      )).filter(el => el.tabIndex >= 0 && el.getClientRects().length);
+      const first = items[0], last = items.at(-1);
+      if (!first || !last) return;
+      if (!dialog.current.contains(document.activeElement) || document.activeElement === (e.shiftKey ? first : last)) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -155,7 +188,7 @@ export default function SettingsDialog({
 
   return (
     <div className="dialog-scrim" onClick={onClose}>
-      <div className="settings-dialog" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
+      <div ref={dialog} className="settings-dialog" aria-label={t("settings")} onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
         <nav className="settings-nav">
           <h2>{t("settings")}</h2>
           {GROUPS.map((g) => (
@@ -166,7 +199,8 @@ export default function SettingsDialog({
                   key={id}
                   type="button"
                   className={`nav-item${page === id ? " active" : ""}`}
-                  onClick={() => setPage(id)}
+                  aria-current={page === id ? "page" : undefined}
+                  onClick={() => { setThemeSearch(""); setPage(id); }}
                 >
                   <Icon size={15} />
                   {label}
@@ -190,7 +224,7 @@ export default function SettingsDialog({
                   <p className="sub">{t("generalSub")}</p>
                   <div className="set-group">
                     <Row name={t("language")} desc={t("languageDesc")}>
-                      <select
+                      <select aria-label={t("language")}
                         className="set-select"
                         value={lang}
                         onChange={(e) => setLang(e.target.value as Lang)}
@@ -202,7 +236,7 @@ export default function SettingsDialog({
                       </select>
                     </Row>
                     <Row name={t("autoScroll")} desc={t("autoScrollDesc")}>
-                      <Toggle on={autoScroll} onClick={() => onAutoScrollChange(!autoScroll)} />
+                      <Toggle label={t("autoScroll")} on={autoScroll} onClick={() => onAutoScrollChange(!autoScroll)} />
                     </Row>
                   </div>
                 </>
@@ -212,37 +246,44 @@ export default function SettingsDialog({
                 <>
                   <h3>{t("appearance")}</h3>
                   <div className="theme-controls">
-                    <div className="source-switch" role="group" aria-label={lang==="ru"?"Режим темы":"Color mode"}>
-                      {(["system","light","dark"] as const).map((mode,i) => <button type="button" key={mode}
-                        aria-pressed={themeMode===mode} onClick={()=>onModeChange(mode)}>
-                        {(lang==="ru"?["Системная","Светлая","Тёмная"]:["System","Light","Dark"])[i]}
-                      </button>)}
+                    <strong>{current?.name}</strong>
+                    <div className="source-switch" role="group" aria-label={t("colorMode")}>
+                      {(["system", "light", "dark"] as const).map((mode, i) => {
+                        const Icon = [Monitor, Sun, Moon][i];
+                        return <button type="button" key={mode} aria-pressed={themeMode === mode}
+                          onClick={() => onModeChange(mode)}><Icon size={14} />{t(mode)}</button>;
+                      })}
                     </div>
-                    <input type="search" className="key-input" value={themeSearch} onChange={e=>setThemeSearch(e.target.value)}
-                      placeholder={lang==="ru"?"Поиск темы":"Search themes"} aria-label={lang==="ru"?"Поиск темы":"Search themes"}/>
                   </div>
-                  <div className="theme-grid">
-                    {THEMES.map(th => ({
-                      ...th, ...(light ? th.light : {}),
-                      name: th.id === "white" ? (lang==="ru" ? light ? "Белая" : "Графит" : light ? "White" : "Graphite") : th.name,
-                    })).filter(th => th.name.toLowerCase().includes(themeSearch.trim().toLowerCase())).map((th) => (
-                      <button
-                        key={th.id}
-                        type="button"
-                        className={`theme-card${th.id === themeId ? " active" : ""}`}
-                        onClick={() => onThemeChange(th.id)}
-                      >
-                        <span className="theme-swatch" style={{ background: th.neutral }}>
-                          <i style={{ background: th.primary }} />
-                          <i style={{ background: th.ink }} />
-                        </span>
-                        <span className="theme-name">{th.name}</span>
-                      </button>
-                    ))}
+                  <div className="theme-browser">
+                    <label className="pv-search"><Search size={15} />
+                      <input type="search" value={themeSearch} onChange={e => setThemeSearch(e.target.value)}
+                        placeholder={t("searchThemes")} aria-label={t("searchThemes")}
+                        onKeyDown={e => {
+                          if (e.key === "Escape" && themeSearch) {
+                            e.stopPropagation(); e.preventDefault(); setThemeSearch("");
+                          }
+                        }} />
+                      <span>{matches.length}</span>
+                    </label>
+                    <div ref={themes} className="theme-grid" role="group" aria-label={t("themesRow")} key={themeSearch}>
+                      {matches.map(th => (
+                        <button key={th.id} type="button" className="theme-card" title={th.name}
+                          aria-pressed={th.id === themeId} onClick={() => onThemeChange(th.id)}>
+                          <span className="theme-swatch" style={{ background: th.neutral }}>
+                            <i style={{ background: th.primary }} />
+                            <i style={{ background: th.ink }} />
+                          </span>
+                          <span className="theme-name">{th.name}</span>
+                          {th.id === themeId && <Check size={14} />}
+                        </button>
+                      ))}
+                      {!matches.length && <p role="status">{t("noMatches")}</p>}
+                    </div>
                   </div>
-                  <div className="set-group" style={{ marginTop: 18 }}>
-                    <Row name={t("fontSizeChat")}>
-                      <select
+                  <div className="set-group appearance-options">
+                    <Row name={t("fontSizeChat")} desc={t("askSomething")}>
+                      <select aria-label={t("fontSizeChat")}
                         className="set-select"
                         value={fontSize}
                         onChange={(e) => onFontSizeChange(Number(e.target.value))}
@@ -254,13 +295,13 @@ export default function SettingsDialog({
                       </select>
                     </Row>
                     <Row name={t("compactMode")} desc={t("compactDesc")}>
-                      <Toggle on={compact} onClick={() => onCompactChange(!compact)} />
+                      <Toggle label={t("compactMode")} on={compact} onClick={() => onCompactChange(!compact)} />
                     </Row>
                     <Row name={t("showSidebarRow")} desc={t("showSidebarDesc")}>
-                      <Toggle on={sidebarOn} onClick={() => onSidebarChange(!sidebarOn)} />
+                      <Toggle label={t("showSidebarRow")} on={sidebarOn} onClick={() => onSidebarChange(!sidebarOn)} />
                     </Row>
                     <Row name={t("animations")} desc={t("animationsDesc")}>
-                      <Toggle on={motion} onClick={() => onMotionChange(!motion)} />
+                      <Toggle label={t("animations")} on={motion} onClick={() => onMotionChange(!motion)} />
                     </Row>
                   </div>
                 </>

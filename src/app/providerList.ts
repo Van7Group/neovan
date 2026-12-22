@@ -22,4 +22,14 @@ export function findProviders(query: string, limit = 8) {
   return PROVIDER_LIST.map(p => ({ p, r: rank(p) })).filter(x => x.r < 3)
     .sort((a, b) => a.r - b.r || a.p.name.localeCompare(b.p.name)).slice(0, limit).map(x => x.p);
 }
+// Restore an explicit choice, but never replace a missing model with a paid one.
+export function defaultLocalModel(
+  models: { id: string; value: string; free?: boolean }[], saved?: string | null,
+) {
+  return models.find(m => m.value === saved)?.value
+    ?? models.find(m => m.free && m.id === "opencode/muse-ember-1.1-free")?.value
+    ?? models.find(m => m.free === true)?.value
+    ?? "";
+}
+
 export { FREE_PROVIDERS };

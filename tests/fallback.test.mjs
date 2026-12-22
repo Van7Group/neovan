@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { withFallback } from "../src/app/fallback.ts";
+import { profileCandidates, rotationOrder, workerStart, withCandidates, withFallback } from "../src/app/fallback.ts";
 import { spareModels } from "../src/app/ratings.ts";
 
 const no = () => false;
@@ -28,6 +28,36 @@ test("when every model is paused the earliest return time is reported without ne
   assert.equal(result.until, now + 30_000);
   limits.set("a", now - 1);
   assert.equal(await withFallback(["a", "b"], limits, no, async () => "ok"), "ok");
+});
+test("rotation puts the selected profile first and drops duplicates", () => {
+  assert.deepEqual(rotationOrder(2, [1, 2, 3, 2]), [2, 1, 3]);
+  assert.deepEqual(rotationOrder(0, []), [0]);
+});
+test("profile candidates try the same model on the next profile before spare models", () => {
+  const candidates = profileCandidates(["m", "s1", "s2", "s1"], [2, 1, 3]);
+  assert.deepEqual(candidates.map(c => [c.value.profile, c.value.model]),
+    [[2, "m"], [1, "m"], [3, "m"], [2, "s1"], [1, "s1"], [3, "s1"], [2, "s2"], [1, "s2"], [3, "s2"]]);
+  assert.deepEqual(profileCandidates(["m"], []), []);
+});
+test("a worker start offset keeps the lead separate and wraps over profiles", () => {
+  assert.deepEqual([1, 2, 3, 4, 5, 6].map(slot => workerStart(slot, 3)), [1, 2, 0, 1, 2, 0]);
+  assert.equal(workerStart(1, 1), 0);
+  const candidates = profileCandidates(["m"], [10, 20, 30], workerStart(2, 3));
+  assert.deepEqual(candidates.map(c => c.value.profile), [30, 10, 20]);
+});
+test("a limit pauses only that profile and model, the same model elsewhere still runs", async () => {
+  const limits = new Map(), used = [];
+  const until = Date.now() + 60_000;
+  const candidates = profileCandidates(["m"], [1, 2]);
+  const attempt = async ({ model, profile }) => { used.push(profile + ":" + model); return profile === 1 ? { name: model, until, free: true } : "ok"; };
+  assert.equal(await withCandidates(candidates, limits, no, attempt), "ok");
+  assert.deepEqual(used, ["1:m", "2:m"]);
+  used.length = 0;
+  assert.equal(await withCandidates(candidates, limits, no, attempt), "ok");
+  assert.deepEqual(used, ["2:m"]);
+  const paused = await withCandidates(candidates, new Map(candidates.map(c => [c.key, until])), no, async () => assert.fail());
+  assert.equal(paused.until, until);
+  assert.equal(paused.name, "m");
 });
 test("spare models are free, spread over providers and never paid", () => {
   const m = (id, free = true, ready = 1) => ({ id, name: id, ready, free });

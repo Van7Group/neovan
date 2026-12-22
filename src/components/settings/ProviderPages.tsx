@@ -159,7 +159,6 @@ export function KeysPage({ provider, onLimits }: { provider: Provider; onLimits:
       <button aria-pressed={!showKeys} onClick={() => { setDraft(""); setDuplicate(false); setShowKeys(false); }}>OpenCode ACP</button>
       <button aria-pressed={showKeys} onClick={() => setShowKeys(true)}>{t("apiKeys")}{connections.length > 0 && <span className="pv-count">{connections.length}</span>}</button>
     </div>}
-    {!showKeys && isTauri() && <ProviderKeys provider={provider} />}
     {!showKeys && <>
     <h4 className="prov-title">OpenCode</h4>
     <section className="set-group profile-settings">
@@ -202,6 +201,7 @@ export function KeysPage({ provider, onLimits }: { provider: Provider; onLimits:
     {provider.localFailed && <p className="sub" role="alert">{t(provider.localFailed)}</p>}
     <p className="sub">{t("localHint")}</p>
     <button className="pv-link" onClick={onLimits}>{t("limits")} <ArrowRight size={14}/></button>
+    {isTauri() && <ProviderKeys provider={provider} />}
     </>}
     {showKeys && <>
     {provider.local && <div className="pv-line api-notice"><span>{t("acpActive")}</span>
@@ -262,7 +262,10 @@ function LocalModels({ provider }: { provider: Provider }) {
     <span className="info name">{t("defaultModel")}<span className="pv-count">{provider.models.length}</span></span>
     <select className="set-select" aria-label={t("defaultModel")} value={provider.selected?.value ?? ""}
       onChange={e => provider.selectModel(e.target.value)}>
-      {provider.models.map(m => <option key={m.value} value={m.value}>{m.name}</option>)}
+      {!provider.selected && <option disabled value="">{t("chooseModel")}</option>}
+      {provider.models.map(m => <option key={m.value} value={m.value}>
+        {m.name}{m.free === false ? " (" + t("paidTag") + ")" : ""}
+      </option>)}
     </select>
   </label>;
 }
@@ -315,6 +318,9 @@ export function ModelsPage({ provider, onAdd, variant, onVariantChange }: Props 
   const { scoped, models, keyId, selected, selectModel } = provider;
   const [freeOnly, setFreeOnly] = useState(true);
   const variants = effortOptions(selected);
+  const mixed = models.some(m => m.free === false) && models.some(m => m.free !== false);
+  const visibleModels = models.filter(m => (!mixed || !freeOnly || m.free !== false) &&
+    (m.name + " " + m.id).toLowerCase().includes(query.trim().toLowerCase()));
   if (provider.local) return <>
     <h3>{t("modelsPage")}</h3>
     <p className="sub">{t("localHint")}</p>
@@ -322,17 +328,17 @@ export function ModelsPage({ provider, onAdd, variant, onVariantChange }: Props 
     <label className="pv-search"><Search size={15}/>
       <input value={query} onChange={e=>setQuery(e.target.value)} placeholder={t("searchModel")}/>
     </label>
-    {models.some(m => m.free === false) && <div className="source-switch model-filter">
+    {mixed && <div className="source-switch model-filter">
       <button aria-pressed={freeOnly} onClick={() => setFreeOnly(true)}>{t("onlyFree")}</button>
       <button aria-pressed={!freeOnly} onClick={() => setFreeOnly(false)}>{t("allModels")}</button>
     </div>}
-    <div className="set-group local-list">{models.filter(m => (!freeOnly || m.free !== false) && (m.name + " " + m.id).toLowerCase().includes(query.trim().toLowerCase()))
+    <div className="set-group local-list">{visibleModels
       .map(m => <button key={m.value} aria-pressed={m.value === selected?.value} onClick={()=>selectModel(m.value)}>
         <span>{m.name}<small>{m.id}</small></span>
-        {m.free && <span className="free-tag">{t("freeTag")}</span>}
+        {m.free ? <span className="free-tag">{t("freeTag")}</span> : <small>{t("paidTag")}</small>}
         <small>{scoreFor(m, provider.ratings.scores) ?? t("aaUnknown")}</small>{m.value === selected?.value && <Check size={16}/>}
       </button>)}</div>
-    {!models.some(m => (m.name + " " + m.id).toLowerCase().includes(query.trim().toLowerCase())) && <p>{t("noMatches")}</p>}
+    {!visibleModels.length && <p className="sub" role="status">{t(provider.checkingLocal ? "checking" : models.length ? "noMatches" : "noModels")}</p>}
   </>;
   const catalog = new Map<string, ListedModel>();
   for (const c of scoped) for (const m of c.models ?? []) catalog.set(m.value, m);

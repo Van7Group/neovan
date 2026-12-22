@@ -3,16 +3,23 @@ import { Check, Copy } from "lucide-react";
 import type { Block } from "../../types";
 import { useLang } from "../../app/i18n";
 import type { TeamRun } from "../../app/sessions";
+import type { Quote } from "../../app/quotes";
+import { QuotedText, SelectionReply } from "./Quotes";
 import { ChangeList } from "./Changes";
 import { Markdown } from "./Markdown";
 import { RunCard } from "./RunCard";
 
 // Long pasted prompts stay readable without pushing the answer off the screen.
-function Bubble({ text }: { text: string }) {
+function Bubble({ text, quotes }: { text: string; quotes?: Quote[] }) {
   const { t } = useLang();
   const [open, setOpen] = useState(false);
   const long = text.length > 1200 || text.split("\n").length > 14;
-  return <div className="bubble"><div className={long && !open ? "clipped" : undefined}>{text}</div>
+  return <div className="bubble">
+    {quotes?.map(q => <div key={q.id} className="quoted-reply">
+      <QuotedText quote={q} />
+      {q.comment && <div>{q.comment}</div>}
+    </div>)}
+    <div className={long && !open ? "clipped" : undefined}>{text}</div>
     {long && <button type="button" onClick={() => setOpen(!open)}>{t(open ? "showLess" : "showAll")}</button>}</div>;
 }
 
@@ -35,7 +42,7 @@ const noRuns: TeamRun[] = [];
 function MessageList({
   blocks,
   runs = noRuns,
-  onOpenAgent,
+  onOpenAgent, onQuote, quoteSource,
   onResume,
   working,
   startedAt,
@@ -43,6 +50,8 @@ function MessageList({
 }: {
   blocks: Block[];
   runs?: TeamRun[];
+  onQuote: (text: string, source: string) => void;
+  quoteSource?: string;
   onOpenAgent?: (run: string, index: number) => void;
   onResume?: (run: string) => void;
   working: boolean;
@@ -77,6 +86,7 @@ function MessageList({
       const el = e.currentTarget;
       follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
     }}>
+      <SelectionReply root={ref} source={quoteSource} onQuote={onQuote} />
       <div className="chat-col">
         {blocks.length === 0 && !working && (
           <div className="empty-chat">{t("emptySession")}</div>
@@ -85,7 +95,7 @@ function MessageList({
           if (b.type === "user")
             return (
               <div key={i} className="block user">
-                <Bubble text={b.text} />
+                <Bubble text={b.text} quotes={b.quotes} />
               </div>
             );
           if (b.type === "assistant")

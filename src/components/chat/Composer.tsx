@@ -1,5 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { QuoteEditor } from "./Quotes";
+import type { Quote } from "../../app/quotes";
+import { type RefObject, useEffect, useRef, useState } from "react";
 import { ArrowUp, Check, ShieldCheck, ShieldAlert, FileText, Plus, Search, X } from "lucide-react";
+import { attachmentPrompt, canReadAttachment } from "../../app/attachments";
 import { agents } from "../../data/mock";
 import { DropMenu, PickButton } from "../ui/controls";
 import { useLang } from "../../app/i18n";
@@ -13,6 +16,9 @@ type MenuKind = "access" | "agent" | "model" | "variant" | null;
 
 interface ComposerProps {
   previous: string;
+  quotes: Quote[];
+  focusQuote: RefObject<string>;
+  onQuotes: (items: Quote[]) => void;
   draft: string;
   setDraft: (value: string) => void;
   agent: string;
@@ -28,16 +34,8 @@ interface ComposerProps {
   onSend: (text: string, historyText?: string) => boolean;
 }
 
-const TEXT_EXT = /\.(txt|md|json|ts|tsx|js|jsx|css|csv|html|xml|yml|yaml|toml|py|rs|go|java|c|cpp|h|sh|ps1)$/i;
-const MAX_TEXT_FILE = 100_000;
-const MAX_TEXT_CHARS = 8_000;
-
-function isTextFile(file: File): boolean {
-  return file.type.startsWith("text/") || TEXT_EXT.test(file.name);
-}
-
 export default function Composer({
-  previous, draft,
+  previous, draft, quotes, focusQuote, onQuotes,
   setDraft,
   agent,
   projectOpen,
@@ -55,7 +53,7 @@ export default function Composer({
   const modes = {
     prompt: [t("askFirst"), t("askDesc")],
     edits: [t("autoEdit"), t("autoDesc")],
-    autoaccept: ["Full Access", t("fullDesc")],
+    autoaccept: [t("allowEverything"), t("fullDesc")],
   };
   const showAccess = projectOpen;
   const unavailable = (pause?: { until: number; estimated?: boolean }) => pause
@@ -80,7 +78,8 @@ export default function Composer({
   // Paid models of a connected provider are one click away, never mixed in by surprise.
   const paid = models.some(m => m.free === false);
   const [freeOnly, setFreeOnly] = useState(true);
-  const matches = models.filter(m => (!paid || !freeOnly || m.free !== false || m.value === selected?.value) &&
+  const hasFree = models.some(m => m.free !== false);
+  const matches = models.filter(m => (!hasFree || !freeOnly || m.free !== false) &&
     [m.id, m.name, sourceName(m)].join(" ").toLowerCase().includes(query.trim().toLowerCase())
   );
   const [files, setFiles] = useState<File[]>([]);
@@ -89,49 +88,64 @@ export default function Composer({
   const taRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
+  useEffect(() => {
+    if (!menu) return;
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.isComposing) setMenu(null);
+    };
+    window.addEventListener("keydown", escape);
+    return () => window.removeEventListener("keydown", escape);
+  }, [menu]);
+
   const toggle = (m: MenuKind) => setMenu(menu === m ? null : m);
 
   const addFiles = (picked: FileList | null) => {
     if (!picked?.length) return;
+    const added = Array.from(picked);
     setFiles((prev) => {
       const seen = new Set(prev.map((f) => `${f.name}:${f.size}`));
-      return [...prev, ...Array.from(picked).filter((f) => !seen.has(`${f.name}:${f.size}`))];
+      return [...prev, ...added.filter(f => {
+        const id = f.name + ":" + f.size;
+        if (seen.has(id)) return false;
+        seen.add(id);
+        return true;
+      })];
     });
   };
 
   const removeFile = (index: number) => setFiles((prev) => prev.filter((_, i) => i !== index));
 
+  const reading = useRef(false);
+  const [preparing, setPreparing] = useState(false);
+  const empty = !draft.trim() && !files.length && !quotes.some(q => q.comment.trim());
   const send = async () => {
-    if (busy) return;
+    if (busy || reading.current) return;
     const text = draft.trim();
-    if (!text && files.length === 0) return;
+    if (empty) return;
 
     if (!selected?.ready) {
       if (!hasSource || !models.length) openProviders();
-      else { setQuery(""); setMenu("model"); }
+      else { setQuery(""); setRole(team ? "lead" : undefined); setMenu("model"); }
       return;
     }
-    const display = text || t("attachedFiles");
+    const display = text || (files.length ? t("attachedFiles") : "");
     let history = display;
     if (files.length > 0) {
-      const parts: string[] = [
-        t("attachedFilesList", { names: files.map((f) => f.name).join(", ") }),
-      ];
-      for (const file of files) {
-        if (isTextFile(file) && file.size <= MAX_TEXT_FILE) {
-          try {
-            const content = (await file.text()).slice(0, MAX_TEXT_CHARS);
-            if (content) parts.push(`--- ${file.name} ---\n${content}`);
-          } catch {
-            // unreadable file: its name above is still sent
-          }
-        }
+      reading.current = true;
+      setPreparing(true);
+      try {
+        const label = t("attachedFilesList", { names: files.map(f => f.name).join(", ") });
+        history = await attachmentPrompt(text, label, files);
+        if (!taRef.current) return;
+      } finally {
+        reading.current = false;
+        setPreparing(false);
       }
-      history = parts.join("\n\n");
     }
 
     if (onSend(display, history === display ? undefined : history)) {
       setDraft("");
+      if (quotes.length) onQuotes([]);
       setFiles([]);
       taRef.current?.focus();
     }
@@ -141,15 +155,18 @@ export default function Composer({
     <div className="composer-wrap">
       <div className="composer-col">
         <div className="composer">
+          {quotes.length > 0 && <QuoteEditor quotes={quotes} onQuotes={onQuotes} focusQuote={focusQuote}
+            busy={preparing} send={() => void send()} />}
           {files.length > 0 && (
             <div className="attach-row">
               {files.map((f, i) => (
                 <span key={`${f.name}-${f.size}-${i}`} className="attach-chip" title={f.name}>
                   <FileText size={13} />
                   <span className="attach-name">{f.name}</span>
+                  {!canReadAttachment(f) && <small>{t("nameOnly")}</small>}
                   <button
                     type="button"
-                    onClick={() => removeFile(i)}
+                    disabled={preparing} onClick={() => removeFile(i)}
                     aria-label={`${t("removeFilePrefix")} ${f.name}`}
                   >
                     <X size={12} />
@@ -160,12 +177,13 @@ export default function Composer({
           )}
           <textarea
             ref={taRef}
+            readOnly={preparing}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             placeholder={t("askSomething")}
-            rows={2}
+            rows={1}
             onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing) return;
+              if (e.nativeEvent.isComposing || preparing) return;
               if (e.key === "ArrowUp" && !draft && previous && !e.repeat &&
                   !e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey) {
                 e.preventDefault();
@@ -178,7 +196,7 @@ export default function Composer({
               }
             }}
           />
-          <div className="composer-row">
+          <div className={team ? "composer-row team-row" : "composer-row"}>
             <input
               ref={fileRef}
               type="file"
@@ -191,7 +209,7 @@ export default function Composer({
             />
             <button
               type="button"
-              className="plus-btn"
+              className="plus-btn" disabled={preparing}
               aria-label={t("attachFiles")}
               title={t("attachFiles")}
               onClick={() => fileRef.current?.click()}
@@ -202,9 +220,15 @@ export default function Composer({
               {provider.local ? provider.profile ? "ACP " + provider.profile : "ACP" : "API"}
             </button>}
             {(!provider.local || projectOpen) && <PickButton label={agent} open={menu === "agent"} onClick={() => toggle("agent")} />}
-            {team ? (["lead", "worker"] as const).map(who => <PickButton key={who} model
-              label={t(who === "lead" ? "teamLead" : "teamWorker", { name: team[who].name.replace(/^OpenCode API \/ /, "") })}
-              open={menu === "model" && role === who} onClick={() => { setQuery(""); setRole(who); toggle("model"); }} />)
+            {team ? <div className="team-models">
+              {(["lead", "worker"] as const).map(who => <PickButton key={who} model
+                label={t(who === "lead" ? "teamLead" : "teamWorker", { name: team[who].name.replace(/^OpenCode API \/ /, "") })}
+                open={menu === "model" && role === who} onClick={() => {
+                  setQuery("");
+                  setRole(who);
+                  setMenu(menu === "model" && role === who ? null : "model");
+                }} />)}
+            </div>
               : <PickButton model label={modelName} open={menu === "model"} onClick={() => {
               setQuery("");
               setRole(undefined);
@@ -216,7 +240,7 @@ export default function Composer({
               disabled={busy} aria-expanded={menu === "access"} onKeyDown={e => { if (e.key === "Escape") setMenu(null); }} title={modes[access][1]}
               onClick={() => toggle("access")}>
               {access === "autoaccept" ? <ShieldAlert size={14} /> : <ShieldCheck size={14} />}
-              {modes[access][0]}
+              <span>{modes[access][0]}</span>
             </button>}
             {showAccess && !busy && menu === "access" && (
               <div className="drop-menu access-menu" onKeyDown={e => { if (e.key === "Escape") setMenu(null); }}>
@@ -238,7 +262,7 @@ export default function Composer({
               onClick={() => void send()}
               aria-label={t(selected?.ready ? "send" : hasSource ? "chooseModel" : "missingKey")}
               title={t(selected?.ready ? "send" : hasSource ? "chooseModel" : "missingKey")}
-              disabled={busy || (!draft.trim() && files.length === 0)}
+              disabled={busy || preparing || empty}
             >
               <ArrowUp size={16} strokeWidth={2.4} />
             </button>
@@ -252,15 +276,15 @@ export default function Composer({
             {menu === "model" && (
               <div className="drop-menu model-menu" onKeyDown={e => {
                 if (e.key === "Escape") setMenu(null);
-                if (e.key === "Enter" && e.target instanceof HTMLInputElement) {
-                  const first = matches.find(m => m.ready);
+                if (!e.nativeEvent.isComposing && e.key === "Enter" && e.target instanceof HTMLInputElement) {
+                  const first = query.trim() ? matches.find(m => m.ready && m.free !== false) : undefined;
                   if (first) chooseModel(first.value);
                 }
               }}>
                 <label className="pv-search"><Search size={15} />
                   <input autoFocus value={query} onChange={e => setQuery(e.target.value)} placeholder={t("searchModel")} />
                 </label>
-                {paid && <div className="source-switch model-filter">
+                {paid && hasFree && <div className="source-switch model-filter">
                   <button type="button" aria-pressed={freeOnly} onClick={() => setFreeOnly(true)}>{t("onlyFree")}</button>
                   <button type="button" aria-pressed={!freeOnly} onClick={() => setFreeOnly(false)}>{t("allModels")}</button>
                 </div>}
