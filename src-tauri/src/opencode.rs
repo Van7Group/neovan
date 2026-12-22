@@ -491,6 +491,18 @@ fn offered(id: &str, providers: &[String]) -> bool {
         && if provider == "opencode" { name.ends_with("-free") } else { providers.iter().any(|p| p == provider) })
 }
 
+// The wanted model is listed or, for a plain catalog request, every connected provider is.
+fn catalog_ready(models: &[Value], wanted: Option<&str>, providers: &[String]) -> bool {
+    let mut ids = models.iter().filter_map(|m| m["id"].as_str());
+    match wanted {
+        Some(model) => ids.any(|id| id == model),
+        None => {
+            let listed: Vec<&str> = ids.filter_map(|id| id.split_once('/')).map(|(provider, _)| provider).collect();
+            providers.iter().all(|p| listed.contains(&p.as_str()))
+        }
+    }
+}
+
 impl Process {
     fn send(&self, message: &Value) -> Result<(), String> {
         let mut input = self.input.lock().map_err(|_| "pipe")?;
@@ -910,6 +922,13 @@ impl Engine {
         turn: Option<String>,
         emit: impl Fn(Value) -> bool,
     ) -> Result<Value, String> {
+        // Right after a start the engine may list only part of its catalog. Asking again
+        // sends nothing to a model, so wait a little before calling a model missing.
+        for wait in [500, 1500, 3000] {
+            if continuation || catalog_ready(&self.models, model.as_deref(), &self.process.providers) { break; }
+            std::thread::sleep(Duration::from_millis(wait));
+            self.new_session()?;
+        }
         let Some(model) = model else {
             return Ok(Value::Array(self.models.clone()));
         };
@@ -1154,6 +1173,17 @@ mod tests {
         for bad in [json!(0), json!(-5), json!("4110000"), json!(u64::MAX), Value::Null] {
             assert_eq!(paused(bad), "rate_limited");
         }
+    }
+
+    #[test]
+    fn a_partial_catalog_is_noticed() {
+        let models = [json!({"id":"opencode/a-free"}), json!({"id":"groq/openai/b"})];
+        let providers = |ids: &[&str]| ids.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(catalog_ready(&models, Some("groq/openai/b"), &providers(&["groq", "nvidia"])));
+        assert!(!catalog_ready(&models, Some("groq/openai/c"), &providers(&["groq"])));
+        assert!(catalog_ready(&models, None, &providers(&["groq"])) && catalog_ready(&models, None, &[]));
+        assert!(!catalog_ready(&models, None, &providers(&["groq", "nvidia"])));
+        assert!(!catalog_ready(&[], Some("groq/openai/b"), &[]));
     }
 
     #[test]
