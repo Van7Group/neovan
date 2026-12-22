@@ -143,6 +143,8 @@ export async function localChat(id: string, history: ChatMessage[], display: (te
   } catch (error) {
     if (stopped() || error === "denied") return "cancelled";
     const limit = /^rate_limited(?::(\d+))?$/.exec(String(error));
+    const refused = /^http:(4\d\d)$/.exec(String(error));
+    if (refused) return Number(refused[1]);
     if (limit) return limit[1] ? { name: id, until: Date.now() + Number(limit[1]), free: true } : 429;
     return engineFailure(error) ?? "localError";
   } finally {

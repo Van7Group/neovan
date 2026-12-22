@@ -77,7 +77,10 @@ export default function Composer({
   };
   const modelName = provider.engineStage ? t(provider.engineStage) : selected ? selected.name + (provider.local ? "" : " (" + sourceName(selected) + ")") + (selected.ready ? "" : ", " + unavailable(selected.pause))
     : t(!hasSource ? "missingKey" : models.length ? "chooseModel" : loading ? "checking" : "noModels");
-  const matches = models.filter(m =>
+  // Paid models of a connected provider are one click away, never mixed in by surprise.
+  const paid = models.some(m => m.free === false);
+  const [freeOnly, setFreeOnly] = useState(true);
+  const matches = models.filter(m => (!paid || !freeOnly || m.free !== false || m.value === selected?.value) &&
     [m.id, m.name, sourceName(m)].join(" ").toLowerCase().includes(query.trim().toLowerCase())
   );
   const [files, setFiles] = useState<File[]>([]);
@@ -257,6 +260,10 @@ export default function Composer({
                 <label className="pv-search"><Search size={15} />
                   <input autoFocus value={query} onChange={e => setQuery(e.target.value)} placeholder={t("searchModel")} />
                 </label>
+                {paid && <div className="source-switch model-filter">
+                  <button type="button" aria-pressed={freeOnly} onClick={() => setFreeOnly(true)}>{t("onlyFree")}</button>
+                  <button type="button" aria-pressed={!freeOnly} onClick={() => setFreeOnly(false)}>{t("allModels")}</button>
+                </div>}
                 <div className="model-results">
                   {team && role && !query && <button type="button" onClick={() => chooseModel()}>
                     <span>{t("teamAuto")}</span>
@@ -267,7 +274,7 @@ export default function Composer({
                       chooseModel(m.value); taRef.current?.focus();
                     }}>
                       <span>{m.name}</span>
-                      <small>{sourceName(m)}{!m.ready && ", " + unavailable(m.pause)}</small>
+                      <small>{m.free === undefined ? sourceName(m) : t(m.free ? "freeTag" : "paidTag")}{!m.ready && ", " + unavailable(m.pause)}</small>
                       {m.value === current && (!team || !role || !!provider.teamChoice[role]) && <Check size={14} />}
                     </button>
                   ))}

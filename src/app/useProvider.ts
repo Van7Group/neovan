@@ -1,5 +1,6 @@
 import { useRef, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useRatings } from "./useRatings";
+import { freeModel } from "./providerList";
 import { teamModels, type TeamChoice } from "./ratings";
 import { invoke } from "@tauri-apps/api/core";
 import { isTauri } from "./updates";
@@ -50,11 +51,11 @@ export function useProvider(working: boolean) {
   };
   const [retry, setRetry] = useState<number>();
   const connecting = useRef(false);
-  const toggleLocal = async (target: number, automatic = false) => {
+  const toggleLocal = async (target: number, automatic = false, renew = false) => {
     if (connecting.current) return;
     if (working || checkingLocal) return;
     setRetry(undefined);
-    if (local && profile === target) {
+    if (local && profile === target && !renew) {
       if (automatic) return;
       stopLocal();
       setFailed(undefined);
@@ -68,7 +69,7 @@ export function useProvider(working: boolean) {
     setStage("enginePrepare");
     setFailed(undefined);
     try {
-      const list = await localCatalog(target, setStage);
+      const list = (await localCatalog(target, setStage)).map(m => ({ ...m, free: freeModel(m.id) }));
       if (!list.length) throw Error("empty");
       setProfile(target);
       try { localStorage.setItem("neovan.lastProfile", String(target)); localStorage.setItem("neovan.acpConnected","1"); } catch { /* in memory */ }
@@ -80,6 +81,34 @@ export function useProvider(working: boolean) {
       if (automatic && reason) setRetry(target);
     } finally { connecting.current = false; setStage(undefined); }
   };
+  // Providers connected with the user's own key. Keys themselves never come back here.
+  const [providerIds, setProviderIds] = useState<string[]>([]);
+  const setProviderKey = async (id: string, key: string | null): Promise<string | undefined> => {
+    if (working || checkingLocal || connecting.current) return "busy";
+    try { setProviderIds(await invoke<string[]>("provider_key", { id, key })); }
+    catch (error) { return String(error); }
+    await toggleLocal(profile, false, true);
+  };
+  useEffect(() => {
+    if (!isTauri()) return;
+    let active = true;
+    void (async () => {
+      let ids = await invoke<string[]>("provider_ids");
+      if (!Array.isArray(ids)) return;
+      // Move keys saved by earlier versions out of the interface storage, one per provider.
+      let moved = false;
+      for (const { record } of connections) {
+        if (!record.provider || !["openai", "groq", "openrouter"].includes(record.provider) || ids.includes(record.provider)) continue;
+        ids = await invoke<string[]>("provider_key", { id: record.provider, key: record.secret });
+        store.remove(record.id);
+        moved = true;
+      }
+      if (!active) return;
+      setProviderIds(ids);
+      if (moved && !local && !connecting.current) void toggleLocal(profile, true, true);
+    })().catch(() => { /* settings show the current state */ });
+    return () => { active = false; };
+  }, []);
   useEffect(() => {
     if (!isTauri()) return;
     const preference = localStorage.getItem("neovan.acpConnected");
@@ -143,7 +172,7 @@ export function useProvider(working: boolean) {
     }
     store.remove(id);
   };
-  return { ratings, team, teamChoice, chooseTeam, store, saveFailed, connections, scoped, models, keyId, setKeyId, selected, usage, recordLocal, selectModel: local ? chooseLocal : selectModel, loading, remove,
+  return { providerIds, setProviderKey, ratings, team, teamChoice, chooseTeam, store, saveFailed, connections, scoped, models, keyId, setKeyId, selected, usage, recordLocal, selectModel: local ? chooseLocal : selectModel, loading, remove,
     local, profile, working, toggleLocal, checkingLocal, engineStage, localFailed };
 }
 

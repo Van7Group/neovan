@@ -98,3 +98,13 @@
 .meter-pop .success-dial {display:none}
 .meter-pop .chart-body {margin:0}
 @media(max-width:850px){.success-dial {display:none}}
+.prov-title { font-size:14px; font-weight:600; margin:24px 0 6px }
+.prov-title + .set-group { margin-top:10px }
+.prov-row { flex-wrap:wrap }
+.prov-row .desc a { color:var(--info); text-decoration:underline; text-underline-offset:2px }
+.free-tag { display:inline-block; margin-left:8px; padding:1px 8px; border-radius:20px; font-size:11.5px; font-weight:500; color:var(--success); background:color-mix(in srgb,var(--success) 13%,transparent); white-space:nowrap }
+.prov-form { flex:1 0 100%; display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding-top:4px }
+.prov-form .key-input { flex:1 1 200px; min-width:0 } .prov-form a.set-btn { display:inline-flex; gap:6px; align-items:center; text-decoration:none } .prov-form p { flex:1 0 100%; margin:0; color:var(--danger); font-size:13px }
+.source-switch.model-filter { margin:8px } .model-filter button { padding:5px 10px; font-size:12.5px }
+.drop-menu .model-filter { flex-wrap:nowrap } .drop-menu .model-filter button { width:auto; white-space:nowrap }
+.set-btn.danger { color:var(--danger) }

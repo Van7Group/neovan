@@ -10,6 +10,7 @@ import {
   effortOptions, PROVIDERS, providerName, type ProviderId, available, sourceName, type Connection, type ListedModel, type Rate,
 } from "../../app/provider";
 import type { Provider } from "../../app/useProvider";
+import { ProviderKeys } from "./ProviderKeys";
 
 
 type Props = { provider: Provider; onAdd: () => void };
@@ -154,11 +155,13 @@ export function KeysPage({ provider, onLimits }: { provider: Provider; onLimits:
   };
   return <>
     <h3>{t("providers")}</h3>
-    {isTauri() && <div className="source-switch">
+    {isTauri() && connections.length > 0 && <div className="source-switch">
       <button aria-pressed={!showKeys} onClick={() => { setDraft(""); setDuplicate(false); setShowKeys(false); }}>OpenCode ACP</button>
       <button aria-pressed={showKeys} onClick={() => setShowKeys(true)}>{t("apiKeys")}{connections.length > 0 && <span className="pv-count">{connections.length}</span>}</button>
     </div>}
+    {!showKeys && isTauri() && <ProviderKeys provider={provider} />}
     {!showKeys && <>
+    <h4 className="prov-title">OpenCode</h4>
     <section className="set-group profile-settings">
       <div className="set-row">
         <div className="info">
@@ -310,6 +313,7 @@ export function ModelsPage({ provider, onAdd, variant, onVariantChange }: Props 
   const { t } = useLang();
   const [query, setQuery] = useState("");
   const { scoped, models, keyId, selected, selectModel } = provider;
+  const [freeOnly, setFreeOnly] = useState(true);
   const variants = effortOptions(selected);
   if (provider.local) return <>
     <h3>{t("modelsPage")}</h3>
@@ -318,9 +322,14 @@ export function ModelsPage({ provider, onAdd, variant, onVariantChange }: Props 
     <label className="pv-search"><Search size={15}/>
       <input value={query} onChange={e=>setQuery(e.target.value)} placeholder={t("searchModel")}/>
     </label>
-    <div className="set-group local-list">{models.filter(m => (m.name + " " + m.id).toLowerCase().includes(query.trim().toLowerCase()))
+    {models.some(m => m.free === false) && <div className="source-switch model-filter">
+      <button aria-pressed={freeOnly} onClick={() => setFreeOnly(true)}>{t("onlyFree")}</button>
+      <button aria-pressed={!freeOnly} onClick={() => setFreeOnly(false)}>{t("allModels")}</button>
+    </div>}
+    <div className="set-group local-list">{models.filter(m => (!freeOnly || m.free !== false) && (m.name + " " + m.id).toLowerCase().includes(query.trim().toLowerCase()))
       .map(m => <button key={m.value} aria-pressed={m.value === selected?.value} onClick={()=>selectModel(m.value)}>
         <span>{m.name}<small>{m.id}</small></span>
+        {m.free && <span className="free-tag">{t("freeTag")}</span>}
         <small>{scoreFor(m, provider.ratings.scores) ?? t("aaUnknown")}</small>{m.value === selected?.value && <Check size={16}/>}
       </button>)}</div>
     {!models.some(m => (m.name + " " + m.id).toLowerCase().includes(query.trim().toLowerCase())) && <p>{t("noMatches")}</p>}

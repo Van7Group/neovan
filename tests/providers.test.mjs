@@ -1,0 +1,33 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { build } from "esbuild";
+
+const { outputFiles } = await build({ stdin: { contents: 'export * from "./src/app/providerList"; export * from "./src/app/ratings"', resolveDir: process.cwd() },
+  bundle: true, write: false, format: "esm" });
+const { PROVIDER_LIST, FREE_PROVIDERS, findProviders, freeModel, providerInfo, teamModels } =
+  await import("data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64"));
+
+test("only models a provider publishes as free are marked free", () => {
+  for (const id of ["opencode/muse-ember-1.1-free", "openrouter/recursive/flint-v1.1:free", "openrouter/openrouter/free", "groq/openai/gpt-oss-120b",
+    "google/gemini-3.1-flash-lite", "google/gemma-4-31b-it", "zai/glm-4.7-flash", "requesty/google/gemma-4-31b-it", "lmstudio/any"]) assert.equal(freeModel(id), true, id);
+  for (const id of ["openrouter/openai/gpt-6", "google/gemini-3.1-pro-preview", "google/gemini-3-flash-image", "zai/glm-5", "cohere/command-a", "vercel/openai/gpt-6",
+    "opencode/gpt-6", "requesty/openai/gpt-6", "unknown/model", "groq", ""]) assert.equal(freeModel(id), false, id);
+});
+test("the catalog covers every checked provider and search puts the exact name first", () => {
+  const ids = new Set(PROVIDER_LIST.map(p => p.id));
+  assert.ok(ids.size > 300 && ids.size === PROVIDER_LIST.length);
+  for (const p of FREE_PROVIDERS) { assert.ok(ids.has(p.id), p.id); assert.match(p.keys + " " + p.source, /^https:\/\/\S+ https:\/\/\S+$/); }
+  assert.ok(PROVIDER_LIST.every(p => /^[a-z0-9][a-z0-9_.-]*$/.test(p.id) && (!p.docs || p.docs.startsWith("https://"))));
+  assert.equal(findProviders("groq")[0].id, "groq");
+  assert.equal(findProviders("mistral")[0].id, "mistral");
+  assert.deepEqual(findProviders("  "), []);
+  assert.equal(providerInfo("gone").name, "gone");
+});
+test("automatic team choice never spends money, a manual choice may", () => {
+  const paid = { id: "openrouter/openai/gpt-6", name: "GPT 6", value: "p", ready: 1, free: false };
+  const muse = { id: "opencode/muse-ember-1.1-free", name: "Muse Ember 1.1 Free", value: "m", ready: 1, free: true };
+  const scores = { "gpt-6": 99, "muse-ember-1-1": 37 };
+  assert.deepEqual(teamModels([paid, muse], paid, scores), { lead: muse, worker: muse });
+  assert.equal(teamModels([paid, muse], muse, scores, { lead: "p" }).lead, paid);
+  assert.equal(teamModels([paid], paid, scores).lead, paid);
+});

@@ -102,6 +102,8 @@ export interface ListedModel {
   kind: string;
   context?: number;
   efforts?: string[];
+  // False when using the model may cost money. Undefined for direct API models.
+  free?: boolean;
   route?: { protocol: Protocol; base: string; output?: number };
 }
 

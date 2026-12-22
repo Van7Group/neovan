@@ -47,16 +47,17 @@ export function scoreFor(model: Model, scores: Record<string, number>) {
 
 export type TeamChoice = { lead?: string; worker?: string };
 
-export function teamModels<T extends Model & { ready: number; value?: string }>(
+export function teamModels<T extends Model & { ready: number; value?: string; free?: boolean }>(
   models: T[], selected: T, scores = baseline, chosen: TeamChoice = {},
 ) {
   const ranked = models.flatMap(model => {
     const score = scoreFor(model, scores);
-    return model.ready && score !== undefined ? [{model, score}] : [];
+    // Never spend money on the user's behalf: paid models are only used when chosen by hand.
+    return model.ready && model.free !== false && score !== undefined ? [{model, score}] : [];
   }).sort((a,b) => b.score - a.score);
   // A manual choice wins while that model is still offered. Otherwise the ranking decides.
   const pick = (value?: string) => value ? models.find(m => m.value === value && m.ready) : undefined;
-  const best = ranked[0]?.model ?? selected;
+  const best = ranked[0]?.model ?? (selected.free === false ? models.find(m => m.ready && m.free) : undefined) ?? selected;
   const next = ranked.find(item => item.score < ranked[0].score)?.model ?? best;
   return { lead: pick(chosen.lead) ?? best, worker: pick(chosen.worker) ?? next };
 }

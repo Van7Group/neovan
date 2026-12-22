@@ -161,7 +161,7 @@ test("a generation error is never retried on another profile", async () => {
 
 test("ACP distinguishes a timeout from a lost engine without replaying partial work", async () => {
   for (const [error, expected] of [["timeout","engineTimeout"], ["exited","engineDisconnected"],
-    ["pipe","engineDisconnected"], ["rate_limited",429], ["closed","localError"]]) {
+    ["pipe","engineDisconnected"], ["rate_limited",429], ["http:401",401], ["http:402",402], ["http:999","localError"], ["closed","localError"]]) {
     let calls = 0;
     const shown = [];
     native(async args => {
