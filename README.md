@@ -1,58 +1,65 @@
 # NeoVan
 
-Open-source desktop chat app inspired by OpenCode.
+A free, open-source desktop app for working with AI agents on your own files.
+Made by [Van7 Group](https://van7-moldova.com/projects.html). Windows, early version.
 
-Connect a provider in Settings and choose a chat model.
-API keys, chat history, text drafts and usage statistics are stored in the app's local profile.
+**[Download for Windows](https://github.com/Van7Group/neovan/releases/latest)**
 
-## Local projects
+![A project in NeoVan: agents, their results and changed files](docs/screenshot.png)
 
-Choose **Open folder** on Windows to work with a directory. Reopen it after restarting to grant access again.
-Plan and Explore can list and read files. Build can also propose UTF-8 edits and PowerShell commands.
-Build starts in **Ask first**. **Auto edits** allows file access and edits while asking before commands.
-**Full Access** also approves commands automatically. Use it only with trusted projects.
-PowerShell runs with your account privileges and can access paths outside the project.
-Automatic approvals share tool results with the selected model. Switching sessions or models resets access.
-For native ACP tools, connect local OpenCode in **Settings → Providers** and open a trusted folder.
-Use **New profile** and **Sign in to OpenCode** for another account. All profiles share the bundled engine.
-Profile counters cover the current app run. Account quotas are set by the provider.
+## What it does
 
-## Run
+- **Works in your folder.** Open a project and ask in plain language. Agents read files, propose edits and run checks.
+- **Several agents at once.** Orchestrator splits a task between up to six agents, then a lead agent checks the result.
+- **Shows every change.** See added and removed lines in the chat and next to the file list.
+- **You set the limits.** Ask before edits and commands, allow edits only, or give full access for one chat.
+- **Readable answers.** Tables, code blocks and diagrams.
+- **Your data stays with you.** Chats, settings and keys are stored on your computer. Text and file contents that a model needs are sent to the provider you chose.
+
+The interface is available in English, Russian, Ukrainian and Romanian.
+
+## Get started
+
+1. Download the installer from the [latest release](https://github.com/Van7Group/neovan/releases/latest) and run it.
+   The app is not signed with a paid certificate yet, so Windows may show a warning. Choose **More info**, then **Run anyway**.
+2. Open **Settings, Providers** and connect OpenCode, or add your own OpenAI, Groq or OpenRouter key.
+3. Choose **Open folder** and write what you need.
+
+Installed copies find updates themselves and install them when you agree.
+
+## About free models
+
+NeoVan is free. Models belong to their providers, who decide which of them are free, set the limits
+and may use requests to free models for training. Check the provider's terms before sending private files.
+A list of free models with sources is kept by [Van7Labs](https://van7-moldova.com/labs/access/).
+
+Orchestrator and the built-in agent tools currently run through the bundled OpenCode engine.
+
+## Stay safe
+
+Commands run with your Windows account and can reach files outside the project. Use **Full Access** only
+in projects you trust, and keep them in Git or make a copy first. Files that usually hold secrets,
+such as `.env`, are asked about unless Full Access is on.
+
+## Development
+
+Built with Tauri, React and TypeScript. Node.js 22.13 or newer is required. The desktop build also needs Rust and MSVC.
 
 ```sh
 npm install
-npm run dev     # development server
-npm run build   # production build into dist/ (then serve dist/ statically)
+npm test
+npm run dev                       # interface only
+node scripts/prepare-opencode.mjs # fetch the bundled engine
+npm run tauri dev                 # desktop app
 ```
 
-Use Node.js 22.13+ for development and tests.
-
-## Desktop app & updates
-
-NeoVan is a desktop app (Tauri). The Vite frontend is only the UI layer
-inside it; there is no separate web product.
-
-```sh
-npm run tauri dev     # run the desktop app in development (needs Rust + MSVC)
-npm run tauri build   # build the installer locally
-```
-
-Releases are cut from version tags: pushing a `v*` tag runs
-`.github/workflows/release-desktop.yml`, which builds the Windows
-installer, signs the update and publishes a GitHub Release (including the updater feed
-`latest.json`).
-
-Installed copies check for updates in the background. Select Install and restart to update.
-
-Provider API keys are entered in Settings → Providers and stored only on
-that device (never in this repository). The chat then talks to the
-provider directly from the app.
+A pushed `v*` tag builds the Windows installer, signs the update and publishes a release.
 
 ## Themes
 
-All 47 dark themes from upstream OpenCode are included
+The palettes from upstream OpenCode are included
 (`src/themes/themes.css`, generated). Switch them in
-Settings → Внешний вид (Appearance). To regenerate from a fresh upstream
+Settings, Appearance. To regenerate from a fresh upstream
 checkout:
 
 ```sh
@@ -61,24 +68,7 @@ python scripts/gen-themes.py <path-to-opencode>/packages/ui/src/theme/themes
 
 Upstream: https://github.com/anomalyco/opencode (MIT, Copyright (c) 2025 opencode).
 
-## Structure
-
-```
-src/
-  main.tsx                  entry
-  app/                      App composition + global styles
-  components/
-    layout/                 Titlebar, Sidebar, SessionHeader
-    chat/                   MessageList, Composer
-    settings/               SettingsDialog
-    ui/                     shared controls (chips, menus, token ring)
-  data/mock.ts              chat modes and variants
-  themes/                   generated theme CSS + metadata
-  types.ts
-scripts/gen-themes.py       theme generator
-public/fonts/               Inter font
-```
-
 ## License
 
-MIT — see `LICENSE`.
+MIT, see `LICENSE`. NeoVan is an independent project inspired by [OpenCode](https://github.com/anomalyco/opencode)
+and is not affiliated with it.
