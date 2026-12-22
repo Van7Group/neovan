@@ -10,7 +10,7 @@ Made by [Van7 Group](https://van7-moldova.com/projects.html). Windows, early ver
 ## What it does
 
 - **Works in your folder.** Open a project and ask in plain language. Agents read files, propose edits and run checks.
-- **Several agents at once.** Orchestrator splits a task between up to six agents, then a lead agent checks the result.
+- **Several agents at once.** Orchestrator splits a task between up to six agents, then a lead agent checks the result. If a model reaches its limit, agents move to another free model, and an unfinished run can be continued.
 - **Shows every change.** See added and removed lines in the chat and next to the file list.
 - **You set the limits.** Ask before edits and commands, allow edits only, or give full access for one chat.
 - **Free models and your own keys.** Nine providers with free access are listed with their limits, and 315 can be connected with a key.
