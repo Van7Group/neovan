@@ -421,7 +421,7 @@ function Shell() {
     };
     const approve = (action: Approval) => {
       if (!root || !held()) return Promise.resolve(false);
-      if (automatic(mode, agent, action)) return Promise.resolve(true);
+      if (automatic(mode, agent, action, root)) return Promise.resolve(true);
       return approval.ask(root, model.name, action, agent === "Build" ? always(action) : undefined);
     };
     const log = root ? changeLog(root) : undefined;
@@ -446,7 +446,7 @@ function Shell() {
       stopped: () => stopped.current,
       progress: state => { if (run) setRuns(prev => recordRun(prev, { ...run, ...state })); },
       approve: (name, action) => approval.ask(root, name, action, always(action)),
-      automatic: action => held() && automatic(mode, "Build", action),
+      automatic: action => held() && automatic(mode, "Build", action, root),
       changes: files => setChanges(sid, files),
       dismiss: approval.dismiss, refresh: () => setRevision(n => n + 1),
     }) : root && !provider.local ? runAgent({

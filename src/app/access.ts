@@ -10,14 +10,29 @@ export function sensitive(action: Approval) {
   return SECRET.test(action.label) || (action.kind === "read" && SECRET.test(action.text ?? ""));
 }
 
+const LISTING = /^(Get-ChildItem|gci|ls|dir|Test-Path|Select-Object|Sort-Object|Measure-Object|Get-Location|pwd)(\s|$)/i;
+const CONTENT = /^(Get-Content|gc|cat|type)\s/i;
+const GIT = /^git (status|diff|log)( --(stat|short|oneline|name-only)| -\d{1,3})*$/;
+
+// A short list of commands that can only look inside the project. Anything that could run code,
+// write, leave the folder or print secrets is not recognised and is asked about as before.
+export function onlyLooks(action: Approval, root = "") {
+  const plain = (path: string) => path.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  if (action.kind !== "run" || (action.label !== "PowerShell" && (!root || plain(action.label) !== plain(root)))) return false;
+  const text = action.text.trim();
+  if (!text || text.length > 300 || /[^\w\s.,\-/\\*|;"']/.test(text) || /\.\.|(^|[\s"'])[\\/]|[\r\n]/.test(text) || SECRET.test(text)) return false;
+  return text.split(/[|;]/).map(part => part.trim()).every(part =>
+    LISTING.test(part) || GIT.test(part) || (CONTENT.test(part) && !part.includes("*")));
+}
+
 // The user chose the project folder, so ordinary reads inside it need no dialog, as in OpenCode.
-export function automatic(mode: PermissionMode, agent: string, action: Approval) {
+export function automatic(mode: PermissionMode, agent: string, action: Approval, root?: string) {
   const full = mode === "autoaccept" && agent === "Build";
   switch (action.kind) {
     case "read": return full || !sensitive(action);
     case "share": return full || (action.source === "file" && !sensitive(action));
     case "write": return full || (mode === "edits" && agent === "Build");
-    case "run": return full;
+    case "run": return full || (agent === "Build" && onlyLooks(action, root));
     default: return false;
   }
 }
