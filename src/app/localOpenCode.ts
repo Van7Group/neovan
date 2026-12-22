@@ -94,11 +94,12 @@ export async function localChat(id: string, history: ChatMessage[], display: (te
       const tool = tools.get(event.finished);
       if (!tool) return;
       tools.delete(event.finished);
+      if (!["read", "search"].includes(tool.kind)) project?.refresh();
+      if (worker && event.status === "completed") return;
       const name = tool.rawInput.path || tool.title || tool.kind;
       text += (text && !text.endsWith("\n") ? "\n" : "") +
         (event.status === "completed" ? "✓ " : "✗ ") + name + "\n";
       display(text);
-      if (!["read", "search"].includes(tool.kind)) project?.refresh();
       return;
     }
     const { permission, tool } = event;

@@ -144,3 +144,46 @@ test("broad edits and oversized tasks stay with the reviewing lead", async () =>
   assert.equal(await s.run,"ok");
   assert.deepEqual(s.calls.map(c=>c[1]),["one"]);
 });
+
+import plugin, { compact } from "../src-tauri/src/context.mjs";
+import { workerPrompt } from "../src/app/orchestrator.ts";
+
+test("context hook keeps latest full lookup without rewriting session history", async () => {
+  let hook;
+  await plugin.setup({session:{hook(name, callback){assert.equal(name,"context");hook=callback;}}});
+  const value = "a".repeat(4000);
+  const lookup = (id,name="read",path="a",text=value,type="text") => ([
+    {role:"assistant",content:[{type:"tool-call",name,id,input:{path}}]},
+    {role:"tool",content:[{type:"tool-result",id,result:{type,value:text}}]},
+  ]);
+  const user = {role:"user",content:[{type:"text",text:value}]};
+  for (const tool of ["read","grep","glob"]) {
+    const original = [user,...lookup("1",tool),...lookup("2",tool)];
+    const event = {messages:original};
+    await hook(event);
+    assert.equal(event.messages[0],user);
+    assert.equal(event.messages[4],original[4]);
+    assert.equal(original[2].content[0].result.value,value);
+    assert.match(event.messages[2].content[0].result.value,/duplicate/);
+    assert.deepEqual(compact(event.messages),event.messages);
+  }
+  for (const pair of [
+    [...lookup("1"),...lookup("2","read","b")],
+    [...lookup("1"),...lookup("2","read","a",value+"!"),...lookup("3")],
+    [...lookup("1"),...lookup("2","read","a",value,"error")],
+    ...["bash","edit"].map(name=>[...lookup("1",name),...lookup("2",name)]),
+  ]) assert.deepEqual(compact(pair),pair);
+});
+
+test("brief reports preserve the worker task, scope and evidence for review",async()=>{
+  const job={kind:"edit",files:["src/a.ts"],task:"Keep exact ID t_01"};
+  const prompt=workerPrompt(job);
+  assert.ok(prompt.endsWith(job.task));
+  assert.match(prompt,/ONLY within .*src\/a.ts/);
+  assert.match(prompt,/1-3 lines/);
+  assert.match(workerPrompt({...job,kind:"explore"}),/No edits/);
+  const s=scenario();
+  await s.run;
+  assert.match(s.reviews[0],/report 0/);
+  assert.doesNotMatch(s.reviews[0],/"task":|"status":/);
+});

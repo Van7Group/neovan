@@ -404,6 +404,16 @@ impl Drop for Engine {
     }
 }
 
+// Load only our bundled hook, from this engine's private temporary directory.
+fn context_plugin(root: &Path) -> std::io::Result<PathBuf> {
+    let dir = root.join("neovan-context");
+    fs::create_dir(&dir)?;
+    fs::write(dir.join("index.js"), include_str!("context.mjs"))?;
+    fs::write(dir.join("package.json"),
+        r#"{"name":"neovan-context","version":"1.0.0","type":"module","main":"./index.js","exports":{".":"./index.js","./server":"./index.js"}}"#)?;
+    Ok(dir)
+}
+
 impl Engine {
     fn alive(&self) -> bool {
         self.child
@@ -454,10 +464,16 @@ impl Engine {
         } else {
             json!({"*":"deny"})
         };
+        let mut config = json!({"permission":permission,"shell":shell});
+        if project.is_some() {
+            if let Ok(plugin) = context_plugin(root) {
+                config["plugins"] = json!([plugin]);
+            }
+        }
         cmd.env("OPENCODE_DISABLE_PROJECT_CONFIG", "1")
             .env("OPENCODE_DISABLE_DEFAULT_PLUGINS", "1")
             .env("OPENCODE_PERMISSION", permission.to_string())
-            .env("OPENCODE_CONFIG_CONTENT", json!({"permission":permission,"shell":shell}).to_string())
+            .env("OPENCODE_CONFIG_CONTENT", config.to_string())
             .env("SHELL", &shell);
         if project.is_some() {
             for key in ["Path","ComSpec","PATHEXT","WINDIR","SystemDrive","ProgramFiles",
@@ -718,6 +734,14 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bundled_hook_is_self_contained() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = context_plugin(temp.path()).unwrap();
+        let pkg: Value = serde_json::from_slice(&fs::read(dir.join("package.json")).unwrap()).unwrap();
+        assert_eq!(pkg["exports"]["./server"], "./index.js");
+        assert_eq!(fs::read_to_string(dir.join("index.js")).unwrap(), include_str!("context.mjs"));
+    }
     #[test]
     fn worker_slots_are_bounded_and_stop_cancels_queued_calls() {
         let local = Local::default();

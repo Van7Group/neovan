@@ -201,3 +201,23 @@ test("automatic connection honors opt-out, saved profile and direct provider", (
   assert.equal(startupProfile([1], 0, null, true), undefined);
   assert.equal(startupProfile([], 0, "1", false), 0);
 });
+
+test("worker reports omit successful activity and keep failures and refreshes", async () => {
+  native(()=>{});
+  window.__TAURI_INTERNALS__.invoke = async (name,args) => {
+    if (name === "answer_opencode") return;
+    for (const id of ["completed","failed"]) {
+      args.stream.onmessage({permission:1,tool:{kind:"edit",toolCallId:id,rawInput:{path:id+".ts"}}});
+      await new Promise(r=>setImmediate(r));
+      args.stream.onmessage({finished:id,status:id});
+    }
+    args.stream.onmessage("Exact result");
+  };
+  let count=0, output="";
+  const project={root:"D:/fixture",mode:"Build",approve:async()=>true,refresh(){count++},close(){}};
+  await localChat(model,history,t=>{output=t},()=>false,0,"",project,1);
+  assert.equal(count,2);
+  assert.doesNotMatch(output,/completed.ts/);
+  assert.match(output,/failed.ts/);
+  assert.ok(output.endsWith("Exact result"));
+});
