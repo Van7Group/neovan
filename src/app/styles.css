@@ -564,3 +564,4 @@ details[open] > summary > .lucide-chevron-right, .archive-row[aria-expanded=true
 .agent-bar { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 12px 14px; border: 1px solid var(--border2); border-radius: 14px; background: var(--composer); }
 .agent-bar span { min-width: 0; } .agent-bar small { display: block; color: var(--dim); font-size: 12px; margin-top: 2px; }
 @container chat (max-width: 620px) { .run-steps { font-size: 12px; } .run-steps li + li::before { min-width: 8px; margin: 0 5px; } }
+.run-resume { display: inline-flex; align-items: center; gap: 7px; margin-top: 12px; }

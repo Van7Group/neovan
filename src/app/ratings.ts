@@ -45,6 +45,20 @@ export function scoreFor(model: Model, scores: Record<string, number>) {
   if (key && Object.hasOwn(scores, key) && Number.isFinite(scores[key])) return scores[key];
 }
 
+// Models to move to when one reaches its limit: free only, rated ones first, then one per provider.
+export function spareModels(models: (Model & { ready: number; free?: boolean })[], scores = baseline, count = 5): string[] {
+  const usable = models.filter(m => m.ready && m.free === true && !/whisper|tts|guard|embed|image|audio|live|orpheus/i.test(m.id));
+  const rated = usable.map(m => ({ id: m.id, score: scoreFor(m, scores) }));
+  const provider = (id: string) => id.split("/")[0];
+  const known = rated.filter(m => m.score !== undefined).sort((a, b) => b.score! - a.score!).map(m => m.id);
+  const seen = new Set(known.map(provider));
+  const others = rated.filter(m => m.score === undefined && !seen.has(provider(m.id)) && seen.add(provider(m.id))).map(m => m.id);
+  // Different providers have different limits, so they come before a second model of the same one.
+  const first = [...known.filter((id, i) => known.findIndex(x => provider(x) === provider(id)) === i), ...others];
+  const rest = [...known, ...rated.filter(m => m.score === undefined).map(m => m.id)].filter(id => !first.includes(id));
+  return [...first, ...rest].slice(0, count);
+}
+
 export type TeamChoice = { lead?: string; worker?: string };
 
 export function teamModels<T extends Model & { ready: number; value?: string; free?: boolean }>(

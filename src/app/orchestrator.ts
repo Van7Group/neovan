@@ -16,6 +16,7 @@ export type Job = {
   // What the agent did, for the user only. The lead receives the report.
   log?: string;
   changes?: FileChange[];
+  model?: string;
 };
 // Brief reports apply only to delegated jobs. The lead writes the user-facing answer.
 export function workerPrompt(job: Pick<Job, "kind" | "task" | "files">) {
@@ -34,11 +35,13 @@ export type Progress = { phase: Phase; jobs: Job[] };
 type Reply = { outcome: Outcome; text: string };
 interface Options {
   request: string;
+  // Continue an unfinished run: finished reports stay, the rest is done again.
+  resume?: Job[];
   simpleJobs?: boolean;
   stopped: () => boolean;
   progress: (state: Progress) => void;
   plan: (prompt: string) => Promise<Reply>;
-  work: (worker: number, job: Job, update: (seen: Pick<Job, "log" | "changes">) => void) => Promise<Reply>;
+  work: (worker: number, job: Job, update: (seen: Pick<Job, "log" | "changes" | "model">) => void) => Promise<Reply>;
   review: (prompt: string) => Promise<Outcome>;
   cancel: () => void;
 }
@@ -110,6 +113,8 @@ export async function orchestrate(o: Options): Promise<Outcome> {
     drawn = Date.now();
     publish("exploring");
   };
+  // Set when no connected model has free requests left. Agents already at work may finish.
+  let limited: Outcome | undefined;
   let lastFailure: Outcome = "localError";
   // One broken agent must not waste the others. The lead learns what is missing.
   const fail = (job: Job, reason: Outcome) => {
@@ -120,7 +125,7 @@ export async function orchestrate(o: Options): Promise<Outcome> {
     publish("exploring");
   };
   async function worker(slot: number) {
-    while (failure === undefined) {
+    while (failure === undefined && limited === undefined) {
       if (o.stopped()) return abort("cancelled");
       const queued = jobs.filter(item => item.status === "queued");
       if (!queued.length) return;
@@ -139,7 +144,13 @@ export async function orchestrate(o: Options): Promise<Outcome> {
         });
         if (failure !== undefined) return;
         if (o.stopped()) return abort("cancelled");
-        if (reply.outcome === "cancelled" || typeof reply.outcome === "number" || typeof reply.outcome === "object") {
+        if (reply.outcome === 429 || typeof reply.outcome === "object") {
+          limited = reply.outcome;
+          job.status = "cancelled";
+          publish("exploring");
+          continue;
+        }
+        if (reply.outcome === "cancelled" || typeof reply.outcome === "number") {
           return abort(reply.outcome, job);
         }
         const report = reply.text.trim();
@@ -155,10 +166,15 @@ export async function orchestrate(o: Options): Promise<Outcome> {
 
   try {
     if (o.stopped()) return abort("cancelled");
+    if (o.resume?.length) {
+      jobs = o.resume.map(job => job.status === "done" ? { ...job }
+        : { title: job.title, task: job.task, kind: job.kind, files: job.files, changes: job.changes, status: "queued" });
+    } else {
     publish("planning");
     const plan = await o.plan([
       'Plan only. Return only JSON: {"jobs":[{"title":"...","kind":"explore","task":"..."},{"title":"...","kind":"edit","files":["src/a.ts"],"task":"..."}]}.',
-      "Create as many simple independent tasks as the request needs, from 1 to " + MAX_JOBS + ". Up to " + MAX_AGENTS + " run in parallel, so split the work instead of queueing it.",
+      "Create as many simple independent tasks as the request needs, from 1 to " + MAX_JOBS + ". Up to " + MAX_AGENTS + " run in parallel.",
+      "Merge lookups that would read the same files: every agent spends the user's limited requests.",
       "Do not use tools. Each agent handles one lookup or one mechanical edit.",
       "Keep design, debugging, uncertain changes, integration and testing for yourself during review.",
       "For complex changes delegate only evidence gathering. Never delegate the entire request.",
@@ -176,10 +192,16 @@ export async function orchestrate(o: Options): Promise<Outcome> {
     // Leave broad work to the lead rather than forwarding a complex plan to workers.
     if (o.simpleJobs) jobs = jobs.filter(job => job.task.length <= 500 &&
       (job.kind === "explore" || (job.files.length === 1 && /[^/]+\.[^/]+$/.test(job.files[0]))));
-    // Drain both calls before returning so late replies cannot affect a subsequent run.
+    }
+    // Drain all calls before returning so late replies cannot affect a subsequent run.
     await Promise.all(Array.from({ length: Math.min(MAX_AGENTS, jobs.length) }, (_, i) => worker(i + 1)));
     if (failure !== undefined) return failure;
     if (o.stopped()) return abort("cancelled");
+    if (limited !== undefined) {
+      for (const job of jobs) if (job.status === "queued") job.status = "cancelled";
+      publish("failed");
+      return limited;
+    }
     if (jobs.length && jobs.every(job => job.status === "failed")) return abort(lastFailure);
     publish("reviewing");
     const outcome = await o.review([

@@ -36,6 +36,7 @@ function MessageList({
   blocks,
   runs = noRuns,
   onOpenAgent,
+  onResume,
   working,
   startedAt,
   autoScroll,
@@ -43,6 +44,7 @@ function MessageList({
   blocks: Block[];
   runs?: TeamRun[];
   onOpenAgent?: (run: string, index: number) => void;
+  onResume?: (run: string) => void;
   working: boolean;
   startedAt: number;
   autoScroll: boolean;
@@ -89,7 +91,8 @@ function MessageList({
           if (b.type === "assistant")
             return (
               <Fragment key={i}>
-              {onOpenAgent && runs.filter(run => (run.at ?? lastReply) === i).reverse().map(run => <RunCard key={run.id} run={run} onOpen={onOpenAgent} />)}
+              {onOpenAgent && runs.filter(run => (run.at ?? lastReply) === i).reverse().map(run => <RunCard key={run.id} run={run} onOpen={onOpenAgent}
+                onResume={run.at === blocks.length - 1 ? onResume : undefined} />)}
               <div className="block assistant">
                 <Markdown text={b.text} />
                 {!!b.changes?.length && <ChangeList changes={b.changes} />}

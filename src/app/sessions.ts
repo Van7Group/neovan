@@ -86,6 +86,7 @@ function restoreJob(job: Job): Job | undefined {
   return {
     title: job.title.slice(0, 120), task: job.task.slice(0, 3000), kind: job.kind,
     files: job.files, report: typeof job.report === "string" ? job.report.slice(0, 6020) : undefined,
+    ...(typeof job.model === "string" && { model: job.model.slice(0, 200) }),
     ...(typeof job.log === "string" && { log: job.log.slice(-8000) }), ...(readChanges(job.changes) && { changes: readChanges(job.changes) }),
     status: job.status === "running" || job.status === "queued" ? "cancelled" : job.status,
   };

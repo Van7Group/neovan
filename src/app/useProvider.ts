@@ -1,7 +1,8 @@
 import { useRef, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useRatings } from "./useRatings";
 import { freeModel } from "./providerList";
-import { teamModels, type TeamChoice } from "./ratings";
+import type { Limits } from "./fallback";
+import { spareModels, teamModels, type TeamChoice } from "./ratings";
 import { invoke } from "@tauri-apps/api/core";
 import { isTauri } from "./updates";
 import { startupProfile, type EngineStage, engineFailure, localCatalog, stopLocal } from "./localOpenCode";
@@ -164,6 +165,13 @@ export function useProvider(working: boolean) {
     setTeamChoice(next);
   };
   const team = local && selected ? teamModels(models, selected, ratings.scores, teamChoice) : undefined;
+  const spare = local ? spareModels(models, ratings.scores) : [];
+  // Pauses reported by the providers, kept per signed-in profile while the app is open.
+  const limits = useRef(new Map<number, Limits>());
+  const limitsOf = () => {
+    if (!limits.current.has(profile)) limits.current.set(profile, new Map());
+    return limits.current.get(profile)!;
+  };
   const loading = scoped.some(c => c.refreshing);
   const remove = (id: string) => {
     if (id === keyId) {
@@ -172,7 +180,7 @@ export function useProvider(working: boolean) {
     }
     store.remove(id);
   };
-  return { providerIds, setProviderKey, ratings, team, teamChoice, chooseTeam, store, saveFailed, connections, scoped, models, keyId, setKeyId, selected, usage, recordLocal, selectModel: local ? chooseLocal : selectModel, loading, remove,
+  return { spare, limitsOf, providerIds, setProviderKey, ratings, team, teamChoice, chooseTeam, store, saveFailed, connections, scoped, models, keyId, setKeyId, selected, usage, recordLocal, selectModel: local ? chooseLocal : selectModel, loading, remove,
     local, profile, working, toggleLocal, checkingLocal, engineStage, localFailed };
 }
 

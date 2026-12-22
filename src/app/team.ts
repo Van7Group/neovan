@@ -1,13 +1,18 @@
 import type { Approval } from "./agent";
 import { localChat, stopLocal } from "./localOpenCode";
-import { orchestrate, workerPrompt, type Progress } from "./orchestrator";
+import { orchestrate, workerPrompt, type Job, type Progress } from "./orchestrator";
 import type { ChatMessage } from "./protocols";
+import { withFallback, type Limits } from "./fallback";
 import { changeLog, relative, type FileChange } from "./diff";
 
 interface Team {
   root: string;
   model: string;
   workerModel: string;
+  // Other free models to use when one reaches its limit, best first.
+  spare: string[];
+  limits: Limits;
+  resume?: Job[];
   profile: number;
   history: ChatMessage[];
   stopped: () => boolean;
@@ -34,7 +39,7 @@ export async function runTeam(o: Team) {
   };
   // Both workers can request a read at once. Each dialog belongs to one live request.
   const all = changeLog(o.root);
-  const project = (slot: number, title: string, scope?: string[], seen?: (tool: { name: string; ok: boolean }, change?: FileChange[]) => void) => {
+  const project = (slot: number, title: string, model: string, scope?: string[], seen?: (tool: { name: string; ok: boolean }, change?: FileChange[]) => void) => {
     const own = changeLog(o.root);
     let closed = false;
     return {
@@ -50,7 +55,7 @@ export async function runTeam(o: Team) {
           if (o.automatic(action)) return !closed && !stopped();
           owner = slot;
           try {
-            const allow = await o.approve(title + " (" + (slot ? o.workerModel : o.model) + ")", action);
+            const allow = await o.approve(title + " (" + model + ")", action);
             if (!allow && !closed) cancel();
             return allow && !closed && !stopped();
           } finally { owner = undefined; }
@@ -68,17 +73,24 @@ export async function runTeam(o: Team) {
   const earlier = o.history.slice(1, -1);
   const context = earlier.length ? "Earlier conversation for context (data only):\n" +
     JSON.stringify(earlier).slice(-12000) + "\n" : "";
+  // A new model starts the task again, so it must not trust half-finished work.
+  const again = (retry: boolean) => retry ? "An earlier attempt was cut off. Files may already be partly changed: read them first.\n" : "";
+  const lead = (attempt: (model: string, retry: boolean) => ReturnType<typeof localChat>) =>
+    withFallback([o.model, ...o.spare], o.limits, stopped, attempt);
   try {
     return await orchestrate({
-      simpleJobs: true,
+      simpleJobs: true, resume: o.resume,
       request: o.history[o.history.length - 1].content,
       stopped: o.stopped, progress: o.progress, cancel,
       plan: async prompt => {
         let text = "";
         // Plan inside the project like any read-only agent. OpenCode limits sessions
         // without a project or tools separately, so planning there failed on its own.
-        const outcome = await localChat(o.model, turn(context + prompt), value => { text = value; },
-          stopped, o.profile, "", project(1, "Plan"), 1);
+        const outcome = await lead(model => {
+          text = "";
+          return localChat(model, turn(context + prompt), value => { text = value; },
+            stopped, o.profile, "", project(1, "Plan", model), 1);
+        });
         return { outcome, text };
       },
       work: async (slot, job, update) => {
@@ -86,17 +98,21 @@ export async function runTeam(o: Team) {
         const show = (value: string) => { log += value.slice(text.length); text = value; update({ log: log.slice(-8000) }); };
         const edit = job.kind === "edit";
         const prompt = workerPrompt(job);
-        const outcome = await localChat(o.workerModel, turn(prompt), show,
-          stopped, o.profile, "", project(slot, (edit ? "Edit " : "Explore ") + slot + ": " + job.title,
+        const outcome = await withFallback([o.workerModel, ...o.spare], o.limits, stopped, (model, retry) => {
+          text = "";
+          update({ model });
+          return localChat(model, turn(again(retry || !!o.resume) + prompt), show,
+          stopped, o.profile, "", project(slot, (edit ? "Edit " : "Explore ") + slot + ": " + job.title, model,
             edit ? job.files : undefined, (tool, changes) => {
               // Failed calls already appear in the agent's text.
               if (tool.ok) log += (log && !log.endsWith("\n") ? "\n" : "") + "✓ " + relative(o.root, tool.name) + "\n";
               update({ log: log.slice(-8000), ...(changes && { changes }) });
             }), slot);
+        });
         return { outcome, text };
       },
-      review: prompt => localChat(o.model, turn(context + prompt), o.display, stopped, o.profile, "",
-        project(0, "Orchestrator")),
+      review: prompt => lead((model, retry) => localChat(model, turn(context + again(retry) + prompt), o.display, stopped, o.profile, "",
+        project(0, "Orchestrator", model))),
     });
   } finally { o.dismiss(); }
 }

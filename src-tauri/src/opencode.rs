@@ -155,6 +155,17 @@ fn rpc_failure(error: &Value) -> String {
     "rejected".into()
 }
 
+// The engine waits out a provider's limit in silence, for hours if told to, and only notes it in
+// a session update. Short pauses are left to it. A longer one ends the request as a limit.
+fn long_pause(update: &Value) -> Option<String> {
+    let retry = update["_meta"].get("opencode/retry")?;
+    let error = &retry["error"];
+    if error["type"] != "provider.rate-limit" && error["status"].as_u64() != Some(429) { return None; }
+    let short = error["retryAfterMs"].as_u64().is_none_or(|ms| ms <= 15_000);
+    if short && retry["attempt"].as_u64().unwrap_or(0) < 4 { return None; }
+    Some(rpc_failure(&json!({"data":{"status":429,"retryAfterMs":error["retryAfterMs"]}})))
+}
+
 const IDLE: Duration = Duration::from_secs(300);
 
 #[derive(Default)]
@@ -803,6 +814,9 @@ impl Engine {
                     && matches!(u["status"].as_str(), Some("completed" | "failed"))
                     && !emit(json!({"finished":u["toolCallId"],"status":u["status"]}))
                 { return Err("closed".into()); }
+                if method == "session/prompt" && msg["params"]["sessionId"].as_str() == self.session.as_deref() {
+                    if let Some(limit) = long_pause(u) { return Err(limit); }
+                }
                 continue;
             }
             if msg["method"] == "session/request_permission" && msg.get("id").is_some() {
@@ -1140,6 +1154,21 @@ mod tests {
         for bad in [json!(0), json!(-5), json!("4110000"), json!(u64::MAX), Value::Null] {
             assert_eq!(paused(bad), "rate_limited");
         }
+    }
+
+    #[test]
+    fn long_provider_pauses_end_the_request() {
+        let note = |attempt: u64, error: Value| json!({"sessionUpdate":"session_info_update",
+            "_meta":{"opencode/retry":{"attempt":attempt,"nextRetryAt":"x","error":error}}});
+        let limit = |ms: Value| json!({"type":"provider.rate-limit","message":"private","status":429,"retryAfterMs":ms});
+        assert_eq!(long_pause(&note(2, limit(json!(3_600_000)))).as_deref(), Some("rate_limited:3600000"));
+        assert_eq!(long_pause(&note(2, limit(json!(5_000)))), None);
+        assert_eq!(long_pause(&note(4, limit(json!(5_000)))).as_deref(), Some("rate_limited:5000"));
+        assert_eq!(long_pause(&note(3, limit(Value::Null))), None);
+        assert_eq!(long_pause(&note(4, limit(Value::Null))).as_deref(), Some("rate_limited"));
+        assert_eq!(long_pause(&note(9, json!({"type":"provider.overloaded","status":503}))), None);
+        assert_eq!(long_pause(&json!({"_meta":{"opencode/retry":null}})), None);
+        assert_eq!(long_pause(&json!({"sessionUpdate":"agent_message_chunk"})), None);
     }
 
     #[test]

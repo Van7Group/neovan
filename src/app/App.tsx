@@ -20,7 +20,7 @@ import { agents } from "../data/mock";
 import { DEFAULT_THEME_ID } from "../themes/themes";
 import { useUpdates } from "./useUpdates";
 import "./workspace.css";
-import { removeProject, recordRun, restoreWorkspace, saveWorkspace, SESSION_KEY } from "./sessions";
+import { removeProject, recordRun, restoreWorkspace, saveWorkspace, SESSION_KEY, type TeamRun } from "./sessions";
 import { useProvider } from "./useProvider";
 import type { ChatMessage } from "./protocols";
 import type { Block, ProjectIcon, ProjectItem } from "../types";
@@ -376,7 +376,8 @@ function Shell() {
     return { ...m, [sid]: arr };
   });
 
-  const send = (text: string, historyText?: string): boolean => {
+  // "resume" continues the last run of this chat under the same request and reply.
+  const send = (text: string, historyText?: string, resume?: TeamRun): boolean => {
     if (workingSession.current || updates.installing || !provider.selected?.ready) return false;
     if (restoring) return false;
     if (root && !connected) { void pickFolder(activeProjectId); return false; }
@@ -389,19 +390,23 @@ function Shell() {
       s.id === sid && newTitles.includes(s.title) ? { ...s, title } : s) })));
     workingSession.current = sid;
     setStartedAt(Date.now());
+    const crew = resume ? provider.team : team;
+    const earlier = resume ? (blocksBySession[sid] ?? []).slice(0, resume.at! - 1) : blocksBySession[sid] ?? [];
     const history: ChatMessage[] = [
       {
         role: "system",
         content: t("systemPrompt", { agent }),
       },
-      ...(blocksBySession[sid] ?? [])
+      ...earlier
         .filter((b): b is Extract<Block, { type: "user" } | { type: "assistant" }> =>
           b.type === "user" || b.type === "assistant",
         )
         .map((b) => ({ role: b.type, content: b.text })),
       { role: "user", content: historyText ?? text },
     ];
-    setBlocksBySession((m) => ({
+    const priorChanges = resume ? (blocksBySession[sid]?.[resume.at!] as { changes?: FileChange[] } | undefined)?.changes ?? [] : [];
+    if (resume) setLastAssistantText(sid, "");
+    else setBlocksBySession((m) => ({
       ...m,
       [sid]: [
         ...(m[sid] ?? []),
@@ -412,7 +417,7 @@ function Shell() {
     setWorking(true);
 
     let textSoFar = "";
-    const model = team?.lead ?? provider.selected;
+    const model = crew?.lead ?? provider.selected;
     let mode: PermissionMode = access;
     const held = () => !!root && !stopped.current && grantedNow.current.includes(root);
     const always = (action: Approval) => () => {
@@ -439,15 +444,15 @@ function Shell() {
       textSoFar = reply;
       setLastAssistantText(sid, reply);
     };
-    const coordinated = root && provider.local && agent === "Orchestrator";
-    const run = coordinated ? { id: crypto.randomUUID(), sid, at: (blocksBySession[sid]?.length ?? 0) + 1, startedAt: Date.now(), title: text.trim().slice(0, 100) } : null;
+    const coordinated = root && provider.local && (!!resume || agent === "Orchestrator");
+    const run = coordinated ? resume ? { id: resume.id, sid, at: resume.at, startedAt: resume.startedAt, title: resume.title } : { id: crypto.randomUUID(), sid, at: (blocksBySession[sid]?.length ?? 0) + 1, startedAt: Date.now(), title: text.trim().slice(0, 100) } : null;
     const task = coordinated ? runTeam({
-      root, model: model.id, workerModel: team?.worker.id ?? model.id, profile: provider.profile, history, display,
+      root, model: model.id, workerModel: crew?.worker.id ?? model.id, spare: provider.spare, limits: provider.limitsOf(), resume: resume?.jobs, profile: provider.profile, history, display,
       stopped: () => stopped.current,
       progress: state => { if (run) setRuns(prev => recordRun(prev, { ...run, ...state })); },
       approve: (name, action) => approval.ask(root, name, action, always(action)),
       automatic: action => held() && automatic(mode, "Build", action, root),
-      changes: files => setChanges(sid, files),
+      changes: files => setChanges(sid, [...priorChanges.filter(old => !files.some(f => f.path === old.path)), ...files]),
       dismiss: approval.dismiss, refresh: () => setRevision(n => n + 1),
     }) : root && !provider.local ? runAgent({
       history, request, display, build: agent === "Build", ru: lang === "ru",
@@ -472,8 +477,8 @@ function Shell() {
         const message = typeof result === "object"
           ? t(result.clientHint ? "clientLimit" : result.free ? "freeLimit" : "rateLimited") + " " + t(result.estimated ? "localPause" : "retryTime", {
             time: new Date(result.until).toLocaleString(lang === "ru" ? "ru-RU" : "en-US"),
-          }) + (team ? " " + t("teamLimit") : "")
-          : provider.local && result === 429 ? t("profileRateLimit") + (team ? " " + t("teamLimit") : "")
+          }) + (crew ? " " + t("teamLimit") : "")
+          : provider.local && result === 429 ? t("profileRateLimit") + (crew ? " " + t("teamLimit") : "")
           : result === "engineTimeout" || result === "engineDisconnected" ? t(result) + " " + t("checkBeforeRetry")
           : result === "localError" ? t("localReplyError")
           : result === 403 ? t("deniedModel")
@@ -487,6 +492,12 @@ function Shell() {
       workingSession.current = null;
     });
     return true;
+  };
+
+  const resumeRun = (id: string) => {
+    const run = runs.find(r => r.id === id);
+    const asked = run?.at ? blocks[run.at - 1] : undefined;
+    if (run && asked?.type === "user" && run.at === blocks.length - 1) send(asked.text, undefined, run);
   };
 
   const newSession = () => {
@@ -731,6 +742,7 @@ function Shell() {
 
               <MessageList key={"chat-" + activeSessionId + (viewed ? agentView!.run + agentView!.index : "")}
                 blocks={agentBlocks ?? blocks}
+                onResume={working || !connected || !provider.team ? undefined : resumeRun}
                 runs={chatRuns} onOpenAgent={viewed ? undefined : openAgent}
                 working={viewed ? viewed.status === "running" : working && workingSession.current === activeSessionId}
                 startedAt={startedAt}

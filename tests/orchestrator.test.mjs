@@ -60,19 +60,29 @@ test("live agent output is shown but never sent to the lead", async()=>{
   assert.equal(s.states.at(-1).jobs[0].changes.length,1);
   assert.doesNotMatch(s.reviews[0],/PRIVATE LOG/);
 });
-test("429 cancels siblings and drains late replies without publishing success", async()=>{
-  const slots=[];
-  const s=scenario({work:async slot=>{
-    slots.push(slot);
-    if(slot===1) return {outcome:429,text:""};
+test("a limit stops new work but never discards agents already running", async()=>{
+  const s=scenario({plan:async()=>reply(JSON.stringify({jobs:Array.from({length:8},(_,i)=>({title:String(i),task:"t"}))})),work:async(slot,job)=>{
+    if(job.title==="1") return {outcome:{name:"m",until:5,free:true},text:""};
     await tick();
-    return reply("late");
+    return reply("report "+job.title);
   }});
-  assert.equal(await s.run,429);
-  assert.deepEqual(slots,[1,2,3,4]);
-  assert.deepEqual(s.cancellations,[1]);
-  assert.deepEqual(s.states.at(-1).jobs.map(j=>j.status),["failed","cancelled","cancelled","cancelled"]);
+  assert.deepEqual(await s.run,{name:"m",until:5,free:true});
+  assert.deepEqual(s.states.at(-1).jobs.map(j=>j.status),["done","cancelled","done","done","done","done","cancelled","cancelled"]);
+  assert.equal(s.states.at(-1).jobs[0].report,"report 0");
+  assert.equal(s.states.at(-1).phase,"failed");
+  assert.deepEqual(s.cancellations,[]);
   assert.equal(s.reviews.length,0);
+});
+test("resuming keeps finished reports and repeats only the rest without a new plan", async()=>{
+  const base={task:"t",kind:"explore",files:[]};
+  const resume=[{...base,title:"a",status:"done",report:"KEPT"},{...base,title:"b",status:"cancelled",log:"old"},{...base,title:"c",status:"failed",report:"broken"}];
+  const s=scenario({resume,plan:async()=>{throw Error("must not plan")}});
+  assert.equal(await s.run,"ok");
+  assert.deepEqual(s.calls.map(c=>c[1]),["b","c"]);
+  assert.match(s.reviews[0],/KEPT/);
+  assert.doesNotMatch(s.reviews[0],/broken/);
+  assert.deepEqual(s.states.at(-1).jobs.map(j=>j.status),["done","done","done"]);
+  assert.equal(resume[1].status,"cancelled");
 });
 test("invalid plans and empty worker replies fail closed", async()=>{
   for(const text of ["bad","null",'{"jobs":[]}',JSON.stringify({jobs:Array(13).fill(jobs[0])}),JSON.stringify({jobs:[{title:"x",task:" "}]})]){
