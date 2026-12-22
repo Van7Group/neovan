@@ -1,5 +1,6 @@
 use serde_json::{json, Value};
 use std::{
+    collections::HashMap,
     env, fs,
     io::{BufRead, BufReader, Read, Write},
     path::{Component, Path, PathBuf},
@@ -156,13 +157,58 @@ struct Pool {
     engine: Mutex<Option<Engine>>,
     // Stop must not wait for a blocked read on the RPC thread.
     current: Mutex<Weak<Mutex<Child>>>,
+    shared: Arc<Shared>,
 }
 
-// Scopes currently held by the two workers, so they can never write the same path.
-type Claims = Arc<Mutex<[Vec<Vec<String>>; 2]>>;
+// Agents that may run at once. They share processes, so memory barely grows with the number.
+const WORKERS: usize = 6;
+
+// Scopes currently held by the workers, so they can never write the same path.
+type Claims = Arc<Mutex<[Vec<Vec<String>>; WORKERS]>>;
 
 #[derive(Clone)]
-pub struct Local(Arc<Pool>, [Arc<Pool>; 2], Claims);
+pub struct Local(Arc<Pool>, [Arc<Pool>; WORKERS], Claims);
+
+// One process for read-only agents and one for write agents. Each agent has its own session.
+// The two kinds never mix because permissions are fixed when a process starts.
+#[derive(Default)]
+struct Shared([Mutex<Option<Host>>; 2]);
+
+struct Host {
+    profile: u8,
+    root: PathBuf,
+    process: Arc<Process>,
+    last: Instant,
+}
+
+const HOST_IDLE: Duration = Duration::from_secs(60);
+
+impl Shared {
+    fn reap(&self) {
+        for host in &self.0 {
+            if let Ok(mut slot) = host.try_lock() {
+                let Some(h) = slot.as_mut() else { continue };
+                if Arc::strong_count(&h.process) > 1 { h.last = Instant::now(); }
+                else if h.last.elapsed() >= HOST_IDLE { slot.take(); }
+            }
+        }
+    }
+
+    fn clear(&self) {
+        for host in &self.0 {
+            if let Ok(mut slot) = host.try_lock() { slot.take(); }
+        }
+    }
+
+    // A process that failed to open a session is not offered to the next agent.
+    fn forget(&self, process: &Arc<Process>) {
+        for host in &self.0 {
+            if let Ok(mut slot) = host.lock() {
+                if slot.as_ref().is_some_and(|h| Arc::ptr_eq(&h.process, process)) { slot.take(); }
+            }
+        }
+    }
+}
 
 // Reserve before spawn_blocking so queued requests cannot outlive Stop.
 struct Lease {
@@ -198,8 +244,12 @@ impl Default for Local {
                     slot.take();
                 }
             };
+            pool.shared.reap();
         });
-        Self(pool, std::array::from_fn(|_| Arc::new(Pool { explore: true, ..Pool::default() })), Claims::default())
+        let shared = Arc::clone(&pool.shared);
+        Self(pool, std::array::from_fn(|_| Arc::new(Pool {
+            explore: true, shared: Arc::clone(&shared), ..Pool::default()
+        })), Claims::default())
     }
 }
 
@@ -207,7 +257,7 @@ impl Local {
     fn channel(&self, worker: Option<u8>) -> Result<&Arc<Pool>, String> {
         match worker {
             None => Ok(&self.0),
-            Some(n @ 1..=2) => Ok(&self.1[usize::from(n - 1)]),
+            Some(n) if (1..=WORKERS).contains(&usize::from(n)) => Ok(&self.1[usize::from(n - 1)]),
             _ => Err("worker".into()),
         }
     }
@@ -219,8 +269,8 @@ impl Local {
         let mut claims = self.2.lock().map_err(|_| "busy")?;
         let slot = worker.map(|n| usize::from(n - 1));
         if let Some(me) = slot.filter(|_| !keys.is_empty()) {
-            let other = &claims[1 - me];
-            if keys.iter().any(|a| other.iter().any(|b| overlaps(a, b))) { return Err("conflict".into()); }
+            let taken = claims.iter().enumerate().filter(|(i, _)| *i != me).flat_map(|(_, held)| held);
+            if taken.into_iter().any(|b| keys.iter().any(|a| overlaps(a, b))) { return Err("conflict".into()); }
         }
         if pool.busy.swap(true, Ordering::AcqRel) { return Err("busy".into()); }
         let claim = slot.filter(|_| !keys.is_empty()).map(|me| {
@@ -231,9 +281,9 @@ impl Local {
     }
 
     pub fn stop(&self) {
-        for pool in [&self.0, &self.1[0], &self.1[1]] {
-            pool.stop();
-        }
+        self.0.stop();
+        for pool in &self.1 { pool.stop(); }
+        self.0.shared.clear();
     }
 }
 
@@ -359,20 +409,81 @@ pub async fn local_opencode(
 struct Engine {
     project: Option<Project>,
     profile: u8,
-    child: Arc<Mutex<Child>>,
-    input: ChildStdin,
-    rx: mpsc::Receiver<String>,
-    _temp: tempfile::TempDir,
-    work: PathBuf,
+    process: Arc<Process>,
+    tx: mpsc::Sender<Line>,
+    rx: mpsc::Receiver<Line>,
     last: Instant,
-    seq: u64,
+    prompting: bool,
     session: Option<String>,
     model: Option<String>,
     turn: Option<String>,
     models: Vec<Value>,
     // Tools refused during the current prompt because they left the worker's files.
     refused: u8,
+}
+
+// None means the process has ended.
+type Line = Option<String>;
+
+#[derive(Default)]
+struct Routes {
+    calls: HashMap<u64, mpsc::Sender<Line>>,
+    sessions: HashMap<String, mpsc::Sender<Line>>,
+    closed: bool,
+}
+
+struct Process {
+    child: Arc<Mutex<Child>>,
+    input: Mutex<ChildStdin>,
+    routes: Arc<Mutex<Routes>>,
+    seq: AtomicU64,
     pid: u32,
+    work: PathBuf,
+    _temp: tempfile::TempDir,
+}
+
+impl Process {
+    fn send(&self, message: &Value) -> Result<(), String> {
+        let mut input = self.input.lock().map_err(|_| "pipe")?;
+        writeln!(input, "{}", message).map_err(|_| "pipe".into())
+    }
+
+    fn alive(&self) -> bool {
+        self.child.lock().is_ok_and(|mut c| matches!(c.try_wait(), Ok(None)))
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        if let Ok(mut child) = self.child.lock() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+// Deliver a line to the session or call it belongs to, never to another agent.
+fn route(routes: &Mutex<Routes>, line: String) {
+    let Ok(msg) = serde_json::from_str::<Value>(&line) else { return };
+    let Ok(mut routes) = routes.lock() else { return };
+    if msg.get("method").is_some() {
+        if let Some(id) = msg["params"]["sessionId"].as_str() {
+            if let Some(tx) = routes.sessions.get(id) { let _ = tx.send(Some(line)); }
+        } else if msg.get("id").is_some() {
+            // An unexpected request without a session fails every agent of this process.
+            for tx in routes.sessions.values() { let _ = tx.send(Some(line.clone())); }
+        }
+    } else if let Some(tx) = msg["id"].as_u64().and_then(|id| routes.calls.remove(&id)) {
+        let _ = tx.send(Some(line));
+    }
+}
+
+fn close(routes: &Mutex<Routes>) {
+    let Ok(mut routes) = routes.lock() else { return };
+    routes.closed = true;
+    let waiting: Vec<_> = routes.calls.drain().map(|(_, tx)| tx)
+        .chain(routes.sessions.drain().map(|(_, tx)| tx)).collect();
+    for tx in waiting { let _ = tx.send(None); }
 }
 
 // Engine start (initialize and session/new) sends nothing to a model, so a cold start that
@@ -387,7 +498,8 @@ fn retry_start<T>(mut start: impl FnMut() -> Result<T, String>, current: impl Fn
 fn call_timeout(method: &str) -> Duration {
     Duration::from_secs(match method {
         "initialize" | "session/new" => 120,
-        "session/prompt" => 180,
+        // Silence, not total time: every message from the agent starts it again.
+        "session/prompt" => 300,
         _ => 40,
     })
 }
@@ -399,12 +511,14 @@ fn trace(pid: u32, method: &str, started: Instant, what: &str) {
     }
 }
 
+// Leaving a shared process ends only this agent's session.
 impl Drop for Engine {
     fn drop(&mut self) {
-        if let Ok(mut child) = self.child.lock() {
-            let _ = child.kill();
-            let _ = child.wait();
+        let Some(id) = self.session.take() else { return };
+        if self.prompting {
+            let _ = self.process.send(&json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":id}}));
         }
+        if let Ok(mut routes) = self.process.routes.lock() { routes.sessions.remove(&id); }
     }
 }
 
@@ -420,16 +534,57 @@ fn context_plugin(root: &Path) -> std::io::Result<PathBuf> {
 
 impl Engine {
     fn alive(&self) -> bool {
-        self.child
-            .lock()
-            .is_ok_and(|mut c| matches!(c.try_wait(), Ok(None)))
+        self.process.alive()
     }
 
     fn matches(&self, expected: &str, model: Option<&str>) -> bool {
         self.turn.as_deref() == Some(expected) && self.model.as_deref() == model
     }
 
+    fn attach(process: Arc<Process>, profile: u8, project: Option<Project>) -> Self {
+        let (tx, rx) = mpsc::channel();
+        Self {
+            project, profile, process, tx, rx,
+            last: Instant::now(),
+            prompting: false,
+            session: None,
+            model: None,
+            turn: None,
+            models: Vec::new(),
+            refused: 0,
+        }
+    }
+
     fn start(profile: u8, project: Option<Project>, lease: &Lease, emit: &impl Fn(Value) -> bool) -> Result<Self, String> {
+        let pool = &lease.pool;
+        let process = if let Some(folder) = project.as_ref().filter(|_| pool.explore) {
+            // Others wait here while the first agent of this kind starts the process.
+            let mut host = pool.shared.0[usize::from(folder.build)].lock().map_err(|_| "busy")?;
+            if !lease.current() { return Err("closed".into()); }
+            let ready = host.as_ref().filter(|h| h.profile == profile && h.root == folder.root && h.process.alive())
+                .map(|h| Arc::clone(&h.process));
+            match ready {
+                Some(process) => process,
+                None => {
+                    host.take();
+                    let process = Self::launch(profile, project.clone(), lease, emit)?;
+                    *host = Some(Host { profile, root: folder.root.clone(), process: Arc::clone(&process), last: Instant::now() });
+                    process
+                }
+            }
+        } else { Self::launch(profile, project.clone(), lease, emit)? };
+        *pool.current.lock().map_err(|_| "busy")? = Arc::downgrade(&process.child);
+        if !lease.current() { return Err("closed".into()); }
+        let mut engine = Self::attach(Arc::clone(&process), profile, project);
+        emit(json!({"stage":"engineSession"}));
+        if let Err(error) = engine.new_session() {
+            if pool.explore { pool.shared.forget(&process); }
+            return Err(error);
+        }
+        Ok(engine)
+    }
+
+    fn launch(profile: u8, project: Option<Project>, lease: &Lease, emit: &impl Fn(Value) -> bool) -> Result<Arc<Process>, String> {
         let exe = crate::engine::executable()?;
         if !lease.current() { return Err("closed".into()); }
         emit(json!({"stage":"engineLaunch"}));
@@ -517,7 +672,8 @@ impl Engine {
         let pid = child.id();
         let child = Arc::new(Mutex::new(child));
         *lease.pool.current.lock().map_err(|_| "busy")? = Arc::downgrade(&child);
-        let (tx, rx) = mpsc::sync_channel(16);
+        let routes = Arc::new(Mutex::new(Routes::default()));
+        let sink = Arc::clone(&routes);
         std::thread::spawn(move || {
             let mut reader = BufReader::new(output);
             loop {
@@ -527,40 +683,22 @@ impl Engine {
                 {
                     break;
                 }
-                if tx.send(line).is_err() {
-                    break;
-                }
+                route(&sink, line);
             }
+            close(&sink);
         });
-
-        let mut engine = Self {
-            project,
-            profile,
-            child,
-            input,
-            rx,
-            _temp: temp,
-            work,
-            last: Instant::now(),
-            seq: 0,
-            session: None,
-            model: None,
-            turn: None,
-            models: Vec::new(),
-            refused: 0,
-            pid,
-        };
+        let process = Arc::new(Process {
+            child, input: Mutex::new(input), routes, seq: AtomicU64::new(0), pid, work, _temp: temp,
+        });
         // Stop may have raced with cmd.spawn before the child was registered.
         if !lease.current() { return Err("closed".into()); }
         emit(json!({"stage":"engineInit"}));
-        engine.call(
+        Self::attach(Arc::clone(&process), profile, project).call(
             "initialize",
             json!({"protocolVersion":1,"clientCapabilities":{}}),
             |_| true,
         )?;
-        emit(json!({"stage":"engineSession"}));
-        engine.new_session()?;
-        Ok(engine)
+        Ok(process)
     }
 
     fn call(
@@ -569,30 +707,35 @@ impl Engine {
         params: Value,
         emit: impl Fn(Value) -> bool,
     ) -> Result<Value, String> {
-        self.seq += 1;
-        let id = self.seq;
+        let id = self.process.seq.fetch_add(1, Ordering::Relaxed) + 1;
+        {
+            let mut routes = self.process.routes.lock().map_err(|_| "pipe")?;
+            if routes.closed { return Err("exited".into()); }
+            routes.calls.insert(id, self.tx.clone());
+        }
         let mut deadline = Instant::now() + call_timeout(method);
         let request = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
         let started = Instant::now();
-        trace(self.pid, method, started, "start");
+        trace(self.process.pid, method, started, "start");
         let mut strikes = 0;
-        writeln!(self.input, "{}", request).map_err(|_| "pipe")?;
+        self.process.send(&request)?;
         loop {
             let wait = deadline
                 .checked_duration_since(Instant::now())
                 .ok_or("timeout")?;
             let line = match self.rx.recv_timeout(wait) {
-                Ok(line) => line,
+                Ok(Some(line)) => line,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    trace(self.pid, method, started, "timeout");
+                    trace(self.process.pid, method, started, "timeout");
                     return Err("timeout".into());
                 }
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    trace(self.pid, method, started, "exited");
+                Ok(None) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    trace(self.process.pid, method, started, "exited");
                     return Err("exited".into());
                 }
             };
             let msg: Value = serde_json::from_str(&line).map_err(|_| "protocol")?;
+            if method == "session/prompt" { deadline = Instant::now() + call_timeout(method); }
             if msg["method"] == "session/update" {
                 let u = &msg["params"]["update"];
                 if method == "session/prompt"
@@ -638,7 +781,7 @@ impl Engine {
                     json!({"outcome":"selected","optionId":reject})
                 } else { json!({"outcome":"cancelled"}) };
                 let response = json!({"jsonrpc":"2.0","id":msg["id"],"result":{"outcome":outcome}});
-                writeln!(self.input, "{}", response).map_err(|_| "pipe")?;
+                self.process.send(&response)?;
                 if soft { self.refused += 1; continue; }
                 if !allowed { return Err("denied".into()); }
                 continue;
@@ -650,10 +793,10 @@ impl Engine {
                 continue;
             }
             if let Some(error) = msg.get("error") {
-                trace(self.pid, method, started, "rpc error");
+                trace(self.process.pid, method, started, "rpc error");
                 return Err(rpc_failure(error));
             }
-            trace(self.pid, method, started, "ok");
+            trace(self.process.pid, method, started, "ok");
             return Ok(msg["result"].clone());
         }
     }
@@ -661,10 +804,17 @@ impl Engine {
     fn new_session(&mut self) -> Result<(), String> {
         let session = self.call(
             "session/new",
-            json!({"cwd":dunce::simplified(&self.work),"mcpServers":[]}),
+            json!({"cwd":dunce::simplified(&self.process.work),"mcpServers":[]}),
             |_| true,
         )?;
-        self.session = Some(session["sessionId"].as_str().ok_or("session")?.to_owned());
+        let id = session["sessionId"].as_str().ok_or("session")?.to_owned();
+        {
+            let mut routes = self.process.routes.lock().map_err(|_| "pipe")?;
+            if routes.closed { return Err("exited".into()); }
+            if let Some(old) = &self.session { routes.sessions.remove(old); }
+            routes.sessions.insert(id.clone(), self.tx.clone());
+        }
+        self.session = Some(id);
         self.turn = None;
         self.model = None;
         let options = session["configOptions"].as_array().ok_or("catalog")?;
@@ -724,7 +874,9 @@ impl Engine {
             "session/prompt",
             json!({"sessionId":sid,"prompt":[{"type":"text","text":text}]}),
             emit,
-        )?;
+        );
+        self.prompting = reply.is_err();
+        let reply = reply?;
         // After a refused out-of-scope edit the agent may stop early; its in-scope work stands.
         if reply["stopReason"] != "end_turn" && self.refused == 0 {
             return Err("interrupted".into());
@@ -750,7 +902,8 @@ mod tests {
     fn worker_slots_are_bounded_and_stop_cancels_queued_calls() {
         let local = Local::default();
         assert!(local.reserve(Some(0), &[]).is_err());
-        assert!(local.reserve(Some(3), &[]).is_err());
+        assert!(local.reserve(Some(7), &[]).is_err());
+        assert!(local.reserve(Some(6), &[]).is_ok());
         let main = local.reserve(None, &[]).unwrap();
         let first = local.reserve(Some(1), &[]).unwrap();
         let second = local.reserve(Some(2), &[]).unwrap();
@@ -823,7 +976,7 @@ mod tests {
         let local = Local::default();
         let first = local.reserve(Some(1), &[root.join("src")]).unwrap();
         assert_eq!(local.reserve(Some(2), &[root.join("src").join("a.txt")]).err().unwrap(), "conflict");
-        assert_eq!(local.reserve(Some(2), &[root.join("SRC")]).err().unwrap(), "conflict");
+        assert_eq!(local.reserve(Some(6), &[root.join("SRC")]).err().unwrap(), "conflict");
         let second = local.reserve(Some(2), &[root.join("docs")]).unwrap();
         drop(first);
         drop(second);
@@ -874,6 +1027,31 @@ mod tests {
         n = 0;
         assert!(retry_start(|| { n += 1; Err::<u8, _>("timeout".to_string()) }, || false).is_err());
         assert_eq!(n, 1, "Stop must not start a new engine");
+    }
+
+    #[test]
+    fn lines_reach_only_the_agent_they_belong_to() {
+        let routes = Mutex::new(Routes::default());
+        let (one, first) = mpsc::channel();
+        let (two, second) = mpsc::channel();
+        {
+            let mut r = routes.lock().unwrap();
+            r.sessions.insert("a".into(), one.clone());
+            r.sessions.insert("b".into(), two.clone());
+            r.calls.insert(7, two);
+        }
+        route(&routes, json!({"method":"session/update","params":{"sessionId":"a"}}).to_string());
+        assert!(first.try_recv().unwrap().unwrap().contains("session/update") && second.try_recv().is_err());
+        route(&routes, json!({"id":7,"method":"session/request_permission","params":{"sessionId":"a"}}).to_string());
+        assert!(first.try_recv().is_ok() && second.try_recv().is_err());
+        route(&routes, json!({"id":7,"result":{}}).to_string());
+        route(&routes, json!({"id":7,"result":{}}).to_string());
+        assert!(second.try_recv().is_ok() && second.try_recv().is_err() && first.try_recv().is_err());
+        for line in ["broken", "{\"method\":\"session/update\",\"params\":{\"sessionId\":\"c\"}}"] { route(&routes, line.into()); }
+        assert!(first.try_recv().is_err() && second.try_recv().is_err());
+        close(&routes);
+        assert!(first.try_recv().unwrap().is_none() && second.try_recv().unwrap().is_none());
+        assert!(routes.lock().unwrap().closed);
     }
 
     #[test]
