@@ -143,6 +143,12 @@ fn rpc_failure(error: &Value) -> String {
             }
         }
     }
+    // Wrong key, no credit or an unknown model at the user's own provider.
+    for field in ["/data/statusCode", "/data/status", "/data/error/statusCode", "/data/error/data/statusCode"] {
+        if let Some(code) = error.pointer(field).and_then(Value::as_u64).filter(|c| (400..500).contains(c)) {
+            return format!("http:{code}");
+        }
+    }
     if error.pointer("/data/errorName").and_then(Value::as_str) == Some("ServerUnavailable") {
         return "unavailable".into();
     }
@@ -218,6 +224,8 @@ struct Lease {
     pool: Arc<Pool>,
     epoch: u64,
     claim: Option<(Claims, usize)>,
+    // The user's own provider keys, by provider name.
+    keys: Vec<(String, String)>,
 }
 
 impl Drop for Lease {
@@ -280,7 +288,7 @@ impl Local {
             claims[me] = keys;
             (Arc::clone(&self.2), me)
         });
-        Ok(Lease { pool: Arc::clone(pool), epoch, claim })
+        Ok(Lease { pool: Arc::clone(pool), epoch, claim, keys: Vec::new() })
     }
 
     pub fn stop(&self) {
@@ -388,6 +396,7 @@ pub async fn local_opencode(
     scope: Option<Vec<String>>,
     worker: Option<u8>,
     stream: tauri::ipc::Channel<Value>,
+    app: tauri::AppHandle,
 ) -> Result<Value, String> {
     let project = if let Some(root) = root {
         folders.granted(&root)?;
@@ -395,8 +404,10 @@ pub async fn local_opencode(
         Some(Project { root, build: build == Some(true), scope })
     } else if scope.is_some() { return Err("scope".into()) } else { None };
     let claimed = project.as_ref().and_then(|p| p.scope.as_deref()).unwrap_or(&[]);
-    let lease = state.reserve(worker, claimed)?;
+    let mut lease = state.reserve(worker, claimed)?;
     tauri::async_runtime::spawn_blocking(move || {
+        lease.keys = crate::providers::keys(&app);
+        let lease = lease;
         lease.request(profile, project, model, prompt, parent, turn, |chunk| {
             if !lease.current() { return false; }
             if let Some(tool) = chunk.get("ask") {
@@ -442,13 +453,43 @@ struct Process {
     seq: AtomicU64,
     pid: u32,
     work: PathBuf,
+    // Providers the user connected with their own key.
+    providers: Vec<String>,
+    // Key files exist only until OpenCode has read them, before any agent can run.
+    secrets: Mutex<Vec<PathBuf>>,
     _temp: tempfile::TempDir,
+}
+
+// Hand keys over through files: the environment would be visible to agents' commands.
+fn provider_config(dir: &Path, keys: &[(String, String)]) -> std::io::Result<(Value, Vec<PathBuf>)> {
+    let mut config = serde_json::Map::new();
+    let mut files = Vec::new();
+    for (i, (id, key)) in keys.iter().enumerate() {
+        let file = dir.join(format!("p{i}"));
+        fs::write(&file, key)?;
+        let path = dunce::simplified(&file).to_string_lossy().replace('\\', "/");
+        config.insert(id.clone(), json!({"options":{"apiKey":format!("{{file:{path}}}")}}));
+        files.push(file);
+    }
+    Ok((Value::Object(config), files))
+}
+
+// Free OpenCode models, and everything from providers the user connected.
+fn offered(id: &str, providers: &[String]) -> bool {
+    id.split_once('/').is_some_and(|(provider, name)| !name.is_empty()
+        && if provider == "opencode" { name.ends_with("-free") } else { providers.iter().any(|p| p == provider) })
 }
 
 impl Process {
     fn send(&self, message: &Value) -> Result<(), String> {
         let mut input = self.input.lock().map_err(|_| "pipe")?;
         writeln!(input, "{}", message).map_err(|_| "pipe".into())
+    }
+
+    fn forget_secrets(&self) {
+        if let Ok(mut files) = self.secrets.lock() {
+            for file in files.drain(..) { let _ = fs::remove_file(file); }
+        }
     }
 
     fn alive(&self) -> bool {
@@ -627,7 +668,10 @@ impl Engine {
         } else {
             json!({"*":"deny"})
         };
-        let mut config = json!({"permission":permission,"shell":shell});
+        // NeoVan names chats itself. OpenCode would ask a paid model of the provider for a title.
+        let (provider, secrets) = provider_config(root, &lease.keys).map_err(|_| "temp")?;
+        let mut config = json!({"permission":permission,"shell":shell,"provider":provider,
+            "agent":{"title":{"disable":true}}});
         if project.is_some() {
             if let Ok(plugin) = context_plugin(root) {
                 config["plugins"] = json!([plugin]);
@@ -693,6 +737,7 @@ impl Engine {
         });
         let process = Arc::new(Process {
             child, input: Mutex::new(input), routes, seq: AtomicU64::new(0), pid, work, _temp: temp,
+            providers: lease.keys.iter().map(|(id, _)| id.clone()).collect(), secrets: Mutex::new(secrets),
         });
         // Stop may have raced with cmd.spawn before the child was registered.
         if !lease.current() { return Err("closed".into()); }
@@ -836,10 +881,10 @@ impl Engine {
             .and_then(|o| o["options"].as_array()).ok_or("catalog")?.iter()
             .filter_map(|o| {
                 let id = o["value"].as_str()?;
-                if !id.starts_with("opencode/") || !id.ends_with("-free") { return None; }
+                if !offered(id, &self.process.providers) { return None; }
                 Some(json!({"id":id,"name":o["name"].as_str().unwrap_or(id).trim_start_matches("OpenCode / ")}))
             }).collect();
-
+        self.process.forget_secrets();
         Ok(())
     }
 
@@ -1043,6 +1088,21 @@ mod tests {
     }
 
     #[test]
+    fn provider_keys_travel_in_short_lived_files_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let (config, files) = provider_config(dir.path(), &[("groq".into(), "sk-1".into()), ("io.net".into(), "sk-2".into())]).unwrap();
+        assert!(!config.to_string().contains("sk-"));
+        assert_eq!(files.len(), 2);
+        assert_eq!(fs::read_to_string(&files[1]).unwrap(), "sk-2");
+        let reference = config["io.net"]["options"]["apiKey"].as_str().unwrap();
+        assert!(reference.starts_with("{file:") && reference.ends_with("/p1}") && !reference.contains('\\'));
+        assert_eq!(provider_config(dir.path(), &[]).unwrap().0, json!({}));
+        let connected = ["openrouter".to_string()];
+        for ok in ["opencode/muse-ember-1.1-free", "openrouter/a/b:free", "openrouter/a/b"] { assert!(offered(ok, &connected), "{ok}"); }
+        for bad in ["opencode/gpt-6", "groq/x", "openrouter/", "openrouter", "openrouterx/a"] { assert!(!offered(bad, &connected), "{bad}"); }
+    }
+
+    #[test]
     fn lines_reach_only_the_agent_they_belong_to() {
         let routes = Mutex::new(Routes::default());
         let (one, first) = mpsc::channel();
@@ -1073,6 +1133,8 @@ mod tests {
         assert_eq!(rpc_failure(&json!({"data":{"error":{"data":{"statusCode":"429"}}}})), "rate_limited");
         assert_eq!(rpc_failure(&json!({"message":"429","code":-32603})), "rejected");
         assert_eq!(rpc_failure(&json!({"code":-32603,"data":{"errorName":"ServerUnavailable"}})), "unavailable");
+        assert_eq!(rpc_failure(&json!({"data":{"status":401,"message":"private"}})), "http:401");
+        assert_eq!(rpc_failure(&json!({"data":{"status":200}})), "rejected");
         let paused = |ms: Value| rpc_failure(&json!({"message":"private","data":{"status":429,"retryAfterMs":ms}}));
         assert_eq!(paused(json!(4110000)), "rate_limited:4110000");
         for bad in [json!(0), json!(-5), json!("4110000"), json!(u64::MAX), Value::Null] {
