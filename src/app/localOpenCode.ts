@@ -48,9 +48,24 @@ export async function localCatalog(profile = 0, progress?: OnStage): Promise<Ret
   cursor = undefined;
   const stream = new Channel<Progress>();
   stream.onmessage = ({ stage }) => progress?.(stage === "engineReady" ? undefined : stage);
-  const rows = await invoke<{ id: string; name: string }[]>("local_opencode", {
+  // A reloaded WebView can request discovery before the previous native lease
+  // has been released. Only retry rejected discovery calls, never chat turns.
+  const discover = () => invoke<{ id: string; name: string }[]>("local_opencode", {
     profile, model: null, prompt: null, stream,
   });
+  let rows: Awaited<ReturnType<typeof discover>>;
+  const deadline = Date.now() + 120_000;
+  for (let delay = 250; ; delay = Math.min(2000, delay * 2)) {
+    try {
+      rows = await discover();
+      break;
+    } catch (error) {
+      if (error !== "busy") throw error;
+      if (Date.now() >= deadline) throw "timeout";
+      progress?.("engineSession");
+      await new Promise(resolve => setTimeout(resolve, delay));
+    }
+  }
   return rows.map(({ id, name }) => ({
     id, name, value: "acp:" + id, kind: "chat", provider: "OpenCode ACP", ready: 1,
   }));

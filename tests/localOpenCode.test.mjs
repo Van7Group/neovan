@@ -193,6 +193,30 @@ test("connection stages stay out of chat text and never ask for permission", asy
   assert.deepEqual(messages, ["done"]);
 });
 
+test("discovery waits for an earlier WebView lease on the same profile", async () => {
+  const stages = [];
+  let calls = 0;
+  native(async args => {
+    assert.equal(args.profile, 1);
+    assert.equal(args.model, null);
+    assert.equal(args.prompt, null);
+    if (++calls === 1) throw "busy";
+    return [{ id: model, name: "Muse" }];
+  });
+  const [row] = await localCatalog(1, stage => stages.push(stage));
+  assert.equal(row.id, model);
+  assert.equal(calls, 2);
+  assert.deepEqual(stages, ["engineSession"]);
+});
+
+test("catalog errors and busy chat prompts are not replayed", async () => {
+  let calls = 0;
+  native(async args => { calls++; throw args.model ? "busy" : "catalog"; });
+  await assert.rejects(localCatalog(1), error => error === "catalog");
+  assert.equal(await localChat(model, history, () => {}, () => false, 1), "localError");
+  assert.equal(calls, 2);
+});
+
 test("automatic connection honors opt-out, saved profile and direct provider", () => {
   assert.equal(startupProfile([1,2], 0, null, false), 1);
   assert.equal(startupProfile([1,2], 2, "1", true), 2);
