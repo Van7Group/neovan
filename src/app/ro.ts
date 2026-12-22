@@ -73,7 +73,7 @@ export const ro = {
   rename: "Redenumește",
   renameSession: "Redenumește sesiunea",
   assignFolder: "Atribuie dosar",
-  noFolder: "Proiectul nu are dosar. Agentul nu vede fișierele.",
+  noFolder: "Proiectul nu are dosar. Alegeți unul pentru a activa agenții.",
   changeFolder: "Schimbă dosarul",
   removeProject: "Elimină proiectul",
   clearMessages: "Șterge mesajele",
