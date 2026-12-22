@@ -1,6 +1,6 @@
 [package]
 name = "neovan"
-version = "0.6.8"
+version = "0.6.9"
 description = "NeoVan desktop UI shell"
 edition = "2021"
 
