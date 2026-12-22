@@ -60,6 +60,7 @@ interface SettingsDialogProps {
   onVariantChange: (v: string) => void;
   projects: ProjectItem[];
   onCreateProject: (name: string) => void;
+  onPickFolder?: () => void;
   onRemoveProject: (id: string) => void;
   onAssignFolder?: (id: string) => void;
   onRenameProject: (id: string, name: string) => void;
@@ -85,7 +86,7 @@ export default function SettingsDialog({
   provider,
   variant,
   onVariantChange,
-  projects, onCreateProject, onRemoveProject, onRenameProject, onOpenProject, onAssignFolder,
+  projects, onCreateProject, onPickFolder, onRemoveProject, onRenameProject, onOpenProject, onAssignFolder,
   autoScroll,
   onAutoScrollChange,
   fontSize,
@@ -300,7 +301,7 @@ export default function SettingsDialog({
                   <p className="sub">{t("projectsSub")}</p>
                   {editingProject === "new"
                     ? <ProjectForm onSave={onCreateProject} onCancel={() => setEditingProject("")} />
-                    : <button className="set-btn" style={{ marginBottom: 14 }} onClick={() => setEditingProject("new")}>{t("newProject")}</button>}
+                    : <button className="set-btn" style={{ marginBottom: 14 }} onClick={() => onPickFolder ? onPickFolder() : setEditingProject("new")}>{t("newProject")}</button>}
                   <div className="set-group">
                     {projects.map((p) => editingProject === p.id
                       ? <ProjectForm key={p.id} name={p.name} onCancel={() => setEditingProject("")}

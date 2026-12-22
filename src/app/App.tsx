@@ -181,6 +181,7 @@ function Shell() {
         }
         openSession(current, current.id === activeProjectId ? activeSessionId : current.sessions[0].id);
       } else if (project) {
+        setSettingsPage(null);
         setActiveProjectId(project.id);
         setActiveSessionId(project.id === activeProjectId ? activeSessionId : project.sessions[0].id);
       } else {
@@ -539,10 +540,13 @@ function Shell() {
       delete next[sid];
       return next;
     });
-    const next = projects.map(p => p.id === pid
-      ? { ...p, sessions: p.sessions.filter(s => s.id !== sid) } : p
-    ).filter(p => p.sessions.length);
-    if (!next.some(p=>p.id === pid)) forgetFolder(projects.find(p=>p.id === pid)?.root);
+    // Deleting the last chat must not drop the project and its folder.
+    const next = projects.map(p => {
+      if (p.id !== pid) return p;
+      const sessions = p.sessions.filter(s => s.id !== sid);
+      if (!sessions.length && p.root) sessions.push({ id: crypto.randomUUID(), title: t("newSession"), letter: "N" });
+      return { ...p, sessions };
+    }).filter(p => p.sessions.length);
     setProjects(next);
     if (wasActive) {
       const project = next.find(p => p.id === pid) ?? next[0];
@@ -665,6 +669,10 @@ function Shell() {
                   {t("filesLabel")}
                 </button>}
               </div>}
+              {activeProject && !root && isTauri() && <div className="folder-status">
+                <span className="project-path">{t("noFolder")}</span>
+                <button className="set-btn" onClick={() => pickFolder(activeProjectId)}>{t("assignFolder")}</button>
+              </div>}
               {archiveLimited && !saveFailed && <div className="update-banner" role="alert">
                 {lang === "ru" ? "Мало места. Чаты сохранены, часть отчётов доступна только до перезапуска."
                   : "Storage is low. Chats were saved, but some reports will be lost on restart."}
@@ -750,6 +758,7 @@ function Shell() {
           onVariantChange={setVariant}
           projects={projects}
           onCreateProject={createProject}
+          onPickFolder={isTauri() ? () => pickFolder() : undefined}
           onOpenProject={p => { openSession(p, p.sessions[0].id); setSettingsPage(null); }}
           onAssignFolder={isTauri() ? pickFolder : undefined}
           onRemoveProject={setRemoveId} onRenameProject={renameProject}

@@ -86,6 +86,8 @@ export default function Sidebar({
   };
 
   const [creating, setCreating] = useState(false);
+  // On the desktop a project always starts from a folder. The browser preview has no picker.
+  const startProject = () => onPickFolder ? onPickFolder() : setCreating(open => !open);
   useEffect(() => {
     const project = projects.find(p => p.sessions.some(s => s.id === activeSessionId));
     if (project) setCollapsed(c => c[project.id] ? { ...c, [project.id]: false } : c);
@@ -155,11 +157,11 @@ export default function Sidebar({
         <div className="projects-label">
           {t("projectsPage")}
           <button className="tb-icon" aria-label={t("newProject")} title={t("newProject")}
-            onClick={() => { closeSearch(); setCreating(!creating); }}><Plus size={16} /></button>
+            onClick={() => { closeSearch(); startProject(); }}><Plus size={16} /></button>
         </div>
         {creating && <ProjectForm onSave={onCreateProject} onCancel={() => setCreating(false)} />}
         {!projects.length && !creating && <button className="session-row create-project"
-          onClick={() => setCreating(true)}>{t("newProject")}</button>}
+          onClick={startProject}>{t("newProject")}</button>}
         {q && !visible.length && <div className="palette-empty">{t("noMatches")}</div>}
         {visible.map((p) => (
           <div key={p.id}>

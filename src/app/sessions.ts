@@ -46,7 +46,8 @@ export function restoreWorkspace(raw: string | null): Workspace {
         sessions.push(s);
         seen.add(s.id);
       }
-      if (sessions.length) projects.push({ ...p, sessions });
+      // The palette used to offer two nearly identical blues.
+      if (sessions.length) projects.push({ ...p, dot: p.dot === "#5c8de0" ? "#4f83cc" : p.dot, sessions });
     }
     if (!projects.length) return empty;
     const active = projects.find(p => p.id === saved.activeProjectId) ?? projects[0];

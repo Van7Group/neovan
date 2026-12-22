@@ -402,7 +402,7 @@ svg { flex: none; }
 }
 .proj-menu-backdrop { position: fixed; inset: 0; z-index: 65; }
 .proj-menu {
-  position: absolute; left: 0; top: 34px; z-index: 70; width: 232px;
+  position: fixed; z-index: 70; width: 232px;
   background: var(--bubble); border: 1px solid var(--border2); border-radius: 12px;
   padding: 10px; box-shadow: 0 14px 36px var(--shadow);
 }

@@ -73,6 +73,7 @@ export const uk = {
   rename: "Перейменувати",
   renameSession: "Перейменувати сеанс",
   assignFolder: "Призначити папку",
+  noFolder: "У проєкту немає папки. Агент не бачить файлів.",
   changeFolder: "Змінити папку",
   removeProject: "Видалити проєкт",
   clearMessages: "Очистити повідомлення",

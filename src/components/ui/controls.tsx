@@ -33,6 +33,7 @@ import {
   Zap,
   type LucideIcon,
 } from "lucide-react";
+import { useLayoutEffect, useRef } from "react";
 import type { ProjectIcon } from "../../types";
 import { useLang } from "../../app/i18n";
 
@@ -95,7 +96,6 @@ export const PROJECT_COLORS = [
   "#9a6ee8",
   "#3fb6b2",
   "#e05c7a",
-  "#5c8de0",
   "#8a8b7a",
   "#c9a227",
 ];
@@ -115,9 +115,18 @@ export function ProjectIconMenu({
   onClose: () => void;
 }) {
   const { t } = useLang();
+  const menu = useRef<HTMLDivElement>(null);
+  // Fixed to the window: the scrolling sidebar would otherwise cut the menu off.
+  useLayoutEffect(() => {
+    const el = menu.current;
+    const anchor = el?.parentElement?.getBoundingClientRect();
+    if (!el || !anchor) return;
+    el.style.left = Math.max(8, Math.min(anchor.left, window.innerWidth - el.offsetWidth - 8)) + "px";
+    el.style.top = Math.max(8, Math.min(anchor.bottom + 8, window.innerHeight - el.offsetHeight - 8)) + "px";
+  }, []);
   return (
     <>
-      <div className="proj-menu" role="dialog" aria-label={t("changeProjectIcon")}>
+      <div ref={menu} className="proj-menu" role="dialog" aria-label={t("changeProjectIcon")}>
         <div className="proj-menu-label">{t("projectIcon")}</div>
         <div className="proj-menu-icons">
           {PROJECT_ICON_OPTIONS.map(([id]) => (
