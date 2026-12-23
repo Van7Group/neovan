@@ -1,6 +1,7 @@
 import type { Update } from "@tauri-apps/plugin-updater";
+import app from "../../package.json" with { type: "json" };
 
-export const APP_VERSION = "0.7.1";
+export const APP_VERSION = app.version;
 const REPO = "Van7Group/neovan";
 export const RELEASE_URL = `https://github.com/${REPO}/releases/latest`;
 const CHECK_INTERVAL = 15 * 60_000;
