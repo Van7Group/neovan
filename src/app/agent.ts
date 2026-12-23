@@ -40,10 +40,20 @@ interface Options {
   request: (onText: (text: string) => void) => Promise<Outcome>;
   perform: (action: NativeAction) => Promise<string | null>;
   approve: (request: Approval) => Promise<boolean>;
+  rules?: () => Promise<string>;
   display: (text: string) => void;
   stopped: () => boolean;
   // Wait out a limit pause, then retry the same step. True to continue.
   wait?: (outcome: Outcome) => Promise<boolean>;
+}
+
+// The rules a project keeps for agents. The engine loads the same file by itself.
+export async function projectRules(read: (path: string) => Promise<string | null>) {
+  for (const name of ["AGENTS.md", "CLAUDE.md"]) {
+    const text = (await read(name).catch(() => null))?.trim();
+    if (text) return "\nProject instructions from " + name + ", written for agents. Follow them:\n" + text.slice(0, 32_000);
+  }
+  return "";
 }
 
 function instruction(build: boolean) {
@@ -83,7 +93,7 @@ function parseAction(text: string): Action | null {
 }
 
 export async function runAgent(o: Options): Promise<Outcome> {
-  o.history[0].content += "\n" + instruction(o.build);
+  o.history[0].content += "\n" + instruction(o.build) + (o.rules ? await o.rules() : "");
   const log: string[] = [];
   const show = (text: string) => o.display([...log, text].join("\n"));
   const stop = () => {

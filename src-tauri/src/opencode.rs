@@ -155,6 +155,21 @@ fn permitted(tool: &Value, project: &Project, servers: &[String]) -> bool {
 // Tools the engine may offer. `build` is None without a project. OpenCode ends the whole
 // turn when a tool call is declined, so a tool that `permitted` always refuses must be
 // denied here: the model then never sees it. Only the lead loads skills, which are text.
+// Project settings stay off: they could start plugins and servers of a folder nobody checked.
+// Only its rules and skills are passed on, and only when they lie in the folder itself.
+fn guidance(root: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let inside = |path: &PathBuf| match (dunce::canonicalize(root), dunce::canonicalize(path)) {
+        (Ok(root), Ok(path)) => path.starts_with(root),
+        _ => false,
+    };
+    let agents = root.join("AGENTS.md");
+    // Without any rules the usual name is passed, so a file written later is found.
+    let rules = if agents.is_file() { Some(agents).filter(inside) }
+        else { Some(root.join("CLAUDE.md")).filter(|p| p.is_file() && inside(p)).or(Some(agents).filter(|p| fs::symlink_metadata(p).is_err())) };
+    let skills = [".claude", ".agents", ".opencode"].map(|dir| root.join(dir).join("skills"));
+    (rules.into_iter().collect(), skills.into_iter().filter(|p| p.is_dir() && inside(p)).collect())
+}
+
 fn permissions(build: Option<bool>, worker: bool, servers: &[String]) -> Value {
     let Some(build) = build else { return json!({"*":"deny"}) };
     let mut rules = json!({"*":"deny","read":"ask","glob":"ask","grep":"ask",
@@ -827,7 +842,10 @@ impl Engine {
             "agent":{"title":{"disable":true}},
             // Works without a key. The engine picks no search service by itself.
             "websearch":{"provider":"exa"}});
-        if project.is_some() {
+        if let Some(folder) = &project {
+            let (rules, skills) = guidance(&folder.root);
+            config["instructions"] = json!(rules);
+            config["skills"] = json!(skills);
             if let Ok(plugin) = context_plugin(root) {
                 config["plugins"] = json!([plugin]);
             }
@@ -1410,6 +1428,18 @@ mod tests {
         for other in ["opencode_worktree_remove", "demo", "demo_", "demos_echo"] {
             assert!(!permitted(&call(other, json!({})), &project(true, None), &servers), "{other}");
         }
+    }
+
+    #[test]
+    fn rules_and_skills_of_the_project_are_passed_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        assert_eq!(guidance(&root), (vec![root.join("AGENTS.md")], vec![]));
+        fs::write(root.join("CLAUDE.md"), "x").unwrap();
+        fs::create_dir_all(root.join(".claude").join("skills")).unwrap();
+        assert_eq!(guidance(&root), (vec![root.join("CLAUDE.md")], vec![root.join(".claude").join("skills")]));
+        fs::write(root.join("AGENTS.md"), "x").unwrap();
+        assert_eq!(guidance(&root).0, [root.join("AGENTS.md")]);
     }
 
     #[test]

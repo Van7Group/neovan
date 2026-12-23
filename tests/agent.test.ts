@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { runAgent } from "../src/app/agent.ts";
+import { projectRules, runAgent } from "../src/app/agent.ts";
 
 async function scenario(replies: unknown[], build = true, refuse = "", lang: "en" | "ru" | "uk" | "ro" = "en") {
   const history = [{ role: "system" as const, content: "test" }];
@@ -114,4 +114,20 @@ test("service messages follow the interface language, not English, for uk and ro
   assert.match((await scenario(Array(90).fill(read), true, "", "uk")).text, /60 кроків/);
   assert.match((await scenario(Array(90).fill(read), true, "", "ro")).text, /60 de pași/);
   assert.match((await scenario(Array(20).fill({ ...edit, find: "i" }), true, "", "uk")).text, /помилок/);
+});
+
+test("project rules come from AGENTS.md, else CLAUDE.md", async () => {
+  const files: Record<string, string> = { "AGENTS.md": "use tabs", "CLAUDE.md": "use spaces" };
+  const read = async (path: string) => {
+    if (!(path in files)) throw Error("missing");
+    return files[path];
+  };
+  assert.match(await projectRules(read), /AGENTS\.md[\s\S]*use tabs/);
+  assert.doesNotMatch(await projectRules(read), /use spaces/);
+  delete files["AGENTS.md"];
+  assert.match(await projectRules(read), /CLAUDE\.md[\s\S]*use spaces/);
+  files["CLAUDE.md"] = "x".repeat(100_000);
+  assert.ok((await projectRules(read)).length < 33_000);
+  delete files["CLAUDE.md"];
+  assert.equal(await projectRules(read), "");
 });

@@ -11,7 +11,7 @@ import { useRunLabels } from "../components/chat/RunCard";
 import { SessionMeters } from "../components/layout/SessionMeters";
 import { ChangeList } from "../components/chat/Changes";
 import { automatic, chatGrant, type PermissionMode } from "./access";
-import { runAgent, type Approval } from "./agent";
+import { projectRules, runAgent, type Approval } from "./agent";
 import { useApproval, FileBrowser } from "./ProjectTools";
 import { Activity, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
@@ -729,6 +729,7 @@ function Shell() {
       dismiss: () => approval.dismiss(sid), refresh: () => setRevision(n => n + 1), touch, step: onStep,
     }) : root && !provider.local ? runAgent({
       history, request, display, build: agent === "Build", lang,
+      rules: () => projectRules(path => invoke<string | null>("project_action", { root, action: { tool: "read", path } })),
       stopped: isStopped,
       wait: outcome => waitForLimit(outcome, isStopped),
       approve,
