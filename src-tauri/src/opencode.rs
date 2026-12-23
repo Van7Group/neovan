@@ -137,6 +137,31 @@ fn permitted(tool: &Value, project: &Project) -> bool {
     }
 }
 
+// Tools the engine may offer. `build` is None without a project. OpenCode ends the whole
+// turn when a tool call is declined, so a tool that `permitted` always refuses must be
+// denied here: the model then never sees it. Only the lead loads skills, which are text.
+fn permissions(build: Option<bool>, worker: bool) -> Value {
+    let Some(build) = build else { return json!({"*":"deny"}) };
+    let mut rules = json!({"*":"deny","read":"ask","glob":"ask","grep":"ask",
+        "external_directory":"deny","task":"deny","subagent":"deny"});
+    if build { rules["edit"] = json!("ask"); }
+    if !worker {
+        rules["skill"] = json!("allow");
+        if build { rules["shell"] = json!("ask"); }
+    }
+    rules
+}
+
+// A declined call still ends the turn (an edit outside a worker's files, a tool the engine
+// offers regardless of its rules). The same session goes on after a short note, a few times.
+const RESUMES: u8 = 3;
+const RESUME_NOTE: &str = "The app declined your last tool call: that tool or path is not available in this task. \
+Do not call it again. Continue the task with the other tools and finish it. If something cannot be done, say so.";
+
+fn resumes(stop: &Value, refused: u8, used: u8) -> bool {
+    stop == "cancelled" && refused > 0 && used < RESUMES
+}
+
 // Return a stable classification only. RPC error text may contain sensitive data.
 // A server-provided pause is a plain number and may be appended to the limit.
 fn rpc_failure(error: &Value) -> String {
@@ -756,18 +781,7 @@ impl Engine {
             .stderr(if cfg!(test) { Stdio::inherit() } else { Stdio::null() });
         // No inherited API keys. Pass only what the Windows toolchain needs.
         let shell = system.join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-        let permission = if lease.pool.explore && project.as_ref().is_some_and(|p| p.build) {
-            json!({"*":"deny","read":"ask","glob":"ask","grep":"ask","edit":"ask",
-                "external_directory":"deny","task":"deny","subagent":"deny"})
-        } else if lease.pool.explore {
-            json!({"*":"deny","read":"ask","glob":"ask","grep":"ask",
-                "external_directory":"deny","task":"deny","subagent":"deny"})
-        } else if project.is_some() {
-            json!({"*":"ask","external_directory":"deny","task":"deny","subagent":"deny",
-                "webfetch":"deny","websearch":"deny"})
-        } else {
-            json!({"*":"deny"})
-        };
+        let permission = permissions(project.as_ref().map(|p| p.build), lease.pool.explore);
         // NeoVan names chats itself. OpenCode would ask a paid model of the provider for a title.
         let (provider, secrets) = provider_config(root, &lease.keys).map_err(|_| "temp")?;
         let mut config = json!({"permission":permission,"shell":shell,"provider":provider,
@@ -932,7 +946,8 @@ impl Engine {
                     heard = true;
                     deadline = Instant::now() + prompt_silence(true);
                 }
-                // A tool outside the agent's rights is refused, the agent may go on without it.
+                // A tool outside the agent's rights is refused. OpenCode then ends the turn
+                // and submit resumes it.
                 let reject = params["options"].as_array()
                     .and_then(|items| items.iter().find(|v| v["kind"] == "reject_once"))
                     .and_then(|v| v["optionId"].as_str());
@@ -1049,21 +1064,30 @@ impl Engine {
             }
         }
         emit(json!({"stage":"engineReady"}));
-        self.refused = 0;
         let mut blocks = vec![json!({"type":"text","text":text})];
         for (data, mime) in images {
             blocks.push(json!({"type":"image","data":data,"mimeType":mime}));
         }
-        let reply = self.call(
-            "session/prompt",
-            json!({"sessionId":sid,"prompt":blocks}),
-            emit,
-        );
-        self.prompting = reply.is_err();
-        let reply = reply?;
-        // After a refused out-of-scope edit the agent may stop early; its in-scope work stands.
-        if reply["stopReason"] != "end_turn" && self.refused == 0 {
-            return Err("interrupted".into());
+        let mut used = 0;
+        loop {
+            self.refused = 0;
+            let reply = self.call(
+                "session/prompt",
+                json!({"sessionId":sid,"prompt":blocks}),
+                &emit,
+            );
+            self.prompting = reply.is_err();
+            let reply = reply?;
+            if reply["stopReason"] == "end_turn" { break; }
+            // Never report an unfinished turn as a finished one.
+            if !resumes(&reply["stopReason"], self.refused, used) {
+                return Err("interrupted".into());
+            }
+            used += 1;
+            // Keep the next sentence apart from the text before the refusal. A closed
+            // stream means Stop was pressed: send nothing more to the model.
+            if !emit(json!("\n\n")) { return Err("closed".into()); }
+            blocks = vec![json!({"type":"text","text":RESUME_NOTE})];
         }
         self.turn = Some(next);
         self.model = Some(model);
@@ -1301,6 +1325,30 @@ mod tests {
         assert!(catalog_ready(&models, None, &providers(&["groq"])) && catalog_ready(&models, None, &[]));
         assert!(!catalog_ready(&models, None, &providers(&["groq", "nvidia"])));
         assert!(!catalog_ready(&[], Some("groq/openai/b"), &[]));
+    }
+
+    // Every tool the engine may ask about must be one that `permitted` can allow.
+    #[test]
+    fn offered_tools_match_what_the_app_can_allow() {
+        for (build, worker) in [(true, false), (false, false), (true, true), (false, true)] {
+            let rules = permissions(Some(build), worker);
+            assert_eq!(rules["*"], "deny");
+            assert_eq!(rules["external_directory"], "deny");
+            for tool in ["read", "glob", "grep"] { assert_eq!(rules[tool], "ask"); }
+            assert_eq!(rules["edit"] == "ask", build);
+            assert_eq!(rules["shell"] == "ask", build && !worker);
+            assert_eq!(rules["skill"] == "allow", !worker);
+        }
+        assert_eq!(permissions(None, false), json!({"*":"deny"}));
+    }
+
+    #[test]
+    fn a_refused_tool_resumes_the_turn_a_few_times() {
+        let cancelled = json!("cancelled");
+        assert!(resumes(&cancelled, 1, 0) && resumes(&cancelled, 2, RESUMES - 1));
+        assert!(!resumes(&cancelled, 1, RESUMES), "must not loop forever");
+        assert!(!resumes(&cancelled, 0, 0), "a cancel without a refusal is not ours");
+        assert!(!resumes(&json!("max_tokens"), 1, 0));
     }
 
     #[test]

@@ -230,6 +230,14 @@ test("decideMode routes ambiguous requests to plan, team or plain chat", () => {
   // Explicit multi-agent wording goes to the team.
   assert.equal(decideMode("use the orchestrator for this"), "team");
   assert.equal(decideMode("раздели на задачи и сделай"), "team");
+  // Russian word endings and the common misspelling count too.
+  for (const text of ["ну делай оркестратором", "ну делай окрестратором", "запусти параллельных агентов", "разделите на задачи"]) {
+    assert.equal(decideMode(text), "team", text);
+  }
+  assert.equal(decideMode("план работ на неделю"), "plan");
+  assert.equal(decideMode("планета земля"), "chat");
+  assert.equal(decideMode("составь план и внедри его"), "chat");
+  assert.equal(decideMode("задача 1: вход\nзадача 2: выход\nзадача 3: тесты"), "team");
   // Three or more task lines, or three or more file paths, mean a team job.
   assert.equal(decideMode("1. first item\n2. second item\n3. third item"), "team");
   assert.equal(decideMode("update src/a.ts and src/b.ts and src/c.ts"), "team");
