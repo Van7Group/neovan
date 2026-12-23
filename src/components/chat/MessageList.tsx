@@ -10,7 +10,7 @@ import { Markdown } from "./Markdown";
 import { RunCard } from "./RunCard";
 
 // Long pasted prompts stay readable without pushing the answer off the screen.
-function Bubble({ text, quotes }: { text: string; quotes?: Quote[] }) {
+function Bubble({ text, quotes, images }: { text: string; quotes?: Quote[]; images?: string[] }) {
   const { t } = useLang();
   const [open, setOpen] = useState(false);
   const long = text.length > 1200 || text.split("\n").length > 14;
@@ -19,8 +19,17 @@ function Bubble({ text, quotes }: { text: string; quotes?: Quote[] }) {
       <QuotedText quote={q} />
       {q.comment && <div>{q.comment}</div>}
     </div>)}
+    {!!images?.length && <div className="bubble-images">{images.map((src, i) =>
+      <img key={i} src={src} alt="" />)}</div>}
     <div className={long && !open ? "clipped" : undefined}>{text}</div>
     {long && <button type="button" onClick={() => setOpen(!open)}>{t(open ? "showLess" : "showAll")}</button>}</div>;
+}
+
+// Minutes and hours, not raw seconds: 0:07, 12:34, 1:02:03.
+export function formatElapsed(totalSeconds: number) {
+  const h = Math.floor(totalSeconds / 3600), m = Math.floor((totalSeconds % 3600) / 60), s = totalSeconds % 60;
+  const two = (n: number) => String(n).padStart(2, "0");
+  return h > 0 ? `${h}:${two(m)}:${two(s)}` : `${m}:${two(s)}`;
 }
 
 function WorkingIndicator({startedAt}: {startedAt:number}) {
@@ -33,7 +42,7 @@ function WorkingIndicator({startedAt}: {startedAt:number}) {
   }, [startedAt]);
   return <div className="working">
     <span className="dots3"><i /><i /><i /></span>
-    {t("working", { seconds: elapsed })}
+    {t("working", { seconds: formatElapsed(elapsed) })}
   </div>;
 }
 
@@ -95,7 +104,7 @@ function MessageList({
           if (b.type === "user")
             return (
               <div key={i} className="block user">
-                <Bubble text={b.text} quotes={b.quotes} />
+                <Bubble text={b.text} quotes={b.quotes} images={b.images} />
               </div>
             );
           if (b.type === "assistant")
@@ -104,8 +113,10 @@ function MessageList({
               {onOpenAgent && runs.filter(run => (run.at ?? lastReply) === i).reverse().map(run => <RunCard key={run.id} run={run} onOpen={onOpenAgent}
                 onResume={run.at === blocks.length - 1 ? onResume : undefined} />)}
               <div className="block assistant">
+                {/* Changes appear here as each edit lands, above the reply text,
+                    instead of one heap collected at the very end. */}
+                {!!b.changes?.length && <ChangeList changes={b.changes} live={working && i === lastReply} />}
                 <Markdown text={b.text} />
-                {!!b.changes?.length && <ChangeList changes={b.changes} />}
                 {b.text && <button type="button" className="reply-copy"
                   onClick={() => void copyBlock(i, b.text)}>
                   {copiedAt === i ? <Check size={13} /> : <Copy size={13} />}

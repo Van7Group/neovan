@@ -44,9 +44,9 @@ impl Gate {
 
 #[tauri::command]
 pub fn answer_opencode(
-    state: tauri::State<'_, Local>, id: u32, allow: bool, worker: Option<u8>,
+    state: tauri::State<'_, Local>, id: u32, allow: bool, worker: Option<u8>, slot: Option<u8>,
 ) -> bool {
-    state.channel(worker).is_ok_and(|pool| pool.gate.respond(Some(id), allow))
+    state.channel_in(worker, slot).is_ok_and(|pool| pool.gate.respond(Some(id), allow))
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -183,11 +183,17 @@ struct Pool {
 // Agents that may run at once. They share processes, so memory barely grows with the number.
 const WORKERS: usize = 6;
 
+// Simultaneous lead chats. Each slot owns one engine process and permission gate,
+// so several chats generate at once and stopping one leaves the others running.
+// The TypeScript side allocates chat slots 1..=3 (LEAD_SLOTS); the next slot is
+// reserved for next-message hints, which must never block a real chat.
+const LEADS: usize = 4;
+
 // Scopes currently held by the workers, so they can never write the same path.
 type Claims = Arc<Mutex<[Vec<Vec<String>>; WORKERS]>>;
 
 #[derive(Clone)]
-pub struct Local(Arc<Pool>, [Arc<Pool>; WORKERS], Claims);
+pub struct Local([Arc<Pool>; LEADS], [Arc<Pool>; WORKERS], Claims);
 
 // One process for read-only agents and one for write agents. Each agent has its own session.
 // The two kinds never mix because permissions are fixed when a process starts.
@@ -256,36 +262,54 @@ impl Lease {
 
 impl Default for Local {
     fn default() -> Self {
-        let pool = Arc::new(Pool::default());
-        let weak = Arc::downgrade(&pool);
+        let leads: [Arc<Pool>; LEADS] = std::array::from_fn(|_| Arc::new(Pool::default()));
+        let shared = Arc::clone(&leads[0].shared);
+        let reap_shared = Arc::clone(&shared);
+        let weaks: Vec<_> = leads.iter().map(Arc::downgrade).collect();
         std::thread::spawn(move || loop {
             std::thread::sleep(Duration::from_secs(10));
-            let Some(pool) = weak.upgrade() else { break };
-            if let Ok(mut slot) = pool.engine.try_lock() {
-                if slot.as_ref().is_some_and(|e| e.last.elapsed() >= IDLE) {
-                    slot.take();
-                }
-            };
-            pool.shared.reap();
+            let mut any = false;
+            for weak in &weaks {
+                let Some(pool) = weak.upgrade() else { continue };
+                any = true;
+                if let Ok(mut slot) = pool.engine.try_lock() {
+                    if slot.as_ref().is_some_and(|e| e.last.elapsed() >= IDLE) {
+                        slot.take();
+                    }
+                };
+            }
+            if !any { break; }
+            reap_shared.reap();
         });
-        let shared = Arc::clone(&pool.shared);
-        Self(pool, std::array::from_fn(|_| Arc::new(Pool {
+        Self(leads, std::array::from_fn(|_| Arc::new(Pool {
             explore: true, shared: Arc::clone(&shared), ..Pool::default()
         })), Claims::default())
     }
 }
 
 impl Local {
-    fn channel(&self, worker: Option<u8>) -> Result<&Arc<Pool>, String> {
+    fn channel_in(&self, worker: Option<u8>, slot: Option<u8>) -> Result<&Arc<Pool>, String> {
         match worker {
-            None => Ok(&self.0),
             Some(n) if (1..=WORKERS).contains(&usize::from(n)) => Ok(&self.1[usize::from(n - 1)]),
-            _ => Err("worker".into()),
+            Some(_) => Err("worker".into()),
+            None => {
+                let n = slot.unwrap_or(1);
+                if (1..=LEADS).contains(&usize::from(n)) { Ok(&self.0[usize::from(n - 1)]) }
+                else { Err("slot".into()) }
+            }
         }
     }
 
+    fn channel(&self, worker: Option<u8>) -> Result<&Arc<Pool>, String> {
+        self.channel_in(worker, None)
+    }
+
     fn reserve(&self, worker: Option<u8>, scope: &[PathBuf]) -> Result<Lease, String> {
-        let pool = self.channel(worker)?;
+        self.reserve_in(worker, None, scope)
+    }
+
+    fn reserve_in(&self, worker: Option<u8>, slot: Option<u8>, scope: &[PathBuf]) -> Result<Lease, String> {
+        let pool = self.channel_in(worker, slot)?;
         let epoch = pool.epoch.load(Ordering::Acquire);
         let keys: Vec<_> = scope.iter().map(|p| key(p)).collect();
         let mut claims = self.2.lock().map_err(|_| "busy")?;
@@ -303,9 +327,15 @@ impl Local {
     }
 
     pub fn stop(&self) {
-        self.0.stop();
+        for pool in &self.0 { pool.stop(); }
         for pool in &self.1 { pool.stop(); }
-        self.0.shared.clear();
+        self.0[0].shared.clear();
+    }
+
+    // Stop all pools when neither is given (disconnect, key change); otherwise one chat's.
+    fn stop_one(&self, worker: Option<u8>, slot: Option<u8>) {
+        if worker.is_none() && slot.is_none() { self.stop(); return; }
+        if let Ok(pool) = self.channel_in(worker, slot) { pool.stop(); }
     }
 }
 
@@ -389,8 +419,8 @@ impl Lease {
 }
 
 #[tauri::command]
-pub fn stop_opencode(state: tauri::State<'_, Local>) {
-    state.stop();
+pub fn stop_opencode(state: tauri::State<'_, Local>, worker: Option<u8>, slot: Option<u8>) {
+    state.stop_one(worker, slot);
 }
 
 #[tauri::command]
@@ -406,6 +436,7 @@ pub async fn local_opencode(
     build: Option<bool>,
     scope: Option<Vec<String>>,
     worker: Option<u8>,
+    slot: Option<u8>,
     stream: tauri::ipc::Channel<Value>,
     app: tauri::AppHandle,
 ) -> Result<Value, String> {
@@ -415,7 +446,7 @@ pub async fn local_opencode(
         Some(Project { root, build: build == Some(true), scope })
     } else if scope.is_some() { return Err("scope".into()) } else { None };
     let claimed = project.as_ref().and_then(|p| p.scope.as_deref()).unwrap_or(&[]);
-    let mut lease = state.reserve(worker, claimed)?;
+    let mut lease = state.reserve_in(worker, slot, claimed)?;
     tauri::async_runtime::spawn_blocking(move || {
         lease.keys = crate::providers::keys(&app);
         let lease = lease;
@@ -598,6 +629,33 @@ fn context_plugin(root: &Path) -> std::io::Result<PathBuf> {
     fs::write(dir.join("package.json"),
         r#"{"name":"neovan-context","version":"1.0.0","type":"module","main":"./index.js","exports":{".":"./index.js","./server":"./index.js"}}"#)?;
     Ok(dir)
+}
+
+// The frontend marks photo prompts with a prefix plus JSON {text, images}.
+// Strip it here and return ACP image blocks; plain prompts pass through.
+fn prompt_parts(text: String) -> Result<(String, Vec<(String, String)>), String> {
+    let Some(rest) = text.strip_prefix("\u{1}NVIMG1:") else {
+        return Ok((text, Vec::new()));
+    };
+    let value: Value = serde_json::from_str(rest).map_err(|_| "images".to_string())?;
+    let prompt = value["text"].as_str().ok_or("images")?.to_string();
+    let items = value["images"].as_array().ok_or("images")?;
+    if items.len() > 4 {
+        return Err("images".into());
+    }
+    let mut images = Vec::new();
+    for item in items {
+        let data = item["data"].as_str().ok_or("images")?;
+        let mime = item["mimeType"].as_str().ok_or("images")?;
+        if data.is_empty()
+            || data.len() > 6_000_000
+            || !matches!(mime, "image/png" | "image/jpeg" | "image/gif" | "image/webp")
+        {
+            return Err("images".into());
+        }
+        images.push((data.to_string(), mime.to_string()));
+    }
+    Ok((prompt, images))
 }
 
 impl Engine {
@@ -932,7 +990,7 @@ impl Engine {
         let Some(model) = model else {
             return Ok(Value::Array(self.models.clone()));
         };
-        let text = prompt.ok_or("prompt")?;
+        let (text, images) = prompt_parts(prompt.ok_or("prompt")?)?;
         let next = turn.filter(|s| !s.is_empty()).ok_or("turn")?;
         if !continuation && self.turn.is_some() {
             emit(json!({"stage":"engineSession"}));
@@ -961,9 +1019,13 @@ impl Engine {
         }
         emit(json!({"stage":"engineReady"}));
         self.refused = 0;
+        let mut blocks = vec![json!({"type":"text","text":text})];
+        for (data, mime) in images {
+            blocks.push(json!({"type":"image","data":data,"mimeType":mime}));
+        }
         let reply = self.call(
             "session/prompt",
-            json!({"sessionId":sid,"prompt":[{"type":"text","text":text}]}),
+            json!({"sessionId":sid,"prompt":blocks}),
             emit,
         );
         self.prompting = reply.is_err();
@@ -1008,6 +1070,30 @@ mod tests {
         drop(first);
         assert!(local.reserve(Some(1), &[]).unwrap().current());
         assert!(local.reserve(Some(2), &[]).is_err());
+    }
+
+    #[test]
+    fn lead_slots_run_parallel_chats_and_stop_alone() {
+        let local = Local::default();
+        assert!(local.reserve_in(None, Some(0), &[]).is_err());
+        assert!(local.reserve_in(None, Some(5), &[]).is_err());
+        let one = local.reserve_in(None, Some(1), &[]).unwrap();
+        let two = local.reserve_in(None, Some(2), &[]).unwrap();
+        let three = local.reserve_in(None, Some(3), &[]).unwrap();
+        // Slot 4 is the reserved hint pool: usable, but only one hint at a time.
+        let hint = local.reserve_in(None, Some(4), &[]).unwrap();
+        assert!(local.reserve_in(None, Some(4), &[]).is_err());
+        drop(hint);
+        assert!(local.reserve_in(None, Some(1), &[]).is_err());
+        // The default lead (no slot) is slot 1 and is taken by the first chat.
+        assert!(local.reserve(None, &[]).is_err());
+        local.stop_one(None, Some(2));
+        assert!(one.current() && three.current());
+        assert!(!two.current());
+        drop(two);
+        assert!(local.reserve_in(None, Some(2), &[]).unwrap().current());
+        local.stop_one(Some(1), None);
+        assert!(one.current());
     }
 
     #[test]
@@ -1439,7 +1525,7 @@ mod tests {
                 println!("permission {kind}: {ok}");
                 if kind == "execute" { *command.borrow_mut() = t["toolCallId"].as_str().map(str::to_owned); }
                 seen.borrow_mut().push(kind.to_owned());
-                return local.0.gate.ask(t, |e| local.0.gate.respond(Some(e["permission"].as_u64().unwrap() as u32), ok));
+                return local.0[0].gate.ask(t, |e| local.0[0].gate.respond(Some(e["permission"].as_u64().unwrap() as u32), ok));
             }
             if event["finished"].is_string() && event["finished"].as_str() == command.borrow().as_deref() {
                 println!("shell status {}",event["status"]);

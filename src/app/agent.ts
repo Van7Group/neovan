@@ -27,6 +27,8 @@ interface Options {
   approve: (request: Approval) => Promise<boolean>;
   display: (text: string) => void;
   stopped: () => boolean;
+  // Wait out a limit pause, then retry the same step. True to continue.
+  wait?: (outcome: Outcome) => Promise<boolean>;
 }
 
 function instruction(build: boolean) {
@@ -70,6 +72,7 @@ export async function runAgent(o: Options): Promise<Outcome> {
     show(o.ru ? "Остановлено." : "Stopped.");
     return "ok" as const;
   };
+  let waits = 0;
   for (let turn = 0; turn < 16; turn++) {
     if (o.stopped()) return stop();
     let reply = "";
@@ -78,7 +81,12 @@ export async function runAgent(o: Options): Promise<Outcome> {
       if (!/^\s*[{\x60]/.test(text)) show(text);
     });
     if (o.stopped()) return stop();
-    if (result !== "ok") return result;
+    if (result !== "ok") {
+      // A limit pause is not a failed step: wait it out (bounded, so a pause
+      // that never clears cannot spin) and ask again on the same turn.
+      if (o.wait && waits < 24 && await o.wait(result)) { waits++; turn--; continue; }
+      return o.stopped() ? "cancelled" : result;
+    }
     const action = parseAction(reply);
     if (!action) {
       show(reply || (o.ru ? "Пустой ответ модели." : "Empty model response."));

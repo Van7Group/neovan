@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { startupProfile, localCatalog, localChat, stopLocal } from "../src/app/localOpenCode.ts";
+import { readFileSync } from "node:fs";
+import { startupProfile, localCatalog, localChat, stopLocal, LEAD_SLOTS, SUGGESTION_SLOT } from "../src/app/localOpenCode.ts";
 
 const model = "opencode/muse-ember-1.1-free";
 const history = [{role:"system", content:"direct only"}, {role:"user", content:"hello"}];
@@ -92,7 +93,46 @@ test("ACP sends only new text while live, restores once after idle, and isolates
   await send("B");
   assert.equal(calls[4].parent,null);
   await send("A");
-  assert.equal(calls[5].parent,null);
+  // Another chat in between no longer breaks this chat's live session.
+  assert.equal(calls[5].parent,calls[3].turn);
+  assert.match(calls[5].prompt,/^question \d+$/);
+});
+
+test("a lead slot reaches the native command and its permission answers", async () => {
+  const calls = [], decisions = [];
+  window.__TAURI_INTERNALS__.invoke = async (name,args) => {
+    if (name === "answer_opencode") { decisions.push(args); return; }
+    calls.push(args);
+    args.stream.onmessage({permission:7,tool:{kind:"read",rawInput:{path:"a.ts"},toolCallId:"t"}});
+    await new Promise(r=>setImmediate(r));
+    args.stream.onmessage("done");
+  };
+  const project = {root:"D:/fixture",mode:"Plan",approve:async()=>true,refresh(){},close(){}};
+  assert.equal(await localChat(model,history,()=>{},()=>false,0,"s",project,undefined,undefined,2),"ok");
+  assert.equal(calls[0].slot,2);
+  assert.equal(calls[0].worker,undefined);
+  assert.deepEqual(decisions,[{id:7,allow:true,slot:2}]);
+});
+
+test("the reserved suggestion slot reaches the native command without a worker or project", async () => {
+  assert.equal(SUGGESTION_SLOT, LEAD_SLOTS + 1);
+  const calls = [];
+  window.__TAURI_INTERNALS__.invoke = async (name, args) => {
+    assert.equal(name, "local_opencode");
+    calls.push(args);
+    args.stream.onmessage("next step");
+  };
+  const shown = [];
+  assert.equal(await localChat(model, history, s => shown.push(s), () => false, 0, "s:suggestion", undefined, undefined, undefined, SUGGESTION_SLOT), "ok");
+  assert.equal(calls[0].slot, SUGGESTION_SLOT);
+  assert.equal(calls[0].worker, undefined);
+  assert.equal(calls[0].root, undefined);
+  assert.deepEqual(shown, ["next step"]);
+  // Wiring guard: the hint must use the reserved lead slot, never worker 6
+  // (worker pools reject project-less prompts with worker_scope).
+  const app = readFileSync(new URL("../src/app/App.tsx", import.meta.url), "utf8");
+  assert.match(app, /undefined, undefined, undefined, SUGGESTION_SLOT\)/);
+  assert.doesNotMatch(app, /target, undefined, 6\)/);
 });
 
 test("native Build passes the selected folder, previews tools and handles a one-time decision", async () => {

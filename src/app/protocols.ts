@@ -1,7 +1,11 @@
 // Protocols advertised by OpenCode Console for text chat. The caller owns
 // authentication and chooses the trusted base URL for the selected model.
 export type Protocol = "chat-completions" | "responses" | "messages" | "generate-content";
-export type ChatMessage = { role: "system" | "user" | "assistant"; content: string };
+// Base64 image bytes without the data: prefix, plus their media type.
+export type ImagePart = { mediaType: string; data: string };
+export type ChatMessage = { role: "system" | "user" | "assistant"; content: string; images?: ImagePart[] };
+
+const dataUrl = (image: ImagePart) => `data:${image.mediaType};base64,${image.data}`;
 export type ReplyUsage = { input?: number; output?: number; };
 
 export function buildRequest(
@@ -15,12 +19,17 @@ export function buildRequest(
   const headers = { "Content-Type": "application/json" };
   const system = history.filter((m) => m.role === "system").map((m) => m.content).join("\n\n");
   const turns = history.filter((m) => m.role !== "system");
+  // Images ride along only when present, so text-only requests stay byte-identical.
+  const hasImages = history.some(m => m.images?.length);
   switch (protocol) {
     case "chat-completions":
       return {
         path: "/chat/completions",
         headers,
-        body: { model: modelId, messages: history, stream: true, stream_options: { include_usage: true },
+        body: { model: modelId, messages: hasImages ? history.map(m => m.images?.length ? {
+          role: m.role, content: [{ type: "text", text: m.content },
+            ...m.images.map(image => ({ type: "image_url", image_url: { url: dataUrl(image) } }))],
+        } : { role: m.role, content: m.content }) : history, stream: true, stream_options: { include_usage: true },
           ...(effort && (nestedReasoning ? { reasoning: { effort } } : { reasoning_effort: effort })),
         },
       };
@@ -28,7 +37,11 @@ export function buildRequest(
       return {
         path: "/responses",
         headers,
-        body: { model: modelId, instructions: system || undefined, input: turns, stream: true, store: false,
+        body: { model: modelId, instructions: system || undefined, stream: true, store: false,
+          input: hasImages ? turns.map(m => m.images?.length ? {
+            role: m.role, content: [{ type: "input_text", text: m.content },
+              ...m.images.map(image => ({ type: "input_image", image_url: dataUrl(image) }))],
+          } : { role: m.role, content: m.content }) : turns,
           ...(effort && { reasoning: { effort } }),
         },
       };
@@ -39,7 +52,10 @@ export function buildRequest(
         body: {
           model: modelId,
           system: system || undefined,
-          messages: turns,
+          messages: hasImages ? turns.map(m => m.images?.length ? {
+            role: m.role, content: [{ type: "text", text: m.content },
+              ...m.images.map(image => ({ type: "image", source: { type: "base64", media_type: image.mediaType, data: image.data } }))],
+          } : { role: m.role, content: m.content }) : turns,
           max_tokens: count(outputLimit) && outputLimit > 0 ? outputLimit : 8192,
           stream: true,
         },
@@ -50,9 +66,10 @@ export function buildRequest(
         headers,
         body: {
           systemInstruction: system ? { parts: [{ text: system }] } : undefined,
-          contents: turns.map(({ role, content }) => ({
+          contents: turns.map(({ role, content, images }) => ({
             role: role === "assistant" ? "model" : "user",
-            parts: [{ text: content }],
+            parts: [{ text: content },
+              ...(images?.map(image => ({ inline_data: { mime_type: image.mediaType, data: image.data } })) ?? [])],
           })),
         },
       };

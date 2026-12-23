@@ -20,7 +20,6 @@ function fresh(rate: Rate | undefined, now: number) {
 
 export function SessionMeters({ provider, userTokens, tokens, messages, modelName, onLimits }: MeterProps) {
   const { t, lang } = useLang();
-  const ru = lang === "ru";
   const fmt = (v: number) => v.toLocaleString(lang);
   const [menu, setMenu] = useState<"context" | "limits" | null>(null);
   const box = useRef<HTMLDivElement>(null);
@@ -84,14 +83,12 @@ export function SessionMeters({ provider, userTokens, tokens, messages, modelNam
       </> : <>
         {requests && <div>{t("leftRequests")}<b>{rateText(requests)}</b></div>}
         {tokensLeft && <div>{t("leftTokens")}<b>{rateText(tokensLeft)}</b></div>}
-        {ratio !== undefined && <p>{ru ? "Кольцо показывает наименьший из доступных остатков." : "The ring shows the lowest reported percentage remaining."}</p>}
+        {ratio !== undefined && <p>{t("ringNote")}</p>}
         {local && <Activity usage={usage}/>}
         {local && <div>{profile ? t("profileNumber",{id:profile}) : t("localTemp")}<b>{stats?.sent ?? 0}</b></div>}
 
-        {selected?.pause && <p>{t(selected.pause.estimated ? "localPause":"retryTime",{time:new Date(selected.pause.until).toLocaleString()})}</p>}
-        {!local && !requests && !tokensLeft && <p>{matching.length>1
-          ? (ru ? "Выбрано несколько ключей. Остатки по каждому доступны в статистике." : "Multiple keys selected. See usage for individual limits.")
-          : (ru ? "Нет данных об остатке квоты." : "Remaining quota unavailable.")}</p>}
+        {selected?.pause && <p>{t(selected.pause.estimated ? "localPause":"retryTime",{time:new Date(selected.pause.until).toLocaleString(lang)})}</p>}
+        {!local && !requests && !tokensLeft && <p>{t(matching.length>1 ? "multiKeys" : "quotaUnavailable")}</p>}
         <button onClick={() => { setMenu(null); onLimits(); }}>{t("settings")} <ArrowRight size={14}/></button>
       </>}
     </section>}

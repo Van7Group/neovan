@@ -11,7 +11,23 @@ export function startupProfile(ids: number[], saved: number, preference: string 
   return ids[0] ?? (preference === "1" ? 0 : undefined);
 }
 
-let cursor: { scope: string; turn: string } | undefined;
+// Continuation turns per scope (profile, model, chat, folder, mode), so parallel
+// chats never take each other's live session. The native side has the same slots.
+export const LEAD_SLOTS = 3;
+// Reserved lead pool for next-message hints. A worker pool would reject the
+// project-less hint prompt, and a chat slot would block a real message.
+export const SUGGESTION_SLOT = LEAD_SLOTS + 1;
+// Marks a prompt whose trailing JSON carries base64 images for the native side.
+export const IMAGE_PREFIX = "\u0001NVIMG1:";
+const cursors = new Map<string, string>();
+
+export function forgetCursor(predicate: (scope: unknown[]) => boolean) {
+  for (const key of [...cursors.keys()]) {
+    try {
+      if (predicate(JSON.parse(key) as unknown[])) cursors.delete(key);
+    } catch { /* foreign keys are not ours */ }
+  }
+}
 
 interface Project {
   root: string;
@@ -45,7 +61,7 @@ export function engineFailure(error: unknown): "engineTimeout" | "engineDisconne
 }
 
 export async function localCatalog(profile = 0, progress?: OnStage): Promise<ReturnType<typeof chatModels>> {
-  cursor = undefined;
+  cursors.clear();
   const stream = new Channel<Progress>();
   stream.onmessage = ({ stage }) => progress?.(stage === "engineReady" ? undefined : stage);
   // A reloaded WebView can request discovery before the previous native lease
@@ -89,11 +105,12 @@ function preview(tool: Tool): Approval {
 }
 
 export async function localChat(id: string, history: ChatMessage[], display: (text: string) => void,
-  stopped: () => boolean, profile = 0, chat = "", project?: Project, worker?: number, progress?: OnStage): Promise<Outcome> {
+  stopped: () => boolean, profile = 0, chat = "", project?: Project, worker?: number, progress?: OnStage,
+  slot?: number): Promise<Outcome> {
   let text = "";
   const scope = JSON.stringify([profile, id, chat, project?.root, project?.mode]);
-  const parent = !worker && chat && cursor?.scope === scope && history.length > 2 ? cursor.turn : null;
-  if (!worker) cursor = undefined;
+  const parent = !worker && chat && history.length > 2 ? cursors.get(scope) ?? null : null;
+  if (!worker) cursors.delete(scope);
   const turn = crypto.randomUUID();
   const tools = new Map<string, Tool>();
   let closed = false;
@@ -130,17 +147,25 @@ export async function localChat(id: string, history: ChatMessage[], display: (te
     }
     if (closed || stopped()) return;
     if (allow) tools.set(tool.toolCallId, tool);
-    await invoke("answer_opencode", { id: permission, allow, ...(worker && { worker }) });
+    await invoke("answer_opencode", { id: permission, allow, ...(worker ? { worker } : slot ? { slot } : {}) });
   };
   const submit = (previous: string | null) => {
     const stream = new Channel<Event>();
-    stream.onmessage = event => { void handle(event).catch(() => stopLocal()); };
+    stream.onmessage = event => { void handle(event).catch(() => stopLocal(worker, slot)); };
     const turns = history.filter(m => m.role !== "system");
-    const prompt = !previous && turns.length > 1
-      ? "Continue the conversation. Answer the last user message.\n" + JSON.stringify(turns)
+    const textOnly = turns.map(({ role, content }) => ({ role, content }));
+    const base = !previous && turns.length > 1
+      ? "Continue the conversation. Answer the last user message.\n" + JSON.stringify(textOnly)
       : turns[turns.length - 1].content;
+    // Photos travel as ACP image blocks. The native side recognises this
+    // prefix, strips it, and attaches the blocks to the prompt (opencode.rs).
+    const lastImages = turns[turns.length - 1].images;
+    const prompt = lastImages?.length
+      ? IMAGE_PREFIX + JSON.stringify({ text: base, images: lastImages })
+      : base;
     return invoke("local_opencode", {
-      profile, model: id, prompt, stream, parent: previous, turn, ...(worker && { worker }),
+      profile, model: id, prompt, stream, parent: previous, turn,
+      ...(worker ? { worker } : slot ? { slot } : {}),
       ...(project && { root: project.root, build: project.mode === "Build",
         ...(project.scope && { scope: project.scope }) }),
     });
@@ -153,7 +178,7 @@ export async function localChat(id: string, history: ChatMessage[], display: (te
       await submit(null);
     }
     if (stopped()) return "cancelled";
-    if (!worker && chat && text) cursor = { scope, turn };
+    if (!worker && chat && text) cursors.set(scope, turn);
     return "ok";
   } catch (error) {
     if (stopped() || error === "denied") return "cancelled";
@@ -168,7 +193,11 @@ export async function localChat(id: string, history: ChatMessage[], display: (te
   }
 }
 
-export function stopLocal() {
-  cursor = undefined;
-  void invoke("stop_opencode").catch(() => {});
+// With no worker and no slot this stops every native pool (disconnect, key change).
+// A worker or slot stops only that pool, so parallel chats keep running.
+export function stopLocal(worker?: number, slot?: number) {
+  if (!worker && !slot) cursors.clear();
+  void invoke("stop_opencode", {
+    ...(worker ? { worker } : {}), ...(slot ? { slot } : {}),
+  }).catch(() => {});
 }

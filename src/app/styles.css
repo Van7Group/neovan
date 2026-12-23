@@ -180,7 +180,7 @@ svg { flex: none; }
 .block.note button:hover { color: var(--text); background: var(--hover); }
 .working { display: flex; align-items: center; gap: 9px; color: var(--dim); font-size: 13.5px; margin-bottom: 18px; }
 .working .dots3 { display: flex; gap: 3px; }
-.working .dots3 i { width: 5px; height: 5px; border-radius: 50%; background: #d97757; animation: pulse 1s infinite; }
+.working .dots3 i { width: 5px; height: 5px; border-radius: 50%; background: var(--primary, var(--dim)); animation: pulse 1s infinite; }
 .working .dots3 i:nth-child(2) { animation-delay: .15s; }
 .working .dots3 i:nth-child(3) { animation-delay: .3s; }
 @keyframes pulse { 0%,100% { opacity: .25; } 50% { opacity: 1; } }
@@ -415,6 +415,16 @@ svg { flex: none; }
 .attach-chip button { color: var(--faint); display: grid; place-items: center; border-radius: 4px; }
 .attach-chip small { color: var(--dim); white-space: nowrap; }
 .attach-chip button:hover { color: var(--text); background: var(--hover); }
+.attach-thumb { width: 22px; height: 22px; object-fit: cover; border-radius: 4px; flex: none; }
+.bubble-images { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.bubble-images img { max-width: 240px; max-height: 240px; border-radius: 8px; border: 1px solid var(--border2); display: block; }
+.queue-row { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; font-size: 12.5px; color: var(--dim); }
+.queue-row button { color: var(--faint); font-size: 12.5px; }
+.queue-row button:hover { color: var(--text); }
+.composer.dragging { border-color: var(--primary, var(--faint)); outline: 2px dashed var(--primary, var(--faint)); outline-offset: -6px; }
+.drop-hint { text-align: center; color: var(--dim); font-size: 13px; padding: 6px 0 10px; }
+.send-btn.queue-btn { background: var(--bubble); color: var(--text); border: 1px solid var(--border2); margin-left: auto; }
+.send-btn.queue-btn + .send-btn { margin-left: 3px; }
 .app.compact .block { margin-bottom: 10px; }
 .app.compact .chat-col { padding-top: 10px; padding-bottom: 14px; }
 .app.compact .composer-wrap { padding-bottom: 10px; }
@@ -499,7 +509,6 @@ svg { flex: none; }
 .file-entry:hover { background: var(--hover); color: var(--text); }
 .file-entry svg { color: var(--info); }
 .engine-status { align-self: center; padding: 6px 12px; color: var(--dim); font-size: 13px; }
-.stop-agent { align-self: center; margin: 8px; }
 .approval-backdrop {
   position: fixed; inset: 0; display: grid; place-items: center;
   background: var(--scrim); z-index: 180;

@@ -42,9 +42,10 @@ export function useProvider(working: boolean) {
   useEffect(() => {
     try { localStorage.setItem("neovan.activity.v1", JSON.stringify(usage)); } catch { /* in memory */ }
   }, [usage]);
-  const recordLocal = (model: string, outcome: Outcome) => {
+  // Rotation runs attempts on other profiles: count each against the one that ran it.
+  const recordLocal = (model: string, outcome: Outcome, atProfile = profile) => {
     const at = Date.now();
-    setUsage(old => ({...old, [profile]: recordTurn(old[profile], outcome, model, at)}));
+    setUsage(old => ({...old, [atProfile]: recordTurn(old[atProfile], outcome, model, at)}));
   };
   const chooseLocal = (value: string) => {
     choices.current.set(profile, value);

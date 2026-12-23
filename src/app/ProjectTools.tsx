@@ -6,19 +6,40 @@ import { useLang } from "./i18n";
 import { diffFile, type FileChange } from "./diff";
 import { Counts, DiffView } from "../components/chat/Changes";
 
+type Queued = { resolve: (allow: boolean) => void; owner?: string;
+  prompt: Approval & { root: string; model: string; always?: () => void } };
+
 export function useApproval() {
-  const [prompt, setPrompt] = useState<(Approval & { root: string; model: string; always?: () => void }) | null>(null);
+  const [prompt, setPrompt] = useState<Queued["prompt"] | null>(null);
+  const queue = useRef<Queued[]>([]);
+  // Kept for presence checks in App shortcuts: the resolve of the shown question.
   const pending = useRef<((allow: boolean) => void) | null>(null);
+  const showNext = () => {
+    const next = queue.current[0];
+    pending.current = next ? next.resolve : null;
+    setPrompt(next ? next.prompt : null);
+  };
   const decide = (allow: boolean) => {
-    pending.current?.(allow);
-    pending.current = null;
-    setPrompt(null);
+    const head = queue.current.shift();
+    head?.resolve(allow);
+    showNext();
   };
   // "always" raises the access of this chat, so the same question is not asked again.
-  const ask = (root: string, model: string, action: Approval, always?: () => void) => new Promise<boolean>(resolve => {
-    pending.current = resolve;
-    setPrompt({ ...action, root, model, always });
-  });
+  // Parallel chats queue their questions instead of overwriting each other.
+  const ask = (root: string, model: string, action: Approval, always?: () => void, owner?: string) =>
+    new Promise<boolean>(resolve => {
+      queue.current.push({ resolve, owner, prompt: { ...action, root, model, always } });
+      if (queue.current.length === 1) showNext();
+    });
+  // Deny every queued question of one chat (its Stop button or a finished run).
+  const dismiss = (owner?: string) => {
+    if (!owner) { decide(false); return; }
+    const mine = queue.current.filter(q => q.owner === owner);
+    if (!mine.length) return;
+    queue.current = queue.current.filter(q => q.owner !== owner);
+    for (const q of mine) q.resolve(false);
+    showNext();
+  };
   const { t } = useLang();
   const title = {
     read: t("allowRead"),
@@ -61,7 +82,7 @@ export function useApproval() {
       </footer>
     </section>
   </div>;
-  return { ask, dialog, pending, dismiss: () => { if (pending.current) decide(false); } };
+  return { ask, dialog, pending, dismiss };
 }
 
 export const FileBrowser = memo(function FileBrowser({ root, revision, changes = [] }: { root: string; revision: number; changes?: FileChange[] }) {

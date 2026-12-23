@@ -117,7 +117,7 @@ export function KeysPage({ provider, onLimits }: { provider: Provider; onLimits:
     }).catch(() => setNotice("profileError"));
     void invoke<Record<number,string>>("profile_emails").then(found => {
       if (found) setEmails(found);
-    }).catch(() => {});
+    }).catch(() => setNotice("profileError"));
   }, []);
   useEffect(() => {
     if (profiles.length && !target && !provider.local) {
@@ -149,7 +149,7 @@ export function KeysPage({ provider, onLimits }: { provider: Provider; onLimits:
     try {
       await invoke("login_profile", { profile: target });
       setNotice("profileDone");
-      void invoke<Record<number,string>>("profile_emails").then(setEmails).catch(() => {});
+      void invoke<Record<number,string>>("profile_emails").then(setEmails).catch(() => setNotice("profileError"));
     } catch { setNotice("profileLoginError"); }
     finally { setPending(false); }
   };
@@ -424,12 +424,14 @@ export function LimitsPage({ provider, onAdd }: Props) {
   const { t } = useLang();
   const [labels, setLabels] = useState<Record<number,string>>({});
   const [accounts, setAccounts] = useState<number[]>([]);
+  const [labelsFailed, setLabelsFailed] = useState(false);
   useEffect(() => {
     if (!isTauri()) return;
     void Promise.all(["profile_names","profile_emails"].map(command =>
-      invoke<Record<number,string>>(command).catch(() => ({}))
+      invoke<Record<number,string>>(command).catch(() => { setLabelsFailed(true); return {}; })
     )).then(([names,emails])=>setLabels({...names,...emails}));
-    void invoke<number[]>("opencode_profiles").then(ids => { if (Array.isArray(ids)) setAccounts(ids); }).catch(() => {});
+    void invoke<number[]>("opencode_profiles").then(ids => { if (Array.isArray(ids)) setAccounts(ids); })
+      .catch(() => setLabelsFailed(true));
   }, []);
   const ids = [...new Set([...accounts, ...Object.keys(provider.usage).map(Number), ...(provider.local ? [provider.profile] : [])])];
   const largest = Math.max(1,...ids.map(i=>provider.usage[i]?.sent ?? 0));
@@ -440,6 +442,7 @@ export function LimitsPage({ provider, onAdd }: Props) {
   const ready = rows.filter(c => c.models?.some(m => available(c, m, now))).length;
   return <>
     <h3>{t("limits")}</h3>
+    {labelsFailed && <p className="sub">{t("profileError")}</p>}
     {!!ids.length && <section className="set-group pv-overview">
       <Activity usage={provider.usage}/>
       <section className="account-bars">

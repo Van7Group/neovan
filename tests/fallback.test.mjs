@@ -59,6 +59,44 @@ test("a limit pauses only that profile and model, the same model elsewhere still
   assert.equal(paused.until, until);
   assert.equal(paused.name, "m");
 });
+test("when every route is paused the earliest one is named, whoever it is", async () => {
+  const now = Date.now();
+  const candidates = [
+    { key: "1:a", label: "a", value: "a" },
+    { key: "2:b", label: "b", value: "b" },
+  ];
+  const limits = new Map([["1:a", now + 90_000], ["2:b", now + 30_000]]);
+  const paused = await withCandidates(candidates, limits, no, async () => assert.fail());
+  assert.equal(paused.name, "b");
+  assert.equal(paused.until, now + 30_000);
+});
+test("parallel chats do not both take a route before its limit is recorded", async () => {
+  const limits = new Map();
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const first = withFallback(["a", "b"], limits, no, async model => {
+    if (model === "a") { await gate; return 429; }
+    return "ok";
+  });
+  // The first attempt is in flight: a second chat must see "a" as held and go to "b".
+  const seen = [];
+  const second = await withFallback(["a", "b"], limits, no, async model => { seen.push(model); return "ok"; });
+  assert.equal(second, "ok");
+  assert.deepEqual(seen, ["b"]);
+  release();
+  assert.equal(await first, "ok");
+  // The limit is recorded for real, the successful route's hold is cleared.
+  assert.ok(limits.get("a") > Date.now());
+  assert.ok(!(limits.get("b") > Date.now()));
+});
+test("every attempt is reported to the recorder with its own candidate", async () => {
+  const attempts = [];
+  const result = await withCandidates(profileCandidates(["m"], [1, 2]), new Map(), no,
+    async ({ profile }) => profile === 1 ? 429 : "ok",
+    (candidate, outcome) => attempts.push([candidate.key, outcome]));
+  assert.equal(result, "ok");
+  assert.deepEqual(attempts, [["1:m", 429], ["2:m", "ok"]]);
+});
 test("spare models are free, spread over providers and never paid", () => {
   const m = (id, free = true, ready = 1) => ({ id, name: id, ready, free });
   const list = [m("opencode/muse-ember-1.1-free"), m("opencode/deepseek-v4.1-flash-1214-free"), m("openrouter/openai/gpt-6", false), m("openrouter/x/y:free"),

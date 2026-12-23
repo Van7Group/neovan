@@ -51,6 +51,32 @@ test("plain text examples and malformed requests never invoke tools", async () =
     assert.deepEqual((await scenario([text])).calls, []);
   }
 });
+test("a limit pause waits and retries the same step, bounded retries return the pause", async () => {
+  const pause = { name: "m", until: Date.now() + 1000, estimated: false, free: true, clientHint: false };
+  let calls = 0, waits = 0, text = "";
+  const base = {
+    history: [{ role: "system" as const, content: "t" }], build: true, ru: false,
+    stopped: () => false, display: (v: string) => { text = v; },
+    approve: async () => true, perform: async () => null,
+  };
+  const outcome = await runAgent({
+    ...base,
+    wait: async o => { waits++; assert.equal(o, pause); return true; },
+    request: async emit => { calls++; if (calls < 3) return pause; emit("Done"); return "ok"; },
+  });
+  assert.equal(outcome, "ok");
+  assert.equal(calls, 3);
+  assert.equal(waits, 2);
+  assert.match(text, /Done/);
+  let calls2 = 0;
+  const exhausted = await runAgent({
+    ...base, display: () => {},
+    wait: async () => true,
+    request: async () => { calls2++; return pause; },
+  });
+  assert.equal(exhausted, pause);
+  assert.equal(calls2, 25);
+});
 test("ambiguous edits fail closed and repeated calls terminate", async () => {
   assert.deepEqual((await scenario([{...edit, find:"i"}])).calls, ["read"]);
   assert.match((await scenario(Array(17).fill(read))).text, /16-step/);

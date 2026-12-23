@@ -1,4 +1,4 @@
-import { httpFetch, loadKeys, pickKeyIndex, saveKeys, type KeyRecord, type ModelPause } from "./keys";
+import { advanceKeyPtr, httpFetch, loadKeys, pickKeyIndex, saveKeys, type KeyRecord, type ModelPause } from "./keys";
 import {
   available, catalogURL, effortOptions, PROVIDERS, type ProviderId, readCatalog, readRate, modelPause, sourceName,
   type Connection, type ListedModel,
@@ -84,7 +84,7 @@ export class ProviderStore {
   private queue = new Set<string>();
   private running = 0;
   private sessions = new Map<string, string>();
-  private active?: { id: string; controller: AbortController };
+  private active = new Map<string, { id: string; controller: AbortController }>();
 
   snapshot = () => this.state;
   subscribe = (listener: Listener) => {
@@ -121,16 +121,17 @@ export class ProviderStore {
 
   remove(id: string) {
     this.queue.delete(id);
-    if (this.active?.id === id) this.cancel();
+    for (const [sid, entry] of this.active) if (entry.id === id) this.cancel(sid);
     this.commit(this.state.connections.filter(c => c.record.id !== id), true);
   }
 
-  cancel() {
-    this.active?.controller.abort(USER_STOP);
+  cancel(sid?: string) {
+    if (sid) this.active.get(sid)?.controller.abort(USER_STOP);
+    else for (const entry of this.active.values()) entry.controller.abort(USER_STOP);
   }
 
-  // Backwards-compatible name used by the stop button in App.
-  stopChat() { this.cancel(); }
+  // Stop one chat by its session id; without an id, stop them all.
+  stopChat(sid?: string) { this.cancel(sid); }
 
   refresh(id?: string) {
     for (const c of this.state.connections) {
@@ -196,71 +197,97 @@ export class ProviderStore {
   }
 
   async chat(sid: string, value: string, keyId: string, history: ChatMessage[], onText: (text: string) => void, firstStep = true, variant = "Auto"): Promise<Outcome> {
-    if (this.active) return "unavailable";
+    if (this.active.has(sid)) return "unavailable";
     const session = this.sessions.get(sid) ?? crypto.randomUUID();
     this.sessions.set(sid, session);
     const list = this.state.connections.filter(c => !keyId || c.record.id === keyId);
     const now = Date.now();
     const paused = modelPause(list, value, now);
     if (paused) return paused;
-    const idx = pickKeyIndex(list.map(c =>
-      !!c.models?.some(m => m.value === value && available(c, m, now))));
-    if (idx < 0) return "unavailable";
-    const { record, models } = list[idx];
-    const m = models?.find(x => x.value === value);
-    if (!m?.route) return "unavailable";
-    const { id } = record;
-    const { protocol, base, output } = m.route;
-    const effort = variant !== "Auto" && effortOptions(m).includes(variant) ? variant.toLowerCase() : undefined;
-    const req = buildRequest(protocol, m.id, history, output, effort, record.provider === "openrouter");
-    const headers: Record<string, string> = { ...req.headers, Authorization: "Bearer " + record.secret };
-    if ((record.provider ?? "opencode") === "opencode") headers["x-opencode-session"] = session;
+    const eligible = list.map(c => !!c.models?.some(m => m.value === value && available(c, m, now)));
+    const start = pickKeyIndex(eligible);
+    if (start < 0) return "unavailable";
+    // Round-robin order from the picked key on: when a key answers with a limit
+    // (429), a refusal (401/403) or a server error before any reply text, the
+    // same turn continues on the next ready key instead of ending there. A
+    // route-wide client restriction is not per-key, so it never rotates.
+    const order = eligible.flatMap((ready, i) => ready ? [i] : [])
+      .sort((a, b) => ((a - start + list.length) % list.length) - ((b - start + list.length) % list.length));
     const controller = new AbortController();
     const { signal } = controller;
-    this.active = { id, controller };
     const timeout = setTimeout(() => controller.abort(), 10 * MINUTE);
-    let res: Response | undefined;
+    let counted = false;
+    let bestLimit: ModelPause | undefined;
+    let lastStatus = 0;
     try {
-      res = await httpFetch(base + req.path, {
-        method: "POST",
-        headers,
-        body: JSON.stringify(req.body),
-        signal,
-      }, record.provider);
-      if (signal.aborted) {
-        void res.body?.cancel().catch(() => {});
-        signal.throwIfAborted();
-      }
-      if (res.ok) {
-        const usage = await readReply(protocol, res, text => {
-          // A buffered event can arrive after the user stops the stream.
+      for (const idx of order) {
+        if (signal.aborted) break;
+        const { record, models } = list[idx];
+        const m = models?.find(x => x.value === value);
+        if (!m?.route) continue;
+        const { id } = record;
+        const { protocol, base, output } = m.route;
+        const effort = variant !== "Auto" && effortOptions(m).includes(variant) ? variant.toLowerCase() : undefined;
+        const req = buildRequest(protocol, m.id, history, output, effort, record.provider === "openrouter");
+        const headers: Record<string, string> = { ...req.headers, Authorization: "Bearer " + record.secret };
+        if ((record.provider ?? "opencode") === "opencode") headers["x-opencode-session"] = session;
+        this.active.set(sid, { id, controller });
+        const stepFirst = firstStep && !counted;
+        let res: Response | undefined;
+        try {
+          res = await httpFetch(base + req.path, {
+            method: "POST",
+            headers,
+            body: JSON.stringify(req.body),
+            signal,
+          }, record.provider);
+          if (signal.aborted) {
+            void res.body?.cancel().catch(() => {});
+            signal.throwIfAborted();
+          }
+          if (res.ok) {
+            const usage = await readReply(protocol, res, text => {
+              // A buffered event can arrive after the user stops the stream.
+              signal.throwIfAborted();
+              onText(text);
+            });
+            signal.throwIfAborted();
+            this.patch(id, c => ({ record: finish(c.record, m, stepFirst, res, usage) }));
+            advanceKeyPtr(idx);
+            return "ok";
+          }
+          const failure = await providerError(res, Date.now(), signal);
           signal.throwIfAborted();
-          onText(text);
-        });
-        signal.throwIfAborted();
-        this.patch(id, c => ({ record: finish(c.record, m, firstStep, res, usage) }));
-        return "ok";
+          const limit = failure.until === undefined ? undefined : {
+            name: m.name + " (" + sourceName(m) + ")", until: failure.until,
+            estimated: !!failure.estimated, free: failure.reason === "free", clientHint: failure.reason === "client",
+          };
+          this.patch(id, c => ({ record: finish(c.record, m, stepFirst, res, undefined, limit) }));
+          counted = true;
+          lastStatus = res.status;
+          if (limit && (!bestLimit || limit.until < bestLimit.until)) bestLimit = limit;
+          const rotate = failure.reason !== "client" &&
+            (res.status === 429 || res.status === 401 || res.status === 403 || res.status >= 500);
+          if (!rotate) {
+            advanceKeyPtr(idx);
+            return limit ?? res.status;
+          }
+        } catch {
+          if (signal.reason === USER_STOP) {
+            // Count the attempt but don't mark the provider unavailable or failed.
+            this.patch(id, c => ({ record: countAttempt(c.record, stepFirst) }));
+            return "cancelled";
+          }
+          this.patch(id, c => ({ record: finish(c.record, m, stepFirst, res) }));
+          // Never replay a turn after an ambiguous disconnect or a partial reply.
+          return "interrupted";
+        }
       }
-      const failure = await providerError(res, Date.now(), signal);
-      signal.throwIfAborted();
-      const limit = failure.until === undefined ? undefined : {
-        name: m.name + " (" + sourceName(m) + ")", until: failure.until,
-        estimated: !!failure.estimated, free: failure.reason === "free", clientHint: failure.reason === "client",
-      };
-      this.patch(id, c => ({ record: finish(c.record, m, firstStep, res, undefined, limit) }));
-      return limit ?? res.status;
-    } catch {
-      if (signal.reason === USER_STOP) {
-        // Count the attempt but don't mark the provider unavailable or failed.
-        this.patch(id, c => ({ record: countAttempt(c.record, firstStep) }));
-        return "cancelled";
-      }
-      this.patch(id, c => ({ record: finish(c.record, m, firstStep, res) }));
-      // Never replay a turn after an ambiguous disconnect or a partial reply.
-      return "interrupted";
+      if (signal.reason === USER_STOP) return "cancelled";
+      return bestLimit ?? (lastStatus || "unavailable");
     } finally {
       clearTimeout(timeout);
-      this.active = undefined;
+      if (this.active.get(sid)?.controller === controller) this.active.delete(sid);
     }
   }
 }

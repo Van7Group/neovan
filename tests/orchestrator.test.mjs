@@ -166,10 +166,11 @@ test("rank ready models, keep manual fallback, leave catalog order intact", () =
   assert.deepEqual(teamModels([a,{...b,ready:0}],a,undefined,{lead:"m",worker:"gone"}), {lead:a,worker:a});
 });
 
-test("broad edits and oversized tasks stay with the reviewing lead", async () => {
-  const s = scenario({...planned([edit("wide",["a.ts","b.ts"]),edit("one",["a.ts"]),{title:"big",task:"x".repeat(501)}]), simpleJobs:true});
+test("broad, multi-file and long edit jobs go to workers, not the lead", async () => {
+  const s = scenario({...planned([edit("wide",["a.ts","b.ts"]),edit("one",["a.ts"]),{title:"big",task:"x".repeat(501)}])});
   assert.equal(await s.run,"ok");
-  assert.deepEqual(s.calls.map(c=>c[1]),["one"]);
+  assert.deepEqual(s.calls.map(c=>c[1]).sort(),["big","one","wide"]);
+  assert.deepEqual(s.states.at(-1).jobs.map(j=>j.status),["done","done","done"]);
 });
 
 import plugin, { compact } from "../src-tauri/src/context.mjs";

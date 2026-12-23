@@ -66,7 +66,7 @@ export function useUpdates(lang: Lang, working: boolean) {
   const { version, phase, percent } = notice;
   const mb = (n: number) => (n / 1_000_000).toLocaleString(lang, { maximumFractionDigits: 1 });
   const size = notice.bytes ? ", " + mb(notice.bytes) + (notice.total ? " / " + mb(notice.total) : "")
-    + (lang === "ru" ? " МБ" : " MB") : "";
+    + (lang === "ru" || lang === "uk" ? " МБ" : " MB") : "";
   const desktop = isTauri();
   const offer = phase === "ready" || phase === "available" || phase === "failed";
   const message = {

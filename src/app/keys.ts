@@ -72,6 +72,13 @@ export function maskKey(secret: string): string {
   return secret.length > 8 ? "…" + secret.slice(-4) : "••••";
 }
 
+/** Remember which key a request actually used, so the next one starts after it. */
+export function advanceKeyPtr(index: number) {
+  try {
+    localStorage.setItem(PTR_KEY, String(index + 1));
+  } catch { /* storage unavailable */ }
+}
+
 /** Next usable key index in a round-robin scan, or -1 when none is ready. */
 export function pickKeyIndex(eligible: boolean[]): number {
   let ptr = 0;
@@ -82,9 +89,7 @@ export function pickKeyIndex(eligible: boolean[]): number {
   for (let n = 0; n < eligible.length; n++) {
     const i = (ptr + n) % eligible.length;
     if (eligible[i]) {
-      try {
-        localStorage.setItem(PTR_KEY, String(i + 1));
-      } catch { /* storage unavailable */ }
+      advanceKeyPtr(i);
       return i;
     }
   }

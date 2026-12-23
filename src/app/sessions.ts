@@ -2,6 +2,7 @@ import type { Block, ProjectItem } from "../types";
 import { MAX_JOBS, type Job, type Progress } from "./orchestrator.ts";
 import { readQuotes, type Quote } from "./quotes.ts";
 import { readChanges } from "./diff.ts";
+import { readImages } from "./attachments.ts";
 
 export const SESSION_KEY = "neovan-sessions-v1";
 
@@ -51,7 +52,8 @@ export function restoreWorkspace(raw: string | null): Workspace {
             blocks.push("changes" in m ? { ...m, changes: readChanges(m.changes) } : m);
           } else if (m.type === "user") {
             const refs = readQuotes(m.quotes);
-            if (refs.length || m.text) blocks.push({ type: "user", text: m.text, ...(refs.length && { quotes: refs }) });
+            const images = readImages(m.images);
+            if (refs.length || m.text || images) blocks.push({ type: "user", text: m.text, ...(refs.length && { quotes: refs }), ...(images && { images }) });
           }
         }
         if (!blocks.length && !draft && !quotes.length && samples.get(s.id) === s.title) continue;

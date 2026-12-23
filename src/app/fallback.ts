@@ -14,8 +14,11 @@ export function limitedUntil(outcome: Outcome, now = Date.now()): number | undef
 export interface Candidate<T> { key: string; label: string; value: T }
 
 // Try candidates in order and skip those still paused. Any result other than a limit is final.
+// A candidate is provisionally paused while its attempt runs, so parallel chats
+// sharing this map cannot all check the same free route before anyone records a limit.
 export async function withCandidates<T>(candidates: Candidate<T>[], limits: Limits, stopped: () => boolean,
-  attempt: (value: T, retry: boolean) => Promise<Outcome>): Promise<Outcome> {
+  attempt: (value: T, retry: boolean) => Promise<Outcome>,
+  onAttempt?: (candidate: Candidate<T>, outcome: Outcome) => void): Promise<Outcome> {
   let last: Outcome | undefined;
   let tried = false;
   const seen = new Set<string>();
@@ -23,17 +26,33 @@ export async function withCandidates<T>(candidates: Candidate<T>[], limits: Limi
   for (const candidate of order) {
     if (stopped()) return "cancelled";
     if ((limits.get(candidate.key) ?? 0) > Date.now()) continue;
-    const outcome = await attempt(candidate.value, tried);
+    const held = Date.now() + 60 * 60_000;
+    limits.set(candidate.key, held);
+    let outcome: Outcome;
+    try {
+      outcome = await attempt(candidate.value, tried);
+    } catch (error) {
+      if (limits.get(candidate.key) === held) limits.delete(candidate.key);
+      throw error;
+    }
     tried = true;
+    onAttempt?.(candidate, outcome);
     const until = limitedUntil(outcome);
-    if (until === undefined) return outcome;
+    if (until === undefined) {
+      if (limits.get(candidate.key) === held) limits.delete(candidate.key);
+      return outcome;
+    }
     limits.set(candidate.key, until);
     last = outcome;
   }
-  // Everything is paused. Report the moment the first route comes back.
+  // Everything is paused. Report the moment the first route comes back, by its own name.
   if (!order.length) return 429;
-  const until = Math.min(...order.map(c => limits.get(c.key) ?? Infinity));
-  return Number.isFinite(until) ? { name: order[0].label, until, free: true } : last ?? 429;
+  const next = order.reduce((best, c) => {
+    const until = limits.get(c.key) ?? Infinity;
+    return until < (limits.get(best.key) ?? Infinity) ? c : best;
+  });
+  const until = limits.get(next.key) ?? Infinity;
+  return Number.isFinite(until) ? { name: next.label, until, free: true } : last ?? 429;
 }
 
 export function withFallback(models: string[], limits: Limits, stopped: () => boolean,

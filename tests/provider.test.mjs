@@ -127,7 +127,30 @@ test("deletion while catalog is in flight never restores an old key", async () =
   assert.equal(JSON.parse(memory.get(saved)).length,1);
 });
 
-test("ordinary 429 leaves six other keys available without replaying the message", async () => {
+test("429 on one key rotates the same turn to the next key", async () => {
+  const seen = [];
+  globalThis.fetch = async (url, init) => {
+    if (url === CATALOG) return Response.json(catalog);
+    const auth = init.headers.Authorization;
+    seen.push(auth);
+    if (auth === "Bearer fixture-0") {
+      return Response.json({error:{code:"RateLimit.FreeUsageLimitError"}},{status:429});
+    }
+    return reply();
+  };
+  for (let i=0;i<7;i++) store.add("fixture-" + i);
+  await wait();
+  const value = rows()[0].models[0].value;
+  assert.equal(await store.chat("s",value,"",[],()=>{}),"ok");
+  assert.deepEqual(seen,["Bearer fixture-0","Bearer fixture-1"]);
+  assert.equal(rows()[0].record.limited,1);
+  assert.equal(rows()[0].record.messages,1);
+  assert.equal(rows()[1].record.successes,1);
+  assert.equal(rows()[1].record.messages ?? 0,0);
+  assert.deepEqual(chatModels(rows(),Date.now()).map(m=>m.ready),[6,7]);
+});
+
+test("429 on every key ends with the earliest limit, one attempt per key", async () => {
   let posts = 0;
   globalThis.fetch = async url => {
     if (url === CATALOG) return Response.json(catalog);
@@ -140,12 +163,12 @@ test("ordinary 429 leaves six other keys available without replaying the message
   const result = await store.chat("s",value,"",[],()=>{});
   assert.equal(result.free,true);
   assert.equal(result.clientHint,false);
-  assert.equal(posts,1);
-  assert.deepEqual(chatModels(rows(),Date.now()).map(m=>m.ready),[6,7]);
-  assert.equal(chatModels([rows()[0]],Date.now())[0].pause.until,result.until);
+  assert.equal(posts,7);
+  assert.deepEqual(chatModels(rows(),Date.now()).map(m=>m.ready),[0,7]);
+  assert.ok(chatModels([rows()[0]],Date.now())[0].pause.until <= result.until);
 });
 
-for (const status of [401,403,503]) test("single attempt on HTTP " + status, async () => {
+for (const status of [401,403,503]) test("rotates through every key on HTTP " + status + ", then returns it", async () => {
   let posts = 0;
   globalThis.fetch = async url => {
     if (url === CATALOG) return Response.json(catalog);
@@ -155,7 +178,7 @@ for (const status of [401,403,503]) test("single attempt on HTTP " + status, asy
   for (let i=0;i<7;i++) store.add("fixture-" + i);
   await wait();
   assert.equal(await store.chat("s",rows()[0].models[0].value,"",[],()=>{}),status);
-  assert.equal(posts,1);
+  assert.equal(posts,7);
   assert.equal(rows()[0].record.disabled,status===401);
   assert.equal(rows()[0].record.cooldownUntil > Date.now(),status===503);
 });
@@ -225,6 +248,25 @@ test("stopping before headers doesn't trigger a retry, a cooldown or a duplicate
   assert.equal(record.failures ?? 0, 0);
   assert.equal(record.successes ?? 0, 0);
   assert.equal(await store.chat("s", value, id, [], () => {}), "ok");
+  assert.equal(calls, 2);
+});
+
+test("two chats run at once and stopping one leaves the other alone", async () => {
+  let calls = 0;
+  globalThis.fetch = async (url, init) => {
+    if (url === CATALOG) return Response.json(catalog);
+    if (++calls > 1) return reply();
+    return new Promise((_, reject) => {
+      init.signal.addEventListener("abort", () => reject(init.signal.reason), { once: true });
+    });
+  };
+  store.add("first"); store.add("second"); await wait();
+  const value = rows()[0].models[0].value;
+  const pendingA = store.chat("a", value, "", [], () => {});
+  assert.equal(await store.chat("b", value, "", [], () => {}), "ok");
+  assert.equal(await store.chat("a", value, "", [], () => {}), "unavailable");
+  store.stopChat("a");
+  assert.equal(await pendingA, "cancelled");
   assert.equal(calls, 2);
 });
 

@@ -10,7 +10,6 @@ type MenuView = "actions" | "clear" | "delete";
 export default function SessionHeader({
   project,
   title,
-  onReturn,
   working,
   meters,
   panelOpen,
@@ -22,7 +21,6 @@ export default function SessionHeader({
 }: {
   project: ProjectItem;
   title: string;
-  onReturn?: () => void;
   working: boolean;
   meters: MeterProps;
   panelOpen: boolean;
@@ -100,11 +98,9 @@ export default function SessionHeader({
           aria-label={t("renameSession")}
         />
       ) : (
-        onReturn ? <button type="button" className="crumb-title" title={t("backToChat")}
-          aria-label={t("backToChat") + " " + title} onClick={onReturn}>{title}</button>
-          : <span className="crumb-title" title={title}>{title}</span>
+        <span className="crumb-title" title={title}>{title}</span>
       )}
-      {!editing && !onReturn && (
+      {!editing && (
         <div className="head-menu-wrap" onBlur={event => {
           if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setMenu(null);
         }}>

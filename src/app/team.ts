@@ -2,7 +2,21 @@ import type { Approval } from "./agent";
 import { localChat, stopLocal } from "./localOpenCode";
 import { orchestrate, workerPrompt, type Job, type Progress } from "./orchestrator";
 import type { ChatMessage } from "./protocols";
-import { profileCandidates, rotationOrder, workerStart, withCandidates, type Limits } from "./fallback";
+import { limitedUntil, profileCandidates, rotationOrder, workerStart, withCandidates, type Limits } from "./fallback";
+import type { Outcome } from "./providerStore";
+
+// Continuous runs wait out one pause at a time (polling so Stop stays instant),
+// then the unfinished jobs continue on whichever profile or model is free.
+export async function waitForLimit(outcome: Outcome, stopped: () => boolean): Promise<boolean> {
+  const until = limitedUntil(outcome);
+  if (until === undefined) return false;
+  const deadline = Math.min(until, Date.now() + 2 * 60 * 60_000);
+  while (Date.now() < deadline) {
+    if (stopped()) return false;
+    await new Promise(resolve => setTimeout(resolve, 1000));
+  }
+  return !stopped();
+}
 import { changeLog, relative, type FileChange } from "./diff";
 
 interface Team {
@@ -17,6 +31,10 @@ interface Team {
   // Other existing OpenCode profiles to rotate to at a limit. Defaults to the selected one only.
   profiles?: number[];
   history: ChatMessage[];
+  // Native lead slot (1..LEAD_SLOTS) held by this run, so parallel chats keep theirs.
+  slot?: number;
+  // Every attempt is counted against the profile that actually ran it.
+  record?: (profile: number, model: string, outcome: import("./providerStore").Outcome) => void;
   stopped: () => boolean;
   progress: (state: Progress) => void;
   display: (text: string) => void;
@@ -37,7 +55,9 @@ export async function runTeam(o: Team) {
     if (aborted) return;
     aborted = true;
     o.dismiss();
-    stopLocal();
+    // Only this run's pools: its lead slot and the worker slots it owns exclusively.
+    stopLocal(undefined, o.slot);
+    for (let n = 1; n <= 6; n++) stopLocal(n);
   };
   // Both workers can request a read at once. Each dialog belongs to one live request.
   const all = changeLog(o.root);
@@ -80,10 +100,12 @@ export async function runTeam(o: Team) {
   const rotation = rotationOrder(o.profile, o.profiles ?? []);
   const lead = (attempt: (model: string, retry: boolean, profile: number) => ReturnType<typeof localChat>) =>
     withCandidates(profileCandidates([o.model, ...o.spare], rotation), o.limits, stopped,
-      ({ model, profile }, retry) => attempt(model, retry, profile));
+      ({ model, profile }, retry) => attempt(model, retry, profile),
+      ({ value: { model, profile } }, outcome) => o.record?.(profile, model, outcome));
   try {
     return await orchestrate({
-      simpleJobs: true, resume: o.resume,
+      resume: o.resume, maxRounds: 24,
+      wait: outcome => waitForLimit(outcome, stopped),
       request: o.history[o.history.length - 1].content,
       stopped: o.stopped, progress: o.progress, cancel,
       plan: async prompt => {
@@ -114,11 +136,11 @@ export async function runTeam(o: Team) {
               if (tool.ok) log += (log && !log.endsWith("\n") ? "\n" : "") + "✓ " + relative(o.root, tool.name) + "\n";
               update({ log: log.slice(-8000), ...(changes && { changes }) });
             }), slot);
-        });
+        }, ({ value: { model, profile } }, attemptOutcome) => o.record?.(profile, model, attemptOutcome));
         return { outcome, text };
       },
       review: prompt => lead((model, retry, profile) => localChat(model, turn(context + again(retry) + prompt), o.display, stopped, profile, "",
-        project(0, "Orchestrator", model))),
+        project(0, "Orchestrator", model), undefined, undefined, o.slot)),
     });
   } finally { o.dismiss(); }
 }

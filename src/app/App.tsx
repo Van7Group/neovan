@@ -1,7 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { isTauri } from "./updates";
-import { type EngineStage, localChat, stopLocal } from "./localOpenCode";
-import { runTeam } from "./team";
+import { type EngineStage, forgetCursor, LEAD_SLOTS, localChat, stopLocal, SUGGESTION_SLOT } from "./localOpenCode";
+import { runTeam, waitForLimit } from "./team";
+import { decideMode } from "./automode";
+import { imageDataUrl, toImagePart } from "./attachments";
+import type { ImagePart } from "./protocols";
 import { useRunLabels } from "../components/chat/RunCard";
 import { SessionMeters } from "../components/layout/SessionMeters";
 import { ChangeList } from "../components/chat/Changes";
@@ -17,8 +20,7 @@ import MessageList from "../components/chat/MessageList";
 import Composer from "../components/chat/Composer";
 import SettingsDialog, { type PageId } from "../components/settings/SettingsDialog";
 import { effortOptions } from "./provider";
-import { profileCandidates, rotationOrder, withCandidates } from "./fallback";
-import { agents } from "../data/mock";
+import { limitedUntil, profileCandidates, rotationOrder, withCandidates } from "./fallback";
 import { DEFAULT_THEME_ID, THEMES } from "../themes/themes";
 import { useUpdates } from "./useUpdates";
 import "./workspace.css";
@@ -38,6 +40,17 @@ const MOTION_KEY = "neovan-motion";
 function loadBool(key: string, fallback: boolean): boolean {
   const v = localStorage.getItem(key);
   return v === null ? fallback : v === "1";
+}
+
+function cleanSuggestion(raw: string): string {
+  const line = raw.split(/\r?\n/).map(s => s.trim()).find(Boolean) ?? "";
+  return line
+    .replace(/^(suggestion|подсказка|next message|следующее сообщение)\s*:\s*/i, "")
+    .replace(/^["'«»„“”`]+|["'«»„“”`]+$/g, "")
+    .replace(/^[-*]\s+/, "")
+    .trim()
+    .slice(0, 160)
+    .trim();
 }
 
 interface PaletteCommand {
@@ -136,13 +149,34 @@ function Shell() {
   const [activeProjectId, setActiveProjectId] = useState(initial.activeProjectId);
   const [activeSessionId, setSessionId] = useState(initial.activeSessionId);
   const [agentView, setAgentView] = useState<{ run: string; index: number }>();
+  const [suggestions, setSuggestions] = useState<Record<string, string>>({});
+  const suggestionEpoch = useRef(new Map<string, number>());
+  // A local hint request is still running on the reserved suggestion pool.
+  const suggestionLive = useRef(false);
+  const clearSuggestion = (sid: string) => {
+    if (suggestionLive.current) {
+      suggestionLive.current = false;
+      stopLocal(undefined, SUGGESTION_SLOT);
+    }
+    suggestionEpoch.current.set(sid, (suggestionEpoch.current.get(sid) ?? 0) + 1);
+    setSuggestions(prev => {
+      if (!(sid in prev)) return prev;
+      const next = { ...prev };
+      delete next[sid];
+      return next;
+    });
+  };
   // Selecting a parent also leaves its agent when the session ID stays the same.
   const selectChat = (id: string) => {
+    clearSuggestion(activeSessionId);
+    clearSuggestion(id);
     setSessionId(id);
     setAgentView(undefined);
   };
   const [blocksBySession, setBlocksBySession] = useState(initial.blocksBySession);
   const [drafts, setDrafts] = useState(initial.drafts);
+  const draftsRef = useRef(drafts);
+  draftsRef.current = drafts;
   const [quoteDrafts, setQuoteDrafts] = useState(initial.quoteDrafts ?? {});
   const focusQuote = useRef("");
   const updateQuotes = (quotes: Quote[], sid = activeSessionId) => setQuoteDrafts(prev => {
@@ -163,7 +197,13 @@ function Shell() {
   const [folderError, setFolderError] = useState("");
   const [revision, setRevision] = useState(0);
   const picking = useRef(false);
-  const stopped = useRef(false);
+  // Work state is per chat: several chats may generate at once (up to LEAD_SLOTS
+  // native lead pools, one Orchestrator run), each stops only itself.
+  const stoppedSessions = useRef(new Set<string>());
+  const workingRef = useRef(new Set<string>());
+  const leadSlots = useRef(new Map<string, number>());
+  const teamSessions = useRef(new Set<string>());
+  const teamRunning = useRef(0);
   const approval = useApproval();
   const createProject = (name: string, sid: string = crypto.randomUUID(), root?: string) => {
     const id = crypto.randomUUID();
@@ -180,9 +220,10 @@ function Shell() {
   };
   const pickFolder = async (target?: string) => {
     if (picking.current) return;
-    if (target && workingSession.current) {
+    const busyProject = target ? projects.find(p => p.id === target) : undefined;
+    if (busyProject?.sessions.some(s => workingRef.current.has(s.id))) {
       setSettingsPage(null);
-      setFolderError(lang === "ru" ? "Сначала дождитесь завершения работы агента." : "Wait for the agent to finish first.");
+      setFolderError(t("folderWait"));
       return;
     }
     picking.current = true;
@@ -193,15 +234,16 @@ function Shell() {
       const project = projects.find(p => p.root === root);
       if (target) {
         const current = projects.find(p => p.id === target);
-        if (!current || workingSession.current) return;
+        if (!current || current.sessions.some(s => workingRef.current.has(s.id))) return;
         setSettingsPage(null);
         if (project && project.id !== target) {
-          setFolderError(lang === "ru" ? "Папка уже назначена проекту «" + project.name + "»." : "Folder already assigned to " + project.name + ".");
+          setFolderError(t("folderAssigned", { name: project.name }));
           return;
         }
         if (current.root !== root) {
           forgetFolder(current.root);
-          if (provider.local) stopLocal();
+          // This project's chats are idle (checked above); other chats keep running.
+          if (current.root) forgetCursor(scope => scope[3] === current.root);
           setProjects(ps => ps.map(p => p.id === target ? { ...p, root, sessions: p.sessions.map(s => ({ ...s, permission: undefined })) } : p));
         }
         openSession(current, current.id === activeProjectId ? activeSessionId : current.sessions[0].id);
@@ -219,6 +261,8 @@ function Shell() {
     finally { picking.current = false; }
   };
   const setDraft = (value: string) => {
+    // Any real input (typing, or Tab accepting the ghost hint) drops the hint.
+    clearSuggestion(activeSessionId);
     if (value && !activeProjectId) createProject(t("chats"), activeSessionId);
     setDrafts(previous => {
       const next = { ...previous };
@@ -227,7 +271,10 @@ function Shell() {
       return next;
     });
   };
-  const [selectedAgent, setAgent] = useState(agents[0]);
+  // Messages submitted while a chat works, sent in order when its reply ends.
+  const [queued, setQueued] = useState<Record<string, { text: string; historyText?: string; images?: ImagePart[]; quotes?: Quote[] }[]>>({});
+  const queuedRef = useRef(queued);
+  queuedRef.current = queued;
   const [runs, setRuns] = useState(initial.runs);
   const savedRuns = useRef(runs);
   const [archiveLimited, setArchiveLimited] = useState(false);
@@ -235,13 +282,14 @@ function Shell() {
   // An agent of a run opened as its own chat.
   const viewed = agentView && chatRuns.find(run => run.id === agentView.run)?.jobs[agentView.index];
   const openAgent = useCallback((run: string, index: number) => setAgentView({ run, index }), []);
-  const [working, setWorking] = useState(false);
+  const [workingSessions, setWorkingSessions] = useState<string[]>([]);
+  const working = workingSessions.length > 0;
   const provider = useProvider(working);
-  const [chatStage, setChatStage] = useState<EngineStage>();
+  const [stages, setStages] = useState<Record<string, EngineStage>>({});
+  const [starts, setStarts] = useState<Record<string, number>>({});
   const [effort, setVariant] = useState(() => localStorage.getItem("neovan-effort") ?? "Auto");
   const variant = effortOptions(provider.selected).includes(effort) ? effort : "Auto";
   useEffect(() => { localStorage.setItem("neovan-effort", effort); }, [effort]);
-  const [startedAt, setStartedAt] = useState(0);
   const [themeMode, setThemeMode] = useState<"system" | "light" | "dark">(() => {
     const saved = localStorage.getItem("neovan-theme-mode");
     if (saved === "dark" || saved === "light" || saved === "system") return saved;
@@ -263,9 +311,8 @@ function Shell() {
       return THEMES.find(theme => theme.id === saved)?.id ?? DEFAULT_THEME_ID;
     },
   );
-  const workingSession = useRef<string | null>(null);
   const updates = useUpdates(lang, working);
-  const connectionStage = provider.engineStage ?? (workingSession.current === activeSessionId ? chatStage : undefined);
+  const connectionStage = provider.engineStage ?? stages[activeSessionId];
 
   useEffect(() => {
     const save = () => {
@@ -332,8 +379,6 @@ function Shell() {
 
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0];
   const root = activeProject?.root;
-  const background = working && workingSession.current !== activeSessionId
-    ? projects.find(p => p.sessions.some(s => s.id === workingSession.current)) : undefined;
   const connected = !!root && granted.includes(root);
   const restoring = !!root && isTauri() && !connected && checkedRoot !== root;
   // Check only the visible project. A slow or disconnected drive must not block other chats.
@@ -349,9 +394,7 @@ function Shell() {
     });
     return () => { active = false; };
   }, [root, restoring]);
-  const agent = selectedAgent === "Orchestrator" && (!root || !provider.local) ? "Build" : selectedAgent;
-  const team = agent === "Orchestrator" ? provider.team : undefined;
-  // Access belongs to the chat and its folder. Changing the agent or model keeps it.
+  // Access belongs to the chat and its folder. Changing the model keeps it.
   const permissionScope = JSON.stringify([root, provider.local]);
   const saved = activeProject?.sessions.find(s => s.id === activeSessionId)?.permission;
   const access = saved?.scope === permissionScope && (saved.mode === "edits" || saved.mode === "autoaccept")
@@ -393,7 +436,7 @@ function Shell() {
   const meters = {
     provider, userTokens: counts.userTokens, tokens: counts.tokens,
     messages: (agentBlocks ?? blocks).length,
-    modelName: viewed ? viewed.model ?? t("agentsLabel") : team?.lead.name,
+    modelName: viewed ? viewed.model ?? t("agentsLabel") : provider.selected?.name,
     onLimits: () => setSettingsPage("limits"),
   };
   const setLastAssistantText = (sid: string, value: string) => {
@@ -413,35 +456,126 @@ function Shell() {
     return { ...m, [sid]: arr };
   });
 
+  // Ask the session model for a short next user message. Kept out of chat history.
+  const suggestNext = (sid: string, model: { id: string; value: string }, history: ChatMessage[], reply: string) => {
+    // A queued message already answers the turn; a hint would only burn a request.
+    if (queuedRef.current[sid]?.length || draftsRef.current[sid]) return;
+    clearSuggestion(sid);
+    const token = suggestionEpoch.current.get(sid);
+    const stopped = () => suggestionEpoch.current.get(sid) !== token;
+    const recent: ChatMessage[] = history
+      .filter(m => m.role !== "system")
+      .slice(-6)
+      .map(m => ({ role: m.role, content: m.content.slice(-2000) }));
+    if (reply.trim()) recent.push({ role: "assistant", content: reply.slice(-2000) });
+    const ask: ChatMessage[] = [
+      { role: "system", content: "Suggest the next message the user would likely send in this conversation. Reply with ONLY that short message (at most 12 words), in the same language as the conversation. No quotes, labels, or explanations." },
+      ...recent,
+      { role: "user", content: "Write only the suggested next user message." },
+    ];
+    let out = "";
+    const display = (value: string) => { if (!stopped()) out = value; };
+    const target = sid + ":suggestion";
+    const finish = (outcome: unknown) => {
+      if (!stopped()) suggestionLive.current = false;
+      if (outcome !== "ok" || stopped() || draftsRef.current[sid]) return;
+      const text = cleanSuggestion(out);
+      if (text) setSuggestions(prev => ({ ...prev, [sid]: text }));
+    };
+    if (provider.local) {
+      // Dedicated hint pool (slot, not a worker): workers reject project-less
+      // prompts, and chat slots must stay free for the next real message.
+      suggestionLive.current = true;
+      void localChat(model.id, ask, display, stopped, provider.profile, target, undefined, undefined, undefined, SUGGESTION_SLOT)
+        .then(finish)
+        .catch(() => { if (!stopped()) suggestionLive.current = false; });
+    } else {
+      void provider.store.chat(target, model.value, provider.keyId, ask, display, false, variant)
+        .then(finish)
+        .catch(() => {});
+    }
+  };
+
+  // Stop only this chat: its flag, its queued permission questions, its native pools.
+  const stopSession = (sid: string) => {
+    stoppedSessions.current.add(sid);
+    approval.dismiss(sid);
+    const slot = leadSlots.current.get(sid);
+    if (provider.local) {
+      stopLocal(undefined, slot);
+      if (teamSessions.current.has(sid)) for (let n = 1; n <= 6; n++) stopLocal(n);
+    }
+    provider.store.stopChat(sid);
+    provider.store.stopChat(sid + ":suggestion");
+  };
+
   // "resume" continues the last run of this chat under the same request and reply.
-  const send = (text: string, historyText?: string, resume?: TeamRun): boolean => {
-    if (workingSession.current || updates.installing || !provider.selected?.ready) return false;
+  // A message sent while this chat is working waits in its queue and goes out
+  // when the current reply ends (see the dequeue effect below).
+  const send = (text: string, historyText?: string, resume?: TeamRun, images?: ImagePart[], queuedQuotes?: Quote[]): boolean => {
+    const sid = activeSessionId;
+    if (workingRef.current.has(sid)) {
+      if (resume) return false;
+      setQueued(prev => ({ ...prev, [sid]: [...(prev[sid] ?? []),
+        { text, historyText, images, quotes: queuedQuotes ?? quoteDrafts[sid] }] }));
+      clearSuggestion(sid);
+      return true;
+    }
+    if (updates.installing || !provider.selected?.ready) return false;
     if (restoring) return false;
     if (root && !connected) { void pickFolder(activeProjectId); return false; }
-    stopped.current = false;
-    const sid = activeSessionId;
+    // No mode picker: the request itself decides plan-only, team, or plain chat.
+    const decided = resume ? "team" : decideMode(text);
+    const agent = decided === "plan" ? "Plan" : "Build";
+    const coordinatedRun = !!root && provider.local && decided === "team";
+    if (coordinatedRun && teamRunning.current > 0) { setFolderError(t("teamBusy")); return false; }
+    let slot: number | undefined;
+    if (provider.local) {
+      const used = new Set(leadSlots.current.values());
+      slot = Array.from({ length: LEAD_SLOTS }, (_, i) => i + 1).find(n => !used.has(n));
+      if (slot === undefined) { setFolderError(t("slotsBusy")); return false; }
+    }
+    stoppedSessions.current.delete(sid);
+    clearSuggestion(sid);
+    provider.store.stopChat(sid + ":suggestion");
     if (!activeProjectId) createProject(t("chats"), sid);
     // Name a new chat after its first request.
     const requestTitle = text.trim() || quoteDrafts[sid]?.find(q => q.comment.trim())?.comment.trim() || "";
     const title = requestTitle.split("\n")[0].replace(/^[#*\s]+/, "").slice(0, 60);
     if (title && !blocksBySession[sid]?.length) setProjects(ps => ps.map(p => ({ ...p, sessions: p.sessions.map(s =>
       s.id === sid && newTitles.includes(s.title) ? { ...s, title } : s) })));
-    workingSession.current = sid;
-    setStartedAt(Date.now());
-    const crew = resume ? provider.team : team;
-    const quotes = resume ? undefined : quoteDrafts[sid];
+    workingRef.current.add(sid);
+    setWorkingSessions(prev => prev.includes(sid) ? prev : [...prev, sid]);
+    if (slot !== undefined) leadSlots.current.set(sid, slot);
+    setStarts(prev => ({ ...prev, [sid]: Date.now() }));
+    const onStage = (stage?: EngineStage) => setStages(prev => {
+      const next = { ...prev };
+      if (stage) next[sid] = stage; else delete next[sid];
+      return next;
+    });
+    const teamCrew = decided === "team" ? provider.team : undefined;
+    // A saved lead choice wins; otherwise the chat model the user picked leads.
+    const crew = teamCrew ? {
+      lead: provider.teamChoice.lead ? teamCrew.lead : provider.selected ?? teamCrew.lead,
+      worker: teamCrew.worker,
+    } : undefined;
+    const quotes = resume ? undefined : queuedQuotes ?? quoteDrafts[sid];
     const earlier = resume ? (blocksBySession[sid] ?? []).slice(0, resume.at! - 1) : blocksBySession[sid] ?? [];
     const history: ChatMessage[] = [
       {
         role: "system",
-        content: t("systemPrompt", { agent }),
+        content: t("systemPrompt"),
       },
       ...earlier
         .filter((b): b is Extract<Block, { type: "user" } | { type: "assistant" }> =>
           b.type === "user" || b.type === "assistant",
         )
-        .map((b) => ({ role: b.type, content: b.type === "user" ? withQuotes(b.text, b.quotes) : b.text })),
-      { role: "user", content: withQuotes(historyText ?? text, quotes) },
+        .map((b) => {
+          const past = b.type === "user" ? b.images?.map(toImagePart).filter((image): image is ImagePart => !!image) : undefined;
+          return { role: b.type, content: b.type === "user" ? withQuotes(b.text, b.quotes) : b.text,
+            ...(past?.length && { images: past }) };
+        }),
+      { role: "user", content: withQuotes(historyText ?? text, quotes), ...(images?.length && { images }) },
     ];
     const priorChanges = resume ? (blocksBySession[sid]?.[resume.at!] as { changes?: FileChange[] } | undefined)?.changes ?? [] : [];
     if (resume) setLastAssistantText(sid, "");
@@ -449,16 +583,16 @@ function Shell() {
       ...m,
       [sid]: [
         ...(m[sid] ?? []),
-        { type: "user", text, ...(quotes?.length && { quotes }) },
+        { type: "user", text, ...(quotes?.length && { quotes }), ...(images?.length && { images: images.map(imageDataUrl) }) },
         { type: "assistant", text: "" },
       ],
     }));
-    setWorking(true);
 
     let textSoFar = "";
     const model = crew?.lead ?? provider.selected;
     let mode: PermissionMode = access;
-    const held = () => !!root && !stopped.current && grantedNow.current.includes(root);
+    const isStopped = () => stoppedSessions.current.has(sid);
+    const held = () => !!root && !isStopped() && grantedNow.current.includes(root);
     const always = (action: Approval) => () => {
       mode = action.kind === "run" ? "autoaccept" : "edits";
       chooseAccess(mode, sid);
@@ -466,39 +600,55 @@ function Shell() {
     const approve = (action: Approval) => {
       if (!root || !held()) return Promise.resolve(false);
       if (automatic(mode, agent, action, root)) return Promise.resolve(true);
-      return approval.ask(root, model.name, action, agent === "Build" ? always(action) : undefined);
+      return approval.ask(root, model.name, action, agent === "Build" ? always(action) : undefined, sid);
     };
     const log = root ? changeLog(root) : undefined;
     let step = 0;
     const request = (onText: (value: string) => void) =>
       provider.local ? withCandidates(
         profileCandidates([model.id, ...provider.spare], rotationOrder(provider.profile, provider.profiles)),
-        provider.limitsOf(), () => stopped.current,
-        ({ model: candidateModel, profile }) => localChat(candidateModel, history, onText, () => stopped.current, profile, sid, root ? {
+        provider.limitsOf(), isStopped,
+        ({ model: candidateModel, profile }) => localChat(candidateModel, history, onText, isStopped, profile, sid, root ? {
           root, mode: agent,
           approve,
-          close: approval.dismiss,
+          close: () => approval.dismiss(sid),
           refresh: () => setRevision(n => n + 1),
           done: ({ edit }) => { if (edit && log) setChanges(sid, log(edit.path, edit.before, edit.after)); },
-        } : undefined, undefined, setChatStage))
+        } : undefined, undefined, onStage, slot),
+        ({ value: { model: candidateModel, profile } }, outcome) => provider.recordLocal(candidateModel, outcome, profile))
         : provider.store.chat(sid, model.value, provider.keyId, history, onText, step++ === 0, variant);
     const display = (reply: string) => {
       textSoFar = reply;
       setLastAssistantText(sid, reply);
     };
-    const coordinated = root && provider.local && (!!resume || agent === "Orchestrator");
+    // Continuous plain chat (local profiles or direct keys): when every route
+    // is paused, wait for the earliest reset and ask again instead of ending.
+    const single = async () => {
+      let last: Awaited<ReturnType<typeof request>> = "localError";
+      for (let round = 0; round < 8; round++) {
+        step = 0;
+        last = await request(display);
+        if (limitedUntil(last) === undefined || isStopped()) return last;
+        if (round === 7 || !await waitForLimit(last, isStopped)) return isStopped() ? "cancelled" : last;
+      }
+      return last;
+    };
+    const coordinated = coordinatedRun;
+    if (coordinated) { teamRunning.current++; teamSessions.current.add(sid); }
     const run = coordinated ? resume ? { id: resume.id, sid, at: resume.at, startedAt: resume.startedAt, title: resume.title } : { id: crypto.randomUUID(), sid, at: (blocksBySession[sid]?.length ?? 0) + 1, startedAt: Date.now(), title: requestTitle.slice(0, 100) } : null;
     const task = coordinated ? runTeam({
       root, model: model.id, workerModel: crew?.worker.id ?? model.id, spare: provider.spare, limits: provider.limitsOf(), resume: resume?.jobs, profile: provider.profile, profiles: provider.profiles, history, display,
-      stopped: () => stopped.current,
+      slot, record: (attemptProfile, attemptModel, outcome) => provider.recordLocal(attemptModel, outcome, attemptProfile),
+      stopped: isStopped,
       progress: state => { if (run) setRuns(prev => recordRun(prev, { ...run, ...state })); },
-      approve: (name, action) => approval.ask(root, name, action, always(action)),
+      approve: (name, action) => approval.ask(root, name, action, always(action), sid),
       automatic: action => held() && automatic(mode, "Build", action, root),
       changes: files => setChanges(sid, [...priorChanges.filter(old => !files.some(f => f.path === old.path)), ...files]),
-      dismiss: approval.dismiss, refresh: () => setRevision(n => n + 1),
+      dismiss: () => approval.dismiss(sid), refresh: () => setRevision(n => n + 1),
     }) : root && !provider.local ? runAgent({
       history, request, display, build: agent === "Build", ru: lang === "ru",
-      stopped: () => stopped.current,
+      stopped: isStopped,
+      wait: outcome => waitForLimit(outcome, isStopped),
       approve,
       perform: async action => {
         const output = await invoke<string | null>("project_action", { root, action });
@@ -506,19 +656,20 @@ function Shell() {
         if (action.tool === "write" || action.tool === "run") setRevision(n => n + 1);
         return output;
       },
-    }) : request(display);
+    }) : single();
+    let suggestAfter = false;
     void task.then(result => {
-      if (provider.local) provider.recordLocal(model.name, result);
       if (result === "ok") {
+        suggestAfter = !isStopped();
         if (!textSoFar) setLastAssistantText(sid, t("emptyResponse"));
       } else if (result === "interrupted") {
         setLastAssistantText(sid, [textSoFar, t("interruptedReply")].filter(Boolean).join("\n\n"));
       } else if (result === "cancelled") {
-        setLastAssistantText(sid, [textSoFar, stopped.current || provider.local ? t("stoppedReply") : t("interruptedReply")].filter(Boolean).join("\n\n"));
+        setLastAssistantText(sid, [textSoFar, isStopped() || provider.local ? t("stoppedReply") : t("interruptedReply")].filter(Boolean).join("\n\n"));
       } else {
         const message = typeof result === "object"
           ? t(result.clientHint ? "clientLimit" : result.free ? "freeLimit" : "rateLimited") + " " + t(result.estimated ? "localPause" : "retryTime", {
-            time: new Date(result.until).toLocaleString(lang === "ru" ? "ru-RU" : "en-US"),
+            time: new Date(result.until).toLocaleString(lang),
           }) + (crew ? " " + t("teamLimit") : "")
           : provider.local && result === 429 ? t("profileRateLimit") + (crew ? " " + t("teamLimit") : "")
           : result === "engineTimeout" || result === "engineDisconnected" ? t(result) + " " + t("checkBeforeRetry")
@@ -529,9 +680,12 @@ function Shell() {
         setLastAssistantText(sid, [textSoFar, message].filter(Boolean).join("\n"));
       }
     }).catch(() => setLastAssistantText(sid, t("interruptedReply"))).finally(() => {
-      setChatStage(undefined);
-      setWorking(false);
-      workingSession.current = null;
+      onStage(undefined);
+      workingRef.current.delete(sid);
+      setWorkingSessions(prev => prev.filter(id => id !== sid));
+      leadSlots.current.delete(sid);
+      if (coordinated) { teamRunning.current = Math.max(0, teamRunning.current - 1); teamSessions.current.delete(sid); }
+      if (suggestAfter && !isStopped()) suggestNext(sid, model, history, textSoFar);
     });
     return true;
   };
@@ -541,6 +695,22 @@ function Shell() {
     const asked = run?.at ? blocks[run.at - 1] : undefined;
     if (run && asked?.type === "user" && run.at === blocks.length - 1) send(asked.text, withQuotes(asked.text, asked.quotes), run);
   };
+
+  // Send the oldest queued message of the open chat once it is idle again.
+  // An item leaves the queue only when send actually starts it.
+  const queuedHead = queued[activeSessionId]?.[0];
+  useEffect(() => {
+    if (!queuedHead || workingSessions.includes(activeSessionId) || restoring || !provider.selected?.ready) return;
+    if (send(queuedHead.text, queuedHead.historyText, undefined, queuedHead.images, queuedHead.quotes)) {
+      setQueued(prev => {
+        const [first, ...rest] = prev[activeSessionId] ?? [];
+        if (!first) return prev;
+        const next = { ...prev };
+        if (rest.length) next[activeSessionId] = rest; else delete next[activeSessionId];
+        return next;
+      });
+    }
+  }, [queuedHead, activeSessionId, workingSessions, restoring, provider.selected]);
 
   const newSession = () => {
     if (!activeProjectId) return createProject(t("chats"));
@@ -583,7 +753,7 @@ function Shell() {
     setProjects((ps) => ps.map((p) => (p.id === id ? { ...p, name } : p)));
 
   const archiveSession = (pid: string, sid: string, archived: boolean) => {
-    if (archived && workingSession.current === sid) return;
+    if (archived && workingRef.current.has(sid)) return;
     const target = projects.find(p => p.id === pid);
     if (!target) return;
     let sessions = target.sessions.map(s => s.id === sid ? { ...s, archived: archived || undefined } : s);
@@ -608,12 +778,13 @@ function Shell() {
   };
 
   const clearSessionById = (sid: string) => {
-    if (working && workingSession.current === sid) return;
+    if (workingRef.current.has(sid)) return;
     if (sid === activeSessionId) setAgentView(undefined);
     setProjects(ps => ps.map(p => ({ ...p, sessions: p.sessions.map(s => s.id === sid ? { ...s, permission: undefined } : s) })));
     updateQuotes([], sid);
+    setQueued(prev => { const next = { ...prev }; delete next[sid]; return next; });
     setRuns(prev => prev.filter(run => run.sid !== sid));
-    if (provider.local && !working && sid === activeSessionId) stopLocal();
+    forgetCursor(scope => scope[2] === sid);
     setBlocksBySession((m) => {
       const next = { ...m };
       delete next[sid];
@@ -624,11 +795,12 @@ function Shell() {
   const clearActiveSession = () => clearSessionById(activeSessionId);
 
   const deleteSessionById = (pid: string, sid: string) => {
-    if (working && workingSession.current === sid) return;
+    if (workingRef.current.has(sid)) return;
     updateQuotes([], sid);
+    setQueued(prev => { const next = { ...prev }; delete next[sid]; return next; });
     setRuns(prev => prev.filter(run => run.sid !== sid));
     const wasActive = sid === activeSessionId;
-    if (wasActive && provider.local && !working) stopLocal();
+    forgetCursor(scope => scope[2] === sid);
     if (wasActive) setDraft("");
     setBlocksBySession((m) => {
       const next = { ...m };
@@ -656,12 +828,12 @@ function Shell() {
   };
 
   const removing = projects.find(p => p.id === removeId);
-  const blocked = removing?.sessions.some(s => s.id === workingSession.current);
+  const blocked = removing?.sessions.some(s => workingRef.current.has(s.id));
   const confirmRemoval = () => {
     if (!removing || blocked) return;
     const next = removeProject({projects, activeProjectId, activeSessionId, blocksBySession, drafts, quoteDrafts, runs}, removing.id);
     if (removing.id === activeProjectId) {
-      if (provider.local && !working) stopLocal();
+      if (removing.root) forgetCursor(scope => scope[3] === removing.root);
       setPanelOpen(false);
     }
     forgetFolder(removing.root);
@@ -757,8 +929,7 @@ function Shell() {
               {activeProject && <SessionHeader key={"header-" + activeSessionId}
                 project={activeProject}
                 title={activeTitle}
-                onReturn={viewed ? () => setAgentView(undefined) : undefined}
-                working={working && workingSession.current === activeSessionId}
+                working={workingSessions.includes(activeSessionId)}
                 meters={meters}
                 panelOpen={panelOpen}
                 onTogglePanel={() => setPanelOpen((v) => !v)}
@@ -788,38 +959,26 @@ function Shell() {
                 <button className="set-btn" onClick={() => pickFolder(activeProjectId)}>{t("assignFolder")}</button>
               </div>}
               {archiveLimited && !saveFailed && <div className="update-banner" role="alert">
-                {lang === "ru" ? "Мало места. Чаты сохранены, часть отчётов доступна только до перезапуска."
-                  : "Storage is low. Chats were saved, but some reports will be lost on restart."}
+                <span>{t("storageLow")}</span>
               </div>}
               {saveFailed && <div className="update-banner" role="alert">
-                {lang === "ru" ? "Не удалось сохранить чаты. Скопируйте важный текст перед перезапуском."
-                  : "Chats could not be saved. Copy important text before restarting."}
+                <span>{t("storageFailed")}</span>
               </div>}
 
               <Activity mode={viewed ? "hidden" : "visible"}>
                 <MessageList key={activeSessionId} blocks={blocks}
-                  onResume={working || !connected || !provider.team ? undefined : resumeRun}
+                  onResume={workingSessions.includes(activeSessionId) || !connected || !provider.team ? undefined : resumeRun}
                   runs={chatRuns} onOpenAgent={openAgent} onQuote={addQuote}
-                  working={working && workingSession.current === activeSessionId}
-                  startedAt={startedAt} autoScroll={autoScroll} />
+                  working={workingSessions.includes(activeSessionId)}
+                  startedAt={starts[activeSessionId] ?? 0} autoScroll={autoScroll} />
               </Activity>
               {agentBlocks && viewed && agentView && <MessageList
                 key={agentView.run + ":" + agentView.index} blocks={agentBlocks}
                 onQuote={addQuote} quoteSource={viewed.title}
-                working={viewed.status === "running"} startedAt={startedAt} autoScroll={autoScroll} />}
-              {background && <button className="set-btn stop-agent" onClick={() => {
-                if (workingSession.current) openSession(background, workingSession.current);
-              }}>{t("activeChat")}</button>}
-              {working && workingSession.current === activeSessionId && <button className="set-btn stop-agent" onClick={() => {
-                stopped.current = true;
-                approval.dismiss();
-                if (provider.local) stopLocal();
-                provider.store.stopChat();
-              }}>{lang === "ru" ? "Остановить после текущей операции" : "Stop after current operation"}</button>}
+                working={viewed.status === "running"} startedAt={starts[activeSessionId] ?? 0} autoScroll={autoScroll} />}
               {connectionStage && <div role="status" className="engine-status">{t(connectionStage)}</div>}
               {viewed ? <div className="composer-wrap"><div className="composer-col agent-bar">
                 <span><strong>{viewed.title}</strong><small>{[runLabels[viewed.status], viewed.model].filter(Boolean).join(" ")}</small></span>
-                <button className="set-btn primary" onClick={() => setAgentView(undefined)}>{t("backToChat")}</button>
               </div></div> : null}
               <Activity mode={viewed ? "hidden" : "visible"}>
                 <Composer
@@ -828,17 +987,20 @@ function Shell() {
                   quotes={quoteDrafts[activeSessionId] ?? []} onQuotes={updateQuotes} focusQuote={focusQuote}
                   draft={drafts[activeSessionId] ?? ""}
                   setDraft={setDraft}
+                  suggestion={suggestions[activeSessionId]}
                   projectOpen={!!root}
                   access={access}
                   onAccessChange={chooseAccess}
-                  agent={agent}
                   provider={provider}
-                  busy={working || restoring || updates.installing}
+                  busy={workingSessions.includes(activeSessionId) || restoring || updates.installing}
+                  working={workingSessions.includes(activeSessionId)}
+                  onStop={() => stopSession(activeSessionId)}
+                  queuedCount={queued[activeSessionId]?.length ?? 0}
+                  onClearQueue={() => setQueued(prev => { const next = { ...prev }; delete next[activeSessionId]; return next; })}
                   openProviders={() => setSettingsPage("providers")}
                   variant={variant}
-                  onAgentChange={setAgent}
                   onVariantChange={setVariant}
-                  onSend={send}
+                  onSend={(text, historyText, images) => send(text, historyText, undefined, images)}
                 />
               </Activity>
             </div>
@@ -865,9 +1027,7 @@ function Shell() {
       {removing && <dialog className="remove-project" ref={removal} aria-labelledby="remove-title"
         onCancel={() => setRemoveId("")}>
         <h3 id="remove-title">{t("removeProject")} «{removing.name}»?</h3>
-        <p>{blocked ? (lang === "ru" ? "Сначала остановите агента в этом проекте." : "Stop the agent in this project first.")
-          : lang === "ru" ? "Из NeoVan будут удалены чаты, черновики и отчёты проекта. Папка и файлы останутся на диске."
-          : "Project chats, drafts and reports will be removed from NeoVan. Files and folders will stay on disk."}</p>
+        <p>{blocked ? t("stopAgentFirst") : t("removeProjectChats")}</p>
         {removing.root && <code>{removing.root}</code>}
         <footer>
           <button className="set-btn" autoFocus onClick={() => setRemoveId("")}>{t("cancel")}</button>

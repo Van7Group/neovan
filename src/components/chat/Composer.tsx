@@ -1,9 +1,9 @@
 import { QuoteEditor } from "./Quotes";
 import type { Quote } from "../../app/quotes";
 import { type RefObject, useEffect, useRef, useState } from "react";
-import { ArrowUp, Check, ShieldCheck, ShieldAlert, FileText, Plus, Search, X } from "lucide-react";
-import { attachmentPrompt, canReadAttachment } from "../../app/attachments";
-import { agents } from "../../data/mock";
+import { ArrowUp, Check, ShieldCheck, ShieldAlert, FileText, ListPlus, Plus, Search, Square, X } from "lucide-react";
+import { attachmentImages, attachmentPrompt, canReadAttachment, isImageAttachment } from "../../app/attachments";
+import type { ImagePart } from "../../app/protocols";
 import { DropMenu, PickButton } from "../ui/controls";
 import { useLang } from "../../app/i18n";
 
@@ -12,7 +12,17 @@ import type { Provider } from "../../app/useProvider";
 
 import type { PermissionMode } from "../../app/access";
 
-type MenuKind = "access" | "agent" | "model" | "variant" | null;
+type MenuKind = "access" | "model" | "variant" | null;
+
+function AttachmentThumb({ file }: { file: File }) {
+  const [src, setSrc] = useState("");
+  useEffect(() => {
+    const url = URL.createObjectURL(file);
+    setSrc(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+  return src ? <img className="attach-thumb" src={src} alt="" /> : <FileText size={13} />;
+}
 
 interface ComposerProps {
   previous: string;
@@ -21,31 +31,34 @@ interface ComposerProps {
   onQuotes: (items: Quote[]) => void;
   draft: string;
   setDraft: (value: string) => void;
-  agent: string;
+  suggestion?: string;
   projectOpen: boolean;
   access: PermissionMode;
   onAccessChange: (mode: PermissionMode) => void;
   provider: Provider;
   busy: boolean;
+  // This chat is generating: the send button becomes Stop for it, and a
+  // submitted message is queued for when the current reply finishes.
+  working?: boolean;
+  onStop?: () => void;
+  queuedCount?: number;
+  onClearQueue?: () => void;
   openProviders: () => void;
   variant: string;
-  onAgentChange: (v: string) => void;
   onVariantChange: (v: string) => void;
-  onSend: (text: string, historyText?: string) => boolean;
+  onSend: (text: string, historyText?: string, images?: ImagePart[]) => boolean;
 }
 
 export default function Composer({
   previous, draft, quotes, focusQuote, onQuotes,
-  setDraft,
-  agent,
+  setDraft, suggestion,
   projectOpen,
   access,
   onAccessChange,
   provider,
-  busy,
+  busy, working, onStop, queuedCount, onClearQueue,
   openProviders,
   variant,
-  onAgentChange,
   onVariantChange,
   onSend,
 }: ComposerProps) {
@@ -61,16 +74,12 @@ export default function Composer({
       time: new Date(pause.until).toLocaleString(lang),
     }) : t("unavailable");
   const { models, selected, connections, loading } = provider;
-  const team = agent === "Orchestrator" ? provider.team : undefined;
   const variants = effortOptions(selected);
   const hasSource = provider.local || connections.length > 0;
   const [query, setQuery] = useState("");
-  // The same model list serves the chat and both Orchestrator roles.
-  const [role, setRole] = useState<"lead" | "worker">();
-  const current = team && role ? team[role].value : selected?.value;
+  const current = selected?.value;
   const chooseModel = (value?: string) => {
-    if (team && role) provider.chooseTeam(role, value);
-    else if (value) provider.selectModel(value);
+    if (value) provider.selectModel(value);
     setMenu(null);
   };
   const modelName = provider.engineStage ? t(provider.engineStage) : selected ? selected.name + (provider.local ? "" : " (" + sourceName(selected) + ")") + (selected.ready ? "" : ", " + unavailable(selected.pause))
@@ -99,7 +108,7 @@ export default function Composer({
 
   const toggle = (m: MenuKind) => setMenu(menu === m ? null : m);
 
-  const addFiles = (picked: FileList | null) => {
+  const addFiles = (picked: FileList | readonly File[] | null) => {
     if (!picked?.length) return;
     const added = Array.from(picked);
     setFiles((prev) => {
@@ -117,25 +126,30 @@ export default function Composer({
 
   const reading = useRef(false);
   const [preparing, setPreparing] = useState(false);
+  const [dragging, setDragging] = useState(false);
   const empty = !draft.trim() && !files.length && !quotes.some(q => q.comment.trim());
   const send = async () => {
-    if (busy || reading.current) return;
+    if (reading.current || preparing) return;
     const text = draft.trim();
     if (empty) return;
 
-    if (!selected?.ready) {
+    // While this chat works, the message is queued and sent when the reply
+    // ends; the model is only checked again at that point.
+    if (!working && !selected?.ready) {
       if (!hasSource || !models.length) openProviders();
-      else { setQuery(""); setRole(team ? "lead" : undefined); setMenu("model"); }
+      else { setQuery(""); setMenu("model"); }
       return;
     }
     const display = text || (files.length ? t("attachedFiles") : "");
     let history = display;
+    let images: ImagePart[] = [];
     if (files.length > 0) {
       reading.current = true;
       setPreparing(true);
       try {
         const label = t("attachedFilesList", { names: files.map(f => f.name).join(", ") });
         history = await attachmentPrompt(text, label, files);
+        images = await attachmentImages(files);
         if (!taRef.current) return;
       } finally {
         reading.current = false;
@@ -143,7 +157,7 @@ export default function Composer({
       }
     }
 
-    if (onSend(display, history === display ? undefined : history)) {
+    if (onSend(display, history === display ? undefined : history, images.length ? images : undefined)) {
       setDraft("");
       if (quotes.length) onQuotes([]);
       setFiles([]);
@@ -154,16 +168,25 @@ export default function Composer({
   return (
     <div className="composer-wrap">
       <div className="composer-col">
-        <div className="composer">
+        {!!queuedCount && <div className="queue-row">
+          <span>{t("queuedMessages", { count: queuedCount })}</span>
+          {onClearQueue && <button type="button" onClick={onClearQueue}>{t("clearQueue")}</button>}
+        </div>}
+        <div className={dragging ? "composer dragging" : "composer"}
+          onDragOver={e => { e.preventDefault(); setDragging(true); }}
+          onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false); }}
+          onDrop={e => { e.preventDefault(); setDragging(false); addFiles(e.dataTransfer.files); }}
+        >
+          {dragging && <div className="drop-hint">{t("dropFiles")}</div>}
           {quotes.length > 0 && <QuoteEditor quotes={quotes} onQuotes={onQuotes} focusQuote={focusQuote}
             busy={preparing} send={() => void send()} />}
           {files.length > 0 && (
             <div className="attach-row">
               {files.map((f, i) => (
                 <span key={`${f.name}-${f.size}-${i}`} className="attach-chip" title={f.name}>
-                  <FileText size={13} />
+                  {isImageAttachment(f) ? <AttachmentThumb file={f} /> : <FileText size={13} />}
                   <span className="attach-name">{f.name}</span>
-                  {!canReadAttachment(f) && <small>{t("nameOnly")}</small>}
+                  {!canReadAttachment(f) && !isImageAttachment(f) && <small>{t("nameOnly")}</small>}
                   <button
                     type="button"
                     disabled={preparing} onClick={() => removeFile(i)}
@@ -180,7 +203,13 @@ export default function Composer({
             readOnly={preparing}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
-            placeholder={t("askSomething")}
+            onPaste={e => {
+              if (e.clipboardData.files.length) {
+                e.preventDefault();
+                addFiles(e.clipboardData.files);
+              }
+            }}
+            placeholder={!draft && suggestion ? suggestion : t("askSomething")}
             rows={1}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing || preparing) return;
@@ -190,17 +219,26 @@ export default function Composer({
                 setDraft(previous);
                 return;
               }
+              if (e.key === "Tab" && !draft && suggestion &&
+                  !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
+                e.preventDefault();
+                setDraft(suggestion);
+                return;
+              }
+              // Enter sends now, Ctrl/Cmd+Enter queues behind the running reply
+              // (App queues whenever this chat is busy, so both land in the queue).
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
                 void send();
               }
             }}
           />
-          <div className={team ? "composer-row team-row" : "composer-row"}>
+          <div className="composer-row">
             <input
               ref={fileRef}
               type="file"
               multiple
+              accept="image/png,image/jpeg,image/gif,image/webp,.txt,.md,.json,.csv,.log,.ts,.tsx,.js,.jsx,.css,.html,.xml,.yml,.yaml,.toml,.py,.rs,.go,.java,.c,.cpp,.h,.sh,.ps1"
               hidden
               onChange={(e) => {
                 addFiles(e.target.files);
@@ -219,22 +257,11 @@ export default function Composer({
             {hasSource && <button type="button" className="connection-chip" onClick={openProviders} title={t("providers")}>
               {provider.local ? provider.profile ? "ACP " + provider.profile : "ACP" : "API"}
             </button>}
-            {(!provider.local || projectOpen) && <PickButton label={agent} open={menu === "agent"} onClick={() => toggle("agent")} />}
-            {team ? <div className="team-models">
-              {(["lead", "worker"] as const).map(who => <PickButton key={who} model
-                label={t(who === "lead" ? "teamLead" : "teamWorker", { name: team[who].name.replace(/^OpenCode API \/ /, "") })}
-                open={menu === "model" && role === who} onClick={() => {
-                  setQuery("");
-                  setRole(who);
-                  setMenu(menu === "model" && role === who ? null : "model");
-                }} />)}
-            </div>
-              : <PickButton model label={modelName} open={menu === "model"} onClick={() => {
+            <PickButton model label={modelName} open={menu === "model"} onClick={() => {
               setQuery("");
-              setRole(undefined);
               if (!hasSource) openProviders();
               else toggle("model");
-            }} />}
+            }} />
             {!provider.local && variants.length > 1 && <PickButton label={variant} open={menu === "variant"} onClick={() => toggle("variant")} />}
             {showAccess && <button type="button" className="pick-btn access-toggle" data-mode={access}
               disabled={busy} aria-expanded={menu === "access"} onKeyDown={e => { if (e.key === "Escape") setMenu(null); }} title={modes[access][1]}
@@ -256,7 +283,27 @@ export default function Composer({
                 ))}
               </div>
             )}
-            <button
+            {working && onStop ? <>
+              <button
+                type="button"
+                className="send-btn queue-btn"
+                onClick={() => void send()}
+                aria-label={t("queueMessage")}
+                title={t("queueMessage")}
+                disabled={preparing || empty}
+              >
+                <ListPlus size={16} />
+              </button>
+              <button
+                type="button"
+                className="send-btn"
+                onClick={onStop}
+                aria-label={t("stop")}
+                title={t("stop")}
+              >
+                <Square size={13} fill="currentColor" />
+              </button>
+            </> : <button
               type="button"
               className="send-btn"
               onClick={() => void send()}
@@ -265,14 +312,8 @@ export default function Composer({
               disabled={busy || preparing || empty}
             >
               <ArrowUp size={16} strokeWidth={2.4} />
-            </button>
+            </button>}
 
-            {menu === "agent" && (
-              <DropMenu
-                items={(provider.local && projectOpen ? [...agents, "Orchestrator"] : agents).map((a) => ({ label: a, active: a === agent }))}
-                onPick={(label) => { onAgentChange(label); setMenu(null); }}
-              />
-            )}
             {menu === "model" && (
               <div className="drop-menu model-menu" onKeyDown={e => {
                 if (e.key === "Escape") setMenu(null);
@@ -289,17 +330,13 @@ export default function Composer({
                   <button type="button" aria-pressed={!freeOnly} onClick={() => setFreeOnly(false)}>{t("allModels")}</button>
                 </div>}
                 <div className="model-results">
-                  {team && role && !query && <button type="button" onClick={() => chooseModel()}>
-                    <span>{t("teamAuto")}</span>
-                    {!provider.teamChoice[role] && <Check size={14} />}
-                  </button>}
                   {matches.map(m => (
                     <button key={m.value} type="button" disabled={!m.ready} title={m.id} onClick={() => {
                       chooseModel(m.value); taRef.current?.focus();
                     }}>
                       <span>{m.name}</span>
                       <small>{m.free === undefined ? sourceName(m) : t(m.free ? "freeTag" : "paidTag")}{!m.ready && ", " + unavailable(m.pause)}</small>
-                      {m.value === current && (!team || !role || !!provider.teamChoice[role]) && <Check size={14} />}
+                      {m.value === current && <Check size={14} />}
                     </button>
                   ))}
                   {!matches.length && <div className="palette-empty">{t(loading ? "checking" : query ? "noMatches" : "noModels")}</div>}
