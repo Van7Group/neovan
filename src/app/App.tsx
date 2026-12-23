@@ -646,7 +646,7 @@ function Shell() {
       changes: files => setChanges(sid, [...priorChanges.filter(old => !files.some(f => f.path === old.path)), ...files]),
       dismiss: () => approval.dismiss(sid), refresh: () => setRevision(n => n + 1),
     }) : root && !provider.local ? runAgent({
-      history, request, display, build: agent === "Build", ru: lang === "ru",
+      history, request, display, build: agent === "Build", lang,
       stopped: isStopped,
       wait: outcome => waitForLimit(outcome, isStopped),
       approve,

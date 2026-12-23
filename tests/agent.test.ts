@@ -2,13 +2,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { runAgent } from "../src/app/agent.ts";
 
-async function scenario(replies: unknown[], build = true, refuse = "") {
+async function scenario(replies: unknown[], build = true, refuse = "", lang: "en" | "ru" | "uk" | "ro" = "en") {
   const history = [{ role: "system" as const, content: "test" }];
   const calls: string[] = [];
   let text = "";
   let file = "first line";
   await runAgent({
-    history, build, ru: false, stopped: () => false,
+    history, build, lang, stopped: () => false,
     display: v => { text = v; },
     request: async emit => {
       const value = replies.shift();
@@ -55,7 +55,7 @@ test("a limit pause waits and retries the same step, bounded retries return the 
   const pause = { name: "m", until: Date.now() + 1000, estimated: false, free: true, clientHint: false };
   let calls = 0, waits = 0, text = "";
   const base = {
-    history: [{ role: "system" as const, content: "t" }], build: true, ru: false,
+    history: [{ role: "system" as const, content: "t" }], build: true, lang: "en" as const,
     stopped: () => false, display: (v: string) => { text = v; },
     approve: async () => true, perform: async () => null,
   };
@@ -80,4 +80,14 @@ test("a limit pause waits and retries the same step, bounded retries return the 
 test("ambiguous edits fail closed and repeated calls terminate", async () => {
   assert.deepEqual((await scenario([{...edit, find:"i"}])).calls, ["read"]);
   assert.match((await scenario(Array(17).fill(read))).text, /16-step/);
+});
+test("service messages follow the interface language, not English, for uk and ro", async () => {
+  // Read-only mode refusing an edit, and the 16-step limit, must not show English.
+  assert.match((await scenario([edit], false, "", "uk")).text, /Build/);
+  assert.match((await scenario([edit], false, "", "uk")).text, /перемкніться/);
+  assert.match((await scenario([edit], false, "", "ro")).text, /Comutați/);
+  assert.match((await scenario(Array(17).fill(read), true, "", "uk")).text, /16 кроків/);
+  assert.match((await scenario(Array(17).fill(read), true, "", "ro")).text, /16 pași/);
+  // An ambiguous edit surfaces its error in the user's language.
+  assert.match((await scenario([{...edit, find:"i"}], true, "", "uk")).text, /збігання/);
 });

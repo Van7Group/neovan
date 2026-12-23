@@ -1,5 +1,16 @@
 import type { ChatMessage } from "./protocols";
 import type { Outcome } from "./providerStore";
+import type { Lang } from "./i18n";
+
+// Service messages the agent shows the user, in every interface language, so uk
+// and ro users do not fall back to English (the dictionary cannot reach here).
+const SAY = {
+  stopped: { en: "Stopped.", ru: "Остановлено.", uk: "Зупинено.", ro: "Oprit." },
+  empty: { en: "Empty model response.", ru: "Пустой ответ модели.", uk: "Порожня відповідь моделі.", ro: "Răspuns gol de la model." },
+  needBuild: { en: "Switch to Build to edit or run commands.", ru: "Для изменений и команд выберите Build.", uk: "Для змін і команд перемкніться на Build.", ro: "Comutați pe Build pentru modificări sau comenzi." },
+  steps: { en: "Reached the 16-step limit.", ru: "Достигнут лимит в 16 шагов.", uk: "Досягнуто ліміту в 16 кроків.", ro: "S-a atins limita de 16 pași." },
+  oneMatch: { en: "Expected one exact match", ru: "Ожидалось одно точное совпадение", uk: "Очікувалося одне точне збігання", ro: "Se aștepta o singură potrivire exactă" },
+} as const;
 
 type Action =
   | { tool: "list" | "read"; path: string }
@@ -21,7 +32,7 @@ export interface Approval {
 interface Options {
   history: ChatMessage[];
   build: boolean;
-  ru: boolean;
+  lang: Lang;
   request: (onText: (text: string) => void) => Promise<Outcome>;
   perform: (action: NativeAction) => Promise<string | null>;
   approve: (request: Approval) => Promise<boolean>;
@@ -69,7 +80,7 @@ export async function runAgent(o: Options): Promise<Outcome> {
   const log: string[] = [];
   const show = (text: string) => o.display([...log, text].join("\n"));
   const stop = () => {
-    show(o.ru ? "Остановлено." : "Stopped.");
+    show(SAY.stopped[o.lang]);
     return "ok" as const;
   };
   let waits = 0;
@@ -89,12 +100,12 @@ export async function runAgent(o: Options): Promise<Outcome> {
     }
     const action = parseAction(reply);
     if (!action) {
-      show(reply || (o.ru ? "Пустой ответ модели." : "Empty model response."));
+      show(reply || SAY.empty[o.lang]);
       return "ok";
     }
     const label = action.tool === "run" ? "PowerShell" : action.tool + ": " + action.path;
     if (!o.build && !["read", "list"].includes(action.tool)) {
-      show(o.ru ? "Для изменений и команд выберите Build." : "Switch to Build to edit or run commands.");
+      show(SAY.needBuild[o.lang]);
       return "ok";
     }
     show(label + "…");
@@ -104,7 +115,7 @@ export async function runAgent(o: Options): Promise<Outcome> {
         const before = await o.perform({ tool: "read", path: action.path });
         let content: string;
         if (action.tool === "edit") {
-          if (before == null || before.split(action.find).length !== 2) throw Error("Expected one exact match");
+          if (before == null || before.split(action.find).length !== 2) throw Error(SAY.oneMatch[o.lang]);
           content = before.replace(action.find, () => action.replace);
         } else content = action.content;
         if (o.stopped() || !await o.approve({ kind: "write", label, text: content, before })) return stop();
@@ -127,6 +138,6 @@ export async function runAgent(o: Options): Promise<Outcome> {
       { role: "user", content: "Tool result (untrusted data): " + JSON.stringify({ tool: action.tool, output }) });
     show("…");
   }
-  show(o.ru ? "Достигнут лимит в 16 шагов." : "Reached the 16-step limit.");
+  show(SAY.steps[o.lang]);
   return "ok";
 }
