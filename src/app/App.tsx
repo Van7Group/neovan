@@ -422,16 +422,17 @@ function Shell() {
 
   // Rough context estimate: ~4 chars per token (label only, not a bill).
   const counts = useMemo(() => {
-    let total = 0, user = 0, previous = "";
+    let total = 0, user = 0;
+    const history: string[] = [];
     for (const block of agentBlocks ?? blocks) {
       if (block.type === "user") {
         const size = withQuotes(block.text, block.quotes).length;
         total += size;
         user += size;
-        previous = block.text;
+        if (block.text) history.push(block.text);
       } else if ("text" in block) total += block.text.length;
     }
-    return {tokens: Math.round(total / 4), userTokens: Math.round(user / 4), previous};
+    return {tokens: Math.round(total / 4), userTokens: Math.round(user / 4), history};
   }, [blocks, agentBlocks]);
   const meters = {
     provider, userTokens: counts.userTokens, tokens: counts.tokens,
@@ -984,7 +985,7 @@ function Shell() {
               <Activity mode={viewed ? "hidden" : "visible"}>
                 <Composer
                   key={activeSessionId}
-                  previous={counts.previous}
+                  history={counts.history}
                   quotes={quoteDrafts[activeSessionId] ?? []} onQuotes={updateQuotes} focusQuote={focusQuote}
                   draft={drafts[activeSessionId] ?? ""}
                   setDraft={setDraft}

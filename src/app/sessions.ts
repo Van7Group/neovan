@@ -166,3 +166,19 @@ export function removeQueued<T>(queued: Record<string, T[]>, sid: string, index:
   if (next.length) copy[sid] = next; else delete copy[sid];
   return copy;
 }
+
+// Walk the sent-message history in the composer. `history` is oldest-first;
+// `index` is how many steps back from the live draft (0 = the draft itself,
+// 1 = the newest sent message, ... up to history.length = the oldest).
+// Returns the new index and the text to show, or null at either end.
+export function navigateHistory(history: string[], index: number, dir: "up" | "down", live: string):
+  { index: number; text: string } | null {
+  if (dir === "up") {
+    if (index >= history.length) return null;
+    const next = index + 1;
+    return { index: next, text: history[history.length - next] };
+  }
+  if (index <= 0) return null;
+  const next = index - 1;
+  return { index: next, text: next === 0 ? live : history[history.length - next] };
+}

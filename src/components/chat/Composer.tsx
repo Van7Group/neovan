@@ -7,6 +7,7 @@ import type { ImagePart } from "../../app/protocols";
 import { DropMenu, PickButton } from "../ui/controls";
 import { useLang } from "../../app/i18n";
 
+import { navigateHistory } from "../../app/sessions";
 import { sourceName, effortOptions } from "../../app/provider";
 import type { Provider } from "../../app/useProvider";
 
@@ -25,7 +26,8 @@ function AttachmentThumb({ file }: { file: File }) {
 }
 
 interface ComposerProps {
-  previous: string;
+  // Sent messages of this chat, oldest first, for Up/Down recall.
+  history: string[];
   quotes: Quote[];
   focusQuote: RefObject<string>;
   onQuotes: (items: Quote[]) => void;
@@ -52,7 +54,7 @@ interface ComposerProps {
 }
 
 export default function Composer({
-  previous, draft, quotes, focusQuote, onQuotes,
+  history, draft, quotes, focusQuote, onQuotes,
   setDraft, suggestion,
   projectOpen,
   access,
@@ -94,6 +96,10 @@ export default function Composer({
     [m.id, m.name, sourceName(m)].join(" ").toLowerCase().includes(query.trim().toLowerCase())
   );
   const [files, setFiles] = useState<File[]>([]);
+  // Up/Down recall through this chat's sent messages. histAt counts steps back
+  // from the live draft (0 = draft); the draft is saved on the first step up.
+  const [histAt, setHistAt] = useState(0);
+  const liveDraft = useRef("");
   const [menu, setMenu] = useState<MenuKind>(null);
   useEffect(() => { if (busy || !showAccess) setMenu(m => m === "access" ? null : m); }, [busy, showAccess]);
   const taRef = useRef<HTMLTextAreaElement>(null);
@@ -161,6 +167,7 @@ export default function Composer({
 
     if (onSend(display, history === display ? undefined : history, images.length ? images : undefined)) {
       setDraft("");
+      setHistAt(0);
       if (quotes.length) onQuotes([]);
       setFiles([]);
       taRef.current?.focus();
@@ -214,7 +221,7 @@ export default function Composer({
             ref={taRef}
             readOnly={preparing}
             value={draft}
-            onChange={(e) => setDraft(e.target.value)}
+            onChange={(e) => { setDraft(e.target.value); setHistAt(0); }}
             onPaste={e => {
               if (e.clipboardData.files.length) {
                 e.preventDefault();
@@ -225,11 +232,32 @@ export default function Composer({
             rows={1}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing || preparing) return;
-              if (e.key === "ArrowUp" && !draft && previous && !e.repeat &&
-                  !e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey) {
-                e.preventDefault();
-                setDraft(previous);
-                return;
+              // Up/Down recall through sent messages. Up starts from the draft
+              // when the caret is at the very start (so it never hijacks moving
+              // the caret within a multi-line draft); Down returns toward it.
+              const plain = !e.repeat && !e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey;
+              const el = e.currentTarget;
+              if (e.key === "ArrowUp" && plain && history.length
+                  && (histAt > 0 || (el.selectionStart === 0 && el.selectionEnd === 0))) {
+                const step = navigateHistory(history, histAt, "up", liveDraft.current);
+                if (step) {
+                  if (histAt === 0) liveDraft.current = draft;
+                  e.preventDefault();
+                  setHistAt(step.index);
+                  setDraft(step.text);
+                  requestAnimationFrame(() => { el.selectionStart = el.selectionEnd = el.value.length; });
+                  return;
+                }
+              }
+              if (e.key === "ArrowDown" && plain && histAt > 0
+                  && el.selectionStart === el.value.length && el.selectionEnd === el.value.length) {
+                const step = navigateHistory(history, histAt, "down", liveDraft.current);
+                if (step) {
+                  e.preventDefault();
+                  setHistAt(step.index);
+                  setDraft(step.text);
+                  return;
+                }
               }
               if (e.key === "Tab" && !draft && suggestion &&
                   !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {

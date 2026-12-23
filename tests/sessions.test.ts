@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { removeProject, restoreWorkspace, recordRun, saveWorkspace, removeQueued, type TeamRun } from "../src/app/sessions.ts";
+import { removeProject, restoreWorkspace, recordRun, saveWorkspace, removeQueued, navigateHistory, type TeamRun } from "../src/app/sessions.ts";
 
 const project = { id: "my-app", name: "my-app", icon: "folder", dot: "#abcdef", sessions: [
   { id: "welcome", title: "Welcome", letter: "W" },
@@ -128,4 +128,17 @@ test("removeQueued drops one queued message and clears the session when empty", 
   assert.equal(removeQueued(q, "z", 0), q);
   // Other sessions are never touched.
   assert.deepEqual(removeQueued(q, "a", 0).b, ["x"]);
+});
+
+test("navigateHistory walks sent messages up and down and restores the live draft", () => {
+  const h = ["first", "second", "third"]; // oldest -> newest
+  // Up from the draft (index 0) steps to the newest, then older.
+  assert.deepEqual(navigateHistory(h, 0, "up", "typing"), { index: 1, text: "third" });
+  assert.deepEqual(navigateHistory(h, 1, "up", "typing"), { index: 2, text: "second" });
+  assert.deepEqual(navigateHistory(h, 3, "up", "typing"), null); // already at the oldest
+  // Down returns toward the draft; index 0 restores the live draft.
+  assert.deepEqual(navigateHistory(h, 2, "down", "typing"), { index: 1, text: "third" });
+  assert.deepEqual(navigateHistory(h, 1, "down", "typing"), { index: 0, text: "typing" });
+  assert.deepEqual(navigateHistory(h, 0, "down", "typing"), null); // already at the draft
+  assert.equal(navigateHistory([], 0, "up", "x"), null);
 });
