@@ -24,7 +24,7 @@ import { limitedUntil, profileCandidates, rotationOrder, withCandidates } from "
 import { DEFAULT_THEME_ID, THEMES } from "../themes/themes";
 import { useUpdates } from "./useUpdates";
 import "./workspace.css";
-import { removeProject, recordRun, restoreWorkspace, saveWorkspace, SESSION_KEY, type TeamRun } from "./sessions";
+import { removeProject, recordRun, removeQueued, restoreWorkspace, saveWorkspace, SESSION_KEY, type TeamRun } from "./sessions";
 import { useProvider } from "./useProvider";
 import { withQuotes, type Quote } from "./quotes";
 import type { ChatMessage } from "./protocols";
@@ -996,8 +996,9 @@ function Shell() {
                   busy={workingSessions.includes(activeSessionId) || restoring || updates.installing}
                   working={workingSessions.includes(activeSessionId)}
                   onStop={() => stopSession(activeSessionId)}
-                  queuedCount={queued[activeSessionId]?.length ?? 0}
+                  queued={(queued[activeSessionId] ?? []).map(q => q.text)}
                   onClearQueue={() => setQueued(prev => { const next = { ...prev }; delete next[activeSessionId]; return next; })}
+                  onRemoveQueued={(index) => setQueued(prev => removeQueued(prev, activeSessionId, index))}
                   openProviders={() => setSettingsPage("providers")}
                   variant={variant}
                   onVariantChange={setVariant}

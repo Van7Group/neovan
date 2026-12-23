@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { removeProject, restoreWorkspace, recordRun, saveWorkspace, type TeamRun } from "../src/app/sessions.ts";
+import { removeProject, restoreWorkspace, recordRun, saveWorkspace, removeQueued, type TeamRun } from "../src/app/sessions.ts";
 
 const project = { id: "my-app", name: "my-app", icon: "folder", dot: "#abcdef", sessions: [
   { id: "welcome", title: "Welcome", letter: "W" },
@@ -116,4 +116,16 @@ test("quote-only replies and drafts survive reload and follow session removal", 
   assert.deepEqual(ws.blocksBySession.s,[block]);
   assert.deepEqual(ws.quoteDrafts,{s:[ref]});
   assert.deepEqual(removeProject(ws,p.id).quoteDrafts,{});
+});
+
+test("removeQueued drops one queued message and clears the session when empty", () => {
+  const q = { a: ["one", "two", "three"], b: ["x"] };
+  assert.deepEqual(removeQueued(q, "a", 1), { a: ["one", "three"], b: ["x"] });
+  // Removing the last item of a session drops the session key entirely.
+  assert.deepEqual(removeQueued(q, "b", 0), { a: ["one", "two", "three"] });
+  // Out-of-range index and unknown session return the map unchanged (same ref).
+  assert.equal(removeQueued(q, "a", 9), q);
+  assert.equal(removeQueued(q, "z", 0), q);
+  // Other sessions are never touched.
+  assert.deepEqual(removeQueued(q, "a", 0).b, ["x"]);
 });

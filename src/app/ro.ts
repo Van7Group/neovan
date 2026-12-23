@@ -157,6 +157,7 @@ export const ro = {
   queueMessage: "Pune în coadă",
   queuedMessages: "În coadă: {count}",
   clearQueue: "Golește coada",
+  removeQueued: "Scoate din coadă",
   dropFiles: "Eliberează fișierele pentru atașare",
   removeFilePrefix: "Elimină fișierul",
   attachedFiles: "Atașamente",

@@ -157,6 +157,7 @@ export const uk = {
   queueMessage: "У чергу",
   queuedMessages: "У черзі: {count}",
   clearQueue: "Очистити чергу",
+  removeQueued: "Прибрати з черги",
   dropFiles: "Відпустіть файли, щоб додати",
   removeFilePrefix: "Прибрати файл",
   attachedFiles: "Вкладення",

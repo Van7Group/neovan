@@ -41,8 +41,10 @@ interface ComposerProps {
   // submitted message is queued for when the current reply finishes.
   working?: boolean;
   onStop?: () => void;
-  queuedCount?: number;
+  // Texts of the messages waiting behind the running reply, oldest first.
+  queued?: string[];
   onClearQueue?: () => void;
+  onRemoveQueued?: (index: number) => void;
   openProviders: () => void;
   variant: string;
   onVariantChange: (v: string) => void;
@@ -56,7 +58,7 @@ export default function Composer({
   access,
   onAccessChange,
   provider,
-  busy, working, onStop, queuedCount, onClearQueue,
+  busy, working, onStop, queued, onClearQueue, onRemoveQueued,
   openProviders,
   variant,
   onVariantChange,
@@ -168,9 +170,19 @@ export default function Composer({
   return (
     <div className="composer-wrap">
       <div className="composer-col">
-        {!!queuedCount && <div className="queue-row">
-          <span>{t("queuedMessages", { count: queuedCount })}</span>
-          {onClearQueue && <button type="button" onClick={onClearQueue}>{t("clearQueue")}</button>}
+        {!!queued?.length && <div className="queue-row">
+          <div className="queue-head">
+            <span>{t("queuedMessages", { count: queued.length })}</span>
+            {onClearQueue && <button type="button" onClick={onClearQueue}>{t("clearQueue")}</button>}
+          </div>
+          <ul className="queue-list">
+            {queued.map((text, index) => <li key={index}>
+              <span className="queue-text">{text}</span>
+              {onRemoveQueued && <button type="button" className="queue-remove"
+                aria-label={t("removeQueued")} title={t("removeQueued")}
+                onClick={() => onRemoveQueued(index)}><X size={14} /></button>}
+            </li>)}
+          </ul>
         </div>}
         <div className={dragging ? "composer dragging" : "composer"}
           onDragOver={e => { e.preventDefault(); setDragging(true); }}

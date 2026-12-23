@@ -154,3 +154,15 @@ export function removeProject(workspace: Workspace, id: string): Workspace {
     activeProjectId: active ? projects[0]?.id ?? "" : workspace.activeProjectId,
     activeSessionId: active ? projects[0]?.sessions[0]?.id ?? "unsaved" : workspace.activeSessionId };
 }
+
+// Immutably remove one message from a session's send queue. The session entry
+// is dropped when its queue becomes empty; other sessions and an out-of-range
+// index are left untouched.
+export function removeQueued<T>(queued: Record<string, T[]>, sid: string, index: number): Record<string, T[]> {
+  const list = queued[sid];
+  if (!list || index < 0 || index >= list.length) return queued;
+  const next = list.filter((_, i) => i !== index);
+  const copy = { ...queued };
+  if (next.length) copy[sid] = next; else delete copy[sid];
+  return copy;
+}
