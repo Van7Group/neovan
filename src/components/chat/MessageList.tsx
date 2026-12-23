@@ -56,6 +56,8 @@ function MessageList({
   working,
   startedAt,
   autoScroll,
+  onUndo,
+  undoBusy = false,
 }: {
   blocks: Block[];
   runs?: TeamRun[];
@@ -66,6 +68,9 @@ function MessageList({
   working: boolean;
   startedAt: number;
   autoScroll: boolean;
+  onUndo?: (index: number) => Promise<string | undefined>;
+  // Some chat of this project is working, so its files may be changing.
+  undoBusy?: boolean;
 }) {
   const { t } = useLang();
   // Runs saved by older versions do not know their reply.
@@ -115,7 +120,8 @@ function MessageList({
               <div className="block assistant">
                 {/* Changes appear here as each edit lands, above the reply text,
                     instead of one heap collected at the very end. */}
-                {!!b.changes?.length && <ChangeList changes={b.changes} live={working && i === lastReply} />}
+                {!!b.changes?.length && <ChangeList changes={b.changes} live={working && i === lastReply}
+                  undo={onUndo && b.undo ? { undone: !!b.undone, disabled: undoBusy, run: () => onUndo(i) } : undefined} />}
                 <Markdown text={b.text} />
                 {b.text && <button type="button" className="reply-copy"
                   onClick={() => void copyBlock(i, b.text)}>

@@ -7,7 +7,8 @@ export type PermissionMode = "prompt" | "edits" | "autoaccept";
 // Files that usually hold secrets are still shown before they reach a model.
 const SECRET = /(^|[\\/"'\s])(\.env[\w.-]*|\.npmrc|\.netrc|\.ssh|\.aws|id_rsa|id_ed25519|credentials[\w.-]*|secrets?\.\w+|[\w.-]+\.(pem|key|pfx|p12|kdbx))(?=$|[\\/"'\s])/i;
 export function sensitive(action: Approval) {
-  return SECRET.test(action.label) || (action.kind === "read" && SECRET.test(action.text ?? ""));
+  // Search output names the files its lines come from.
+  return SECRET.test(action.label) || (action.kind === "share" && action.label.startsWith("search: ") && SECRET.test(action.text)) || (action.kind === "read" && SECRET.test(action.text ?? ""));
 }
 
 const LISTING = /^(Get-ChildItem|gci|ls|dir|Test-Path|Select-Object|Sort-Object|Measure-Object|Get-Location|pwd)(\s|$)/i;

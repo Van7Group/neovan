@@ -30,7 +30,9 @@ import { withQuotes, type Quote } from "./quotes";
 import type { ChatMessage } from "./protocols";
 import type { Block, ProjectIcon, ProjectItem } from "../types";
 import { LanguageProvider, newTitles, useLang } from "./i18n";
-import { changeLog, type FileChange } from "./diff";
+import { changeLog, type FileChange, relative } from "./diff";
+import { applyUndo, recorder } from "./undo";
+import { loadUndo, pruneUndo, saveUndo } from "./undoStore";
 
 const THEME_KEY = "neovan-theme";
 const AUTOSCROLL_KEY = "neovan-autoscroll";
@@ -456,6 +458,33 @@ function Shell() {
     });
   };
 
+  const patchReply = (sid: string, at: number, patch: { undo?: string; undone?: boolean }) => setBlocksBySession(m => {
+    const block = m[sid]?.[at];
+    if (block?.type !== "assistant") return m;
+    return { ...m, [sid]: m[sid].map((b, i) => i === at ? { ...block, ...patch } : b) };
+  });
+
+  // Copies of deleted chats must not outlive them.
+  const sessionIds = projects.flatMap(p => p.sessions.map(s => s.id)).join("\n");
+  useEffect(() => { void pruneUndo(new Set(sessionIds.split("\n"))).catch(() => {}); }, [sessionIds]);
+
+  // Puts the files of one reply back, or the edits again if they are undone. Returns a problem to show.
+  const undoReply = async (at: number): Promise<string | undefined> => {
+    const sid = activeSessionId, block = blocksBySession[sid]?.[at];
+    if (!root || block?.type !== "assistant" || !block.undo) return;
+    const record = await loadUndo(block.undo).catch(() => undefined);
+    const skipped = record?.files.filter(f => f.blocked).map(f => f.path) ?? [];
+    if (!record || skipped.length === record.files.length) return t("undoMissing");
+    const result = await applyUndo(record.files, action => invoke<string | null>("project_action", { root, action }), !!block.undone);
+    setRevision(n => n + 1);
+    if (!result.ok) return result.conflicts ? t("undoConflict", { files: result.conflicts.join(", ") })
+      : t("undoFailed", { error: result.error ?? "" });
+    patchReply(sid, at, { undone: !block.undone });
+    // The live engine session still believes in the old files. The next message starts from the history.
+    forgetCursor(scope => scope[2] === sid);
+    return skipped.length ? t("undoSkipped", { files: skipped.join(", ") }) : undefined;
+  };
+
   const setChanges = (sid: string, changes: FileChange[]) => setBlocksBySession(m => {
     const arr = [...(m[sid] ?? [])];
     const last = arr[arr.length - 1];
@@ -580,7 +609,8 @@ function Shell() {
         )
         .map((b) => {
           const past = b.type === "user" ? b.images?.map(toImagePart).filter((image): image is ImagePart => !!image) : undefined;
-          return { role: b.type, content: b.type === "user" ? withQuotes(b.text, b.quotes) : b.text,
+          return { role: b.type, content: b.type === "user" ? withQuotes(b.text, b.quotes)
+            : b.text + (b.undone ? "\n\n[The user undid the file edits of this reply. Read the files again before relying on them.]" : ""),
             ...(past?.length && { images: past }) };
         }),
       { role: "user", content: withQuotes(historyText ?? text, quotes), ...(images?.length && { images }) },
@@ -611,6 +641,21 @@ function Shell() {
       return approval.ask(root, model.name, action, agent === "Build" ? always(action) : undefined, sid);
     };
     const log = root ? changeLog(root) : undefined;
+    // File copies for undo. A continued run adds to the copies of its first part.
+    const replyAt = resume ? resume.at! : (blocksBySession[sid]?.length ?? 0) + 1;
+    const priorReply = resume ? blocksBySession[sid]?.[replyAt] : undefined;
+    const priorUndo = priorReply?.type === "assistant" && !priorReply.undone ? priorReply.undo : undefined;
+    const undoId = priorUndo ?? crypto.randomUUID();
+    const copies = root ? recorder(path => invoke<string | null>("project_action", { root, action: { tool: "read", path } }),
+      priorUndo ? loadUndo(priorUndo).then(r => r?.files ?? []) : [],
+      files => {
+        if (!files.length) return;
+        void saveUndo({ id: undoId, sid, at: Date.now(), files }).then(() => patchReply(sid, replyAt, { undo: undoId, undone: false })).catch(() => {});
+      }) : undefined;
+    const touch = root && copies ? {
+      before: (paths: string[]) => copies.before(paths.map(path => relative(root, path))),
+      after: (paths: string[]) => copies.after(paths.map(path => relative(root, path))),
+    } : undefined;
     let step = 0;
     const request = (onText: (value: string) => void) =>
       provider.local ? withCandidates(
@@ -618,7 +663,7 @@ function Shell() {
         provider.limitsOf(), isStopped,
         ({ model: candidateModel, profile }) => localChat(candidateModel, history, onText, isStopped, profile, sid, root ? {
           root, mode: agent,
-          approve,
+          approve, touch,
           close: () => approval.dismiss(sid),
           refresh: () => setRevision(n => n + 1),
           done: ({ edit }) => { if (edit && log) setChanges(sid, log(edit.path, edit.before, edit.after)); },
@@ -652,21 +697,24 @@ function Shell() {
       approve: (name, action) => approval.ask(root, name, action, always(action), sid),
       automatic: action => held() && automatic(mode, "Build", action, root),
       changes: files => setChanges(sid, [...priorChanges.filter(old => !files.some(f => f.path === old.path)), ...files]),
-      dismiss: () => approval.dismiss(sid), refresh: () => setRevision(n => n + 1),
+      dismiss: () => approval.dismiss(sid), refresh: () => setRevision(n => n + 1), touch,
     }) : root && !provider.local ? runAgent({
       history, request, display, build: agent === "Build", lang,
       stopped: isStopped,
       wait: outcome => waitForLimit(outcome, isStopped),
       approve,
       perform: async action => {
-        const output = await invoke<string | null>("project_action", { root, action });
+        if (action.tool === "write") await copies?.before([action.path]);
+        const output = await invoke<string | null>("project_action", { root, action })
+          .finally(() => action.tool === "write" ? copies?.after([action.path]) : undefined);
         if (action.tool === "write") setChanges(sid, log!(action.path, action.before ?? "", action.content));
         if (action.tool === "write" || action.tool === "run") setRevision(n => n + 1);
         return output;
       },
     }) : single();
     let suggestAfter = false;
-    void task.then(result => {
+    // An edit cut off by Stop still gets its copy before the chat is free again.
+    void task.finally(() => copies?.settle()).then(result => {
       if (result === "ok") {
         suggestAfter = !isStopped();
         if (!textSoFar) setLastAssistantText(sid, t("emptyResponse"));
@@ -981,6 +1029,8 @@ function Shell() {
                   onResume={workingSessions.includes(activeSessionId) || !connected || !provider.team ? undefined : resumeRun}
                   runs={chatRuns} onOpenAgent={openAgent} onQuote={addQuote}
                   working={workingSessions.includes(activeSessionId)}
+                  onUndo={connected ? undoReply : undefined}
+                  undoBusy={!!activeProject?.sessions.some(s => workingSessions.includes(s.id))}
                   startedAt={starts[activeSessionId] ?? 0} autoScroll={autoScroll} />
               </Activity>
               {agentBlocks && viewed && agentView && <MessageList

@@ -20,6 +20,7 @@ test("files that usually hold secrets are asked about unless Full Access is on",
   for (const path of [".env", "F:\\\\demo\\\\.env.local", "config/server.pem", "deploy/id_rsa", "C:/x/.ssh/config", "secrets.json"]) {
     const read = {kind:"read", label:"read: " + path, text:JSON.stringify({path})};
     assert.equal(sensitive(read), true, path);
+    assert.equal(sensitive({kind:"share", source:"file", label:"search: token", text:"src/a.ts\t1\ttoken\n" + path + "\t3\ttoken=1"}), true, path);
     assert.equal(automatic("prompt","Build",read), false);
     assert.equal(automatic("edits","Build",read), false);
     assert.equal(automatic("autoaccept","Build",read), true);

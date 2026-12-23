@@ -77,17 +77,41 @@ test("a limit pause waits and retries the same step, bounded retries return the 
   assert.equal(exhausted, pause);
   assert.equal(calls2, 25);
 });
-test("ambiguous edits fail closed and repeated calls terminate", async () => {
-  assert.deepEqual((await scenario([{...edit, find:"i"}])).calls, ["read"]);
-  assert.match((await scenario(Array(17).fill(read))).text, /16-step/);
+test("a failed tool call goes back to the model and the work continues", async () => {
+  const result = await scenario([{ ...edit, find: "i" }, edit, "Done"]);
+  assert.equal(result.file, "new line");
+  assert.match(result.text, /Done/);
+  assert.match(JSON.stringify(result.history), /Expected one exact match/);
+});
+test("a model that keeps failing stops after five errors in a row", async () => {
+  const result = await scenario(Array(20).fill({ ...edit, find: "i" }));
+  assert.equal(result.calls.length, 5);
+  assert.match(result.text, /5 errors/);
+});
+test("long work is not cut at 16 steps but still ends", async () => {
+  assert.match((await scenario([...Array(30).fill(read), "Done"])).text, /Done/);
+  assert.match((await scenario(Array(90).fill(read))).text, /60-step/);
+});
+test("a call wrapped in prose is asked for again, once, and never executed as is", async () => {
+  const wrapped = "I will read it.\n" + JSON.stringify(read);
+  const good = await scenario([wrapped, read, "Done"]);
+  assert.deepEqual(good.calls, ["read", "approve share"]);
+  assert.match(good.text, /Done/);
+  const stubborn = await scenario([wrapped, wrapped, "never reached"]);
+  assert.deepEqual(stubborn.calls, []);
+  assert.match(stubborn.text, /I will read it/);
+});
+test("read-only work continues after a refused change", async () => {
+  const result = await scenario([edit, "Here is the plan"], false);
+  assert.deepEqual(result.calls, []);
+  assert.match(result.text, /Here is the plan/);
+});
+test("the project can be searched like it can be read", async () => {
+  const result = await scenario([{ tool: "search", path: ".", query: "first" }, "Done"], false);
+  assert.deepEqual(result.calls, ["search", "approve share"]);
 });
 test("service messages follow the interface language, not English, for uk and ro", async () => {
-  // Read-only mode refusing an edit, and the 16-step limit, must not show English.
-  assert.match((await scenario([edit], false, "", "uk")).text, /Build/);
-  assert.match((await scenario([edit], false, "", "uk")).text, /перемкніться/);
-  assert.match((await scenario([edit], false, "", "ro")).text, /Comutați/);
-  assert.match((await scenario(Array(17).fill(read), true, "", "uk")).text, /16 кроків/);
-  assert.match((await scenario(Array(17).fill(read), true, "", "ro")).text, /16 pași/);
-  // An ambiguous edit surfaces its error in the user's language.
-  assert.match((await scenario([{...edit, find:"i"}], true, "", "uk")).text, /збігання/);
+  assert.match((await scenario(Array(90).fill(read), true, "", "uk")).text, /60 кроків/);
+  assert.match((await scenario(Array(90).fill(read), true, "", "ro")).text, /60 de pași/);
+  assert.match((await scenario(Array(20).fill({ ...edit, find: "i" }), true, "", "uk")).text, /помилок/);
 });

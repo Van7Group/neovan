@@ -638,6 +638,10 @@ details[open] > summary > .lucide-chevron-right, .archive-row[aria-expanded=true
 .changes summary { padding: 8px 12px; } .changes summary:hover { background: var(--hover); }
 .changes summary > span:nth-of-type(1) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .changes summary small { color: var(--faint); margin-left: 7px; } .changes svg { flex: none; }
+.changes header button { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border: 1px solid var(--border2); border-radius: 7px; color: var(--text); font-size: 12px; flex: none; }
+.changes header button:hover:not(:disabled) { background: var(--hover); } .changes header button:disabled { opacity: .45; cursor: default; }
+.changes > p { margin: 0; padding: 8px 12px; border-top: 1px solid var(--border); color: var(--dim); overflow-wrap: anywhere; }
+.changes.undone details { opacity: .55; }
 .diff-counts { margin-left: auto; display: inline-flex; gap: 7px; font: 12px Consolas, monospace; flex: none; }
 .diff-counts b { color: var(--success); font-weight: 500; } .diff-counts i { color: var(--danger); font-style: normal; }
 .diff { font: 12.5px/1.55 Consolas, monospace; overflow-x: auto; background: var(--composer); user-select: text; padding: 4px 0; }

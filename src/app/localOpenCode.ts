@@ -29,6 +29,12 @@ export function forgetCursor(predicate: (scope: unknown[]) => boolean) {
   }
 }
 
+// Keeps copies of edited files for undo. Paths are as the engine reports them.
+export interface Touch {
+  before: (paths: string[]) => Promise<void>;
+  after: (paths: string[]) => Promise<void>;
+}
+
 interface Project {
   root: string;
   mode: string;
@@ -37,6 +43,7 @@ interface Project {
   approve: (item: Approval) => Promise<boolean>;
   close: () => void;
   refresh: () => void;
+  touch?: Touch;
   // A finished tool call, with file contents when it was an edit.
   done?: (tool: { name: string; ok: boolean; edit?: { path: string; before: string; after: string } }) => void;
 }
@@ -47,6 +54,13 @@ interface Tool {
   title?: string;
   rawInput: { command?: string; cwd?: string; path?: string };
   content?: { type: string; path: string; oldText?: string; newText?: string }[];
+  locations?: { path: string }[];
+}
+
+// Files an approved tool is about to change. Shell commands do not name theirs.
+function touched(tool: Tool) {
+  if (!["edit", "move", "delete"].includes(tool.kind)) return [];
+  return [...new Set([...tool.locations ?? [], ...tool.content?.filter(c => c.type === "diff") ?? []].map(c => c.path).filter(Boolean))];
 }
 
 export type EngineStage = "enginePrepare" | "engineLaunch" | "engineInit" | "engineSession" | "engineRetry";
@@ -129,6 +143,8 @@ export async function localChat(id: string, history: ChatMessage[], display: (te
       const tool = tools.get(event.finished);
       if (!tool) return;
       tools.delete(event.finished);
+      const edited = touched(tool);
+      if (edited.length) void project?.touch?.after(edited);
       if (!["read", "search"].includes(tool.kind)) project?.refresh();
       const name = tool.kind === "execute" ? tool.rawInput.command ?? "shell" : tool.rawInput.path || tool.title || tool.kind;
       const change = tool.content?.find(c => c.type === "diff" && typeof c.newText === "string");
@@ -147,6 +163,11 @@ export async function localChat(id: string, history: ChatMessage[], display: (te
       allow = await project.approve(preview(tool));
     }
     if (closed || stopped()) return;
+    const paths = allow ? touched(tool) : [];
+    if (paths.length && project?.touch) {
+      await project.touch.before(paths);
+      if (closed || stopped()) return;
+    }
     if (allow) { approved++; tools.set(tool.toolCallId, tool); }
     await invoke("answer_opencode", { id: permission, allow, ...(worker ? { worker } : slot ? { slot } : {}) });
   };

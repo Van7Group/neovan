@@ -135,7 +135,10 @@ pub async fn pick_project(app: tauri::AppHandle, folders: tauri::State<'_, Folde
 pub enum Action {
     List { path: String },
     Read { path: String },
+    Search { path: String, query: String },
     Write { path: String, before: Option<String>, content: String },
+    // Undo of a file the agent created. Only the exact expected content is removed.
+    Remove { path: String, before: String },
     Run { command: String },
 }
 
@@ -209,6 +212,46 @@ fn read_text(path: &Path) -> io::Result<Option<String>> {
     Ok(Some(text))
 }
 
+// Plain text search that ignores case. Output lines are "path<TAB>line<TAB>text".
+fn search(root: &Path, start: PathBuf, query: &str) -> io::Result<String> {
+    const MATCHES: usize = 200;
+    let query = query.trim().to_lowercase();
+    if query.is_empty() || query.len() > 500 { return Err(io::Error::other("Invalid search text")); }
+    let started = Instant::now();
+    let mut found = Vec::new();
+    let mut cut = false;
+    let mut pending = vec![start];
+    'walk: while let Some(path) = pending.pop() {
+        if started.elapsed() > Duration::from_secs(10) { cut = true; break; }
+        let Ok(meta) = fs::symlink_metadata(&path) else { continue };
+        if linked(&meta) { continue; }
+        if meta.is_dir() {
+            let Ok(entries) = fs::read_dir(&path) else { continue };
+            let mut inner: Vec<_> = entries.flatten().filter(|e| {
+                let name = e.file_name();
+                let name = name.to_string_lossy();
+                allowed(&name) && !matches!(name.as_ref(), "node_modules" | "target" | "dist")
+            }).map(|e| e.path()).collect();
+            // The stack takes the last one first, so results come in name order.
+            inner.sort_by(|a, b| b.cmp(a));
+            pending.extend(inner);
+            continue;
+        }
+        if meta.len() > 1_048_576 { continue; }
+        let Some(text) = fs::read(&path).ok().and_then(|b| String::from_utf8(b).ok()) else { continue };
+        if text.contains('\0') { continue; }
+        let name = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+        for (i, line) in text.lines().enumerate() {
+            if !line.to_lowercase().contains(&query) { continue; }
+            if found.len() == MATCHES { cut = true; break 'walk; }
+            found.push(format!("{name}\t{}\t{}", i + 1, line.trim().chars().take(300).collect::<String>()));
+        }
+    }
+    if found.is_empty() { found.push("No matches".into()); }
+    if cut { found.push("[truncated]".into()); }
+    Ok(found.join("\n"))
+}
+
 fn perform(root: &Path, action: Action) -> io::Result<Option<String>> {
     if dunce::canonicalize(root)? != root || linked(&fs::symlink_metadata(root)?) {
         return Err(io::Error::other("Project directory changed"));
@@ -252,6 +295,14 @@ fn perform(root: &Path, action: Action) -> io::Result<Option<String>> {
             }
             "Saved".to_owned()
         }
+        Action::Remove { path, before } => {
+            let file = resolve(root, &path, false)?;
+            if read_text(&file)?.as_ref() != Some(&before) { return Err(io::Error::other("File changed since preview")); }
+            if file.metadata()?.permissions().readonly() { return Err(io::Error::other("Read only")); }
+            fs::remove_file(&file)?;
+            "Removed".to_owned()
+        }
+        Action::Search { path, query } => search(root, resolve(root, &path, false)?, &query)?,
         Action::Run { command } => run(root, &command)?,
     };
     Ok(Some(result))
@@ -366,7 +417,20 @@ mod tests {
         for bad in ["../escape", "/outside", "C:/windows", ".git/config", ".env", "nul.txt", "a:b"] {
             assert!(resolve(&root, bad, false).is_err(), "{bad}");
         }
+        let remove = |before: &str| perform(&root, Action::Remove { path: "src/test.txt".into(), before: before.into() });
+        assert!(remove("hello").is_err(), "a changed file must not be removed");
+        assert!(root.join("src/test.txt").exists());
+        let find = |query: &str| perform(&root, Action::Search { path: ".".into(), query: query.into() }).unwrap().unwrap();
+        fs::write(root.join(".env"), "привет=secret").unwrap();
+        fs::create_dir(root.join("node_modules")).unwrap();
+        fs::write(root.join("node_modules/a.js"), "привет").unwrap();
+        assert_eq!(find("ПРИВ"), "src/test.txt\t1\tПривет");
+        assert_eq!(find("absent"), "No matches");
+        assert!(perform(&root, Action::Search { path: "..".into(), query: "a".into() }).is_err());
+        assert!(perform(&root, Action::Search { path: ".".into(), query: " ".into() }).is_err());
         let output = run(&root, if cfg!(windows) { "Get-Content -Encoding UTF8 src/test.txt" } else { "cat src/test.txt" }).unwrap();
         assert!(output.contains("Привет"), "{output}");
+        remove("Привет").unwrap();
+        assert!(!root.join("src/test.txt").exists());
     }
 }

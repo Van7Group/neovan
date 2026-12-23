@@ -329,6 +329,27 @@ test("worker reports omit successful activity and keep failures and refreshes", 
   assert.ok(output.endsWith("Exact result"));
 });
 
+test("an edited file is copied before the engine may touch it and again when it is done", async () => {
+  const order = [];
+  native(() => {});
+  window.__TAURI_INTERNALS__.invoke = async (name, args) => {
+    if (name === "answer_opencode") { order.push("allow " + args.allow); return; }
+    const path = "D:/fixture/a.ts";
+    args.stream.onmessage({ permission: 1, tool: { kind: "read", toolCallId: "r", rawInput: { path } } });
+    await new Promise(r => setTimeout(r, 5));
+    args.stream.onmessage({ permission: 2, tool: { kind: "edit", toolCallId: "e", rawInput: {}, locations: [{ path }],
+      content: [{ type: "diff", path, oldText: "1", newText: "2" }] } });
+    await new Promise(r => setTimeout(r, 30));
+    args.stream.onmessage({ finished: "e", status: "completed" });
+  };
+  const project = { root: "D:/fixture", mode: "Build", approve: async () => true, refresh() {}, close() {}, touch: {
+    before: async paths => { await new Promise(r => setTimeout(r, 10)); order.push("before " + paths); },
+    after: async paths => { order.push("after " + paths); },
+  } };
+  await localChat(model, history, () => {}, () => false, 0, "", project);
+  assert.deepEqual(order, ["allow true", "before D:/fixture/a.ts", "allow true", "after D:/fixture/a.ts"]);
+});
+
 test("a server-provided reset time reaches the chat", async () => {
   native(async () => { throw "rate_limited:60000"; });
   const before = Date.now();

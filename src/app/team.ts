@@ -1,5 +1,5 @@
 import type { Approval } from "./agent";
-import { localChat, stopLocal } from "./localOpenCode";
+import { localChat, stopLocal, type Touch } from "./localOpenCode";
 import { orchestrate, workerPrompt, type Job, type Progress } from "./orchestrator";
 import type { ChatMessage } from "./protocols";
 import { limitedUntil, profileCandidates, rotationOrder, workerStart, withCandidates, type Limits } from "./fallback";
@@ -44,6 +44,7 @@ interface Team {
   dismiss: () => void;
   refresh: () => void;
   changes: (files: FileChange[]) => void;
+  touch?: Touch;
 }
 
 export async function runTeam(o: Team) {
@@ -65,7 +66,7 @@ export async function runTeam(o: Team) {
     const own = changeLog(o.root);
     let closed = false;
     return {
-      root: o.root, mode: slot && !scope ? "Explore" : "Build", scope, refresh: o.refresh,
+      root: o.root, mode: slot && !scope ? "Explore" : "Build", scope, refresh: o.refresh, touch: o.touch,
       done: (tool: { name: string; ok: boolean; edit?: { path: string; before: string; after: string } }) => {
         const edit = tool.edit;
         if (edit) o.changes(all(edit.path, edit.before, edit.after));
