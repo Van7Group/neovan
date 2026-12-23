@@ -15,14 +15,36 @@ import type { PermissionMode } from "../../app/access";
 
 type MenuKind = "access" | "model" | "variant" | null;
 
-function AttachmentThumb({ file }: { file: File }) {
+function AttachmentThumb({ file, onZoom }: { file: File; onZoom?: (file: File) => void }) {
   const [src, setSrc] = useState("");
   useEffect(() => {
     const url = URL.createObjectURL(file);
     setSrc(url);
     return () => URL.revokeObjectURL(url);
   }, [file]);
-  return src ? <img className="attach-thumb" src={src} alt="" /> : <FileText size={13} />;
+  if (!src) return <FileText size={13} />;
+  return onZoom
+    ? <button type="button" className="thumb-btn" onClick={() => onZoom(file)}><img className="attach-thumb" src={src} alt="" /></button>
+    : <img className="attach-thumb" src={src} alt="" />;
+}
+
+// Full-size preview of a pending photo, closed by the backdrop, the button or Escape.
+function Lightbox({ file, onClose, closeLabel }: { file: File; onClose: () => void; closeLabel: string }) {
+  const [src, setSrc] = useState("");
+  useEffect(() => {
+    const url = URL.createObjectURL(file);
+    setSrc(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); onClose(); } };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  return <div className="lightbox" role="dialog" aria-modal="true" onClick={onClose}>
+    <button type="button" className="lightbox-close" aria-label={closeLabel} onClick={onClose}><X size={20} /></button>
+    {src && <img src={src} alt="" onClick={e => e.stopPropagation()} />}
+  </div>;
 }
 
 interface ComposerProps {
@@ -100,8 +122,12 @@ export default function Composer({
   // from the live draft (0 = draft); the draft is saved on the first step up.
   const [histAt, setHistAt] = useState(0);
   const liveDraft = useRef("");
+  // A pending photo shown enlarged before sending.
+  const [zoom, setZoom] = useState<File | null>(null);
   const [menu, setMenu] = useState<MenuKind>(null);
   useEffect(() => { if (busy || !showAccess) setMenu(m => m === "access" ? null : m); }, [busy, showAccess]);
+  // Close the enlarged preview if its photo is removed from the pending files.
+  useEffect(() => { if (zoom && !files.includes(zoom)) setZoom(null); }, [files, zoom]);
   const taRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -176,6 +202,7 @@ export default function Composer({
 
   return (
     <div className="composer-wrap">
+      {zoom && <Lightbox file={zoom} onClose={() => setZoom(null)} closeLabel={t("close")} />}
       <div className="composer-col">
         {!!queued?.length && <div className="queue-row">
           <div className="queue-head">
@@ -203,7 +230,7 @@ export default function Composer({
             <div className="attach-row">
               {files.map((f, i) => (
                 <span key={`${f.name}-${f.size}-${i}`} className="attach-chip" title={f.name}>
-                  {isImageAttachment(f) ? <AttachmentThumb file={f} /> : <FileText size={13} />}
+                  {isImageAttachment(f) ? <AttachmentThumb file={f} onZoom={setZoom} /> : <FileText size={13} />}
                   <span className="attach-name">{f.name}</span>
                   {!canReadAttachment(f) && !isImageAttachment(f) && <small>{t("nameOnly")}</small>}
                   <button
