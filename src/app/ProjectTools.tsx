@@ -46,12 +46,16 @@ export function useApproval() {
     share: t("shareResult"),
     write: t("saveEdit"),
     run: t("runCommand"),
+    web: t("allowWeb"),
+    mcp: t("allowMcp"),
   };
   const confirm = {
     read: t("once"),
     share: t("share"),
     write: t("save"),
     run: t("run"),
+    web: t("once"),
+    mcp: t("once"),
   };
   const dialog = prompt && <div className="approval-backdrop">
     <section className="approval" role="alertdialog" aria-modal="true" aria-labelledby="approval-title"
@@ -67,6 +71,8 @@ export function useApproval() {
       <strong>{prompt.label}</strong>
       {prompt.native && <p>{prompt.model}. {t("nativeNote")}</p>}
       {prompt.kind === "run" && <p>{t("shellNote")}</p>}
+      {prompt.kind === "web" && <p>{t("webNote")}</p>}
+      {prompt.kind === "mcp" && <p>{t("mcpNote")}</p>}
       {prompt.kind === "share" && <p>{prompt.model}, {t("privateNote")}</p>}
       <div className="preview-scroll">
         {prompt.kind === "write" && prompt.before != null
@@ -75,9 +81,9 @@ export function useApproval() {
       </div>
       <footer>
         <button className="set-btn" autoFocus onClick={() => decide(false)}>{t("stop")}</button>
-        {prompt.always && (prompt.kind === "write" || prompt.kind === "run") && <button className="set-btn"
-          title={t(prompt.kind === "write" ? "autoDesc" : "fullDesc")}
-          onClick={() => { prompt.always?.(); decide(true); }}>{t(prompt.kind === "write" ? "allowEdits" : "allowEverything")}</button>}
+        {prompt.always && ["write", "run", "web", "mcp"].includes(prompt.kind) && <button className="set-btn"
+          title={prompt.kind === "write" ? t("autoDesc") : prompt.kind === "run" ? t("fullDesc") : undefined}
+          onClick={() => { prompt.always?.(); decide(true); }}>{t(prompt.kind === "write" ? "allowEdits" : prompt.kind === "run" ? "allowEverything" : "allowInChat")}</button>}
         <button className="set-btn primary" onClick={() => decide(true)}>{confirm[prompt.kind]}</button>
       </footer>
     </section>

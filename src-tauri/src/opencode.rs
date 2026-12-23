@@ -122,10 +122,25 @@ fn edit_paths_in_scope(tool: &Value, root: &Path, scope: &[PathBuf]) -> bool {
     !paths.is_empty() && paths.iter().all(|p| in_scope(p, root, scope))
 }
 
-fn permitted(tool: &Value, project: &Project) -> bool {
+// "server_tool" belongs to a server the user added. Server names have no underscore.
+fn from_server(name: &str, servers: &[String]) -> bool {
+    name.split_once('_').is_some_and(|(server, tool)| !tool.is_empty() && servers.iter().any(|s| s == server))
+}
+
+fn permitted(tool: &Value, project: &Project, servers: &[String]) -> bool {
     // Child sessions require their own permission scope.
     if tool["_meta"].get("opencode/child-session").is_some() { return false; }
     let build = project.build;
+    let input = &tool["rawInput"];
+    match tool["name"].as_str() {
+        Some("websearch") => return project.scope.is_none()
+            && input["query"].as_str().is_some_and(|q| !q.trim().is_empty()),
+        Some("webfetch") => return project.scope.is_none()
+            && input["url"].as_str().is_some_and(|u| u.starts_with("https://") || u.starts_with("http://")),
+        // Such a tool may change anything its server can, so only the implementing lead has it.
+        Some(name) if from_server(name, servers) => return build && project.scope.is_none() && input.is_object(),
+        _ => {}
+    }
     match tool["kind"].as_str() {
         Some("read" | "search") => tool["rawInput"].is_object(),
         // Write workers never run commands; the lead checks the result.
@@ -140,7 +155,7 @@ fn permitted(tool: &Value, project: &Project) -> bool {
 // Tools the engine may offer. `build` is None without a project. OpenCode ends the whole
 // turn when a tool call is declined, so a tool that `permitted` always refuses must be
 // denied here: the model then never sees it. Only the lead loads skills, which are text.
-fn permissions(build: Option<bool>, worker: bool) -> Value {
+fn permissions(build: Option<bool>, worker: bool, servers: &[String]) -> Value {
     let Some(build) = build else { return json!({"*":"deny"}) };
     let mut rules = json!({"*":"deny","read":"ask","glob":"ask","grep":"ask",
         "external_directory":"deny","task":"deny","subagent":"deny"});
@@ -148,6 +163,13 @@ fn permissions(build: Option<bool>, worker: bool) -> Value {
     if !worker {
         rules["skill"] = json!("allow");
         if build { rules["shell"] = json!("ask"); }
+    }
+    // Write workers keep to their files, everyone else may look things up.
+    if !(worker && build) {
+        for tool in ["websearch", "webfetch"] { rules[tool] = json!("ask"); }
+    }
+    if build && !worker {
+        for server in servers { rules[format!("{server}_*")] = json!("ask"); }
     }
     rules
 }
@@ -275,6 +297,8 @@ struct Lease {
     claim: Option<(Claims, usize)>,
     // The user's own provider keys, by provider name.
     keys: Vec<(String, String)>,
+    // MCP servers the user added, as the engine takes them.
+    servers: Vec<Value>,
 }
 
 impl Drop for Lease {
@@ -355,7 +379,7 @@ impl Local {
             claims[me] = keys;
             (Arc::clone(&self.2), me)
         });
-        Ok(Lease { pool: Arc::clone(pool), epoch, claim, keys: Vec::new() })
+        Ok(Lease { pool: Arc::clone(pool), epoch, claim, keys: Vec::new(), servers: Vec::new() })
     }
 
     pub fn stop(&self) {
@@ -481,6 +505,7 @@ pub async fn local_opencode(
     let mut lease = state.reserve_in(worker, slot, claimed)?;
     tauri::async_runtime::spawn_blocking(move || {
         lease.keys = crate::providers::keys(&app);
+        if !lease.pool.explore && project.as_ref().is_some_and(|p| p.build) { lease.servers = crate::mcp::servers(&app); }
         let lease = lease;
         lease.request(profile, project, model, prompt, parent, turn, |chunk| {
             if !lease.current() { return false; }
@@ -529,6 +554,8 @@ struct Process {
     work: PathBuf,
     // Providers the user connected with their own key.
     providers: Vec<String>,
+    // MCP servers go to the engine over its input: files and the environment are visible to agents.
+    servers: Vec<Value>,
     // Key files exist only until OpenCode has read them, before any agent can run.
     secrets: Mutex<Vec<PathBuf>>,
     _temp: tempfile::TempDir,
@@ -564,6 +591,18 @@ fn catalog_ready(models: &[Value], wanted: Option<&str>, providers: &[String]) -
             providers.iter().all(|p| listed.contains(&p.as_str()))
         }
     }
+}
+
+fn server_names(servers: &[Value]) -> Vec<String> {
+    servers.iter().filter_map(|s| s["name"].as_str().map(str::to_owned)).collect()
+}
+
+// What a running tool works on, for the line under the reply.
+fn step(update: &Value) -> Value {
+    let input = &update["rawInput"];
+    let target = ["command", "path", "query", "url", "pattern"].iter().find_map(|key| input[*key].as_str()).unwrap_or("");
+    json!({"step":update["toolCallId"],"kind":update["kind"],"name":update["title"],
+        "target":target.chars().take(300).collect::<String>()})
 }
 
 impl Process {
@@ -781,11 +820,13 @@ impl Engine {
             .stderr(if cfg!(test) { Stdio::inherit() } else { Stdio::null() });
         // No inherited API keys. Pass only what the Windows toolchain needs.
         let shell = system.join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-        let permission = permissions(project.as_ref().map(|p| p.build), lease.pool.explore);
+        let permission = permissions(project.as_ref().map(|p| p.build), lease.pool.explore, &server_names(&lease.servers));
         // NeoVan names chats itself. OpenCode would ask a paid model of the provider for a title.
         let (provider, secrets) = provider_config(root, &lease.keys).map_err(|_| "temp")?;
         let mut config = json!({"permission":permission,"shell":shell,"provider":provider,
-            "agent":{"title":{"disable":true}}});
+            "agent":{"title":{"disable":true}},
+            // Works without a key. The engine picks no search service by itself.
+            "websearch":{"provider":"exa"}});
         if project.is_some() {
             if let Ok(plugin) = context_plugin(root) {
                 config["plugins"] = json!([plugin]);
@@ -852,6 +893,7 @@ impl Engine {
         let process = Arc::new(Process {
             child, input: Mutex::new(input), routes, seq: AtomicU64::new(0), pid, work, _temp: temp,
             providers: lease.keys.iter().map(|(id, _)| id.clone()).collect(), secrets: Mutex::new(secrets),
+            servers: lease.servers.clone(),
         });
         // Stop may have raced with cmd.spawn before the child was registered.
         if !lease.current() { return Err("closed".into()); }
@@ -921,6 +963,10 @@ impl Engine {
                     }
                 }
                 if method == "session/prompt" && msg["params"]["sessionId"].as_str() == self.session.as_deref()
+                    && u["sessionUpdate"] == "tool_call_update" && u["status"] == "in_progress"
+                    && !emit(step(u))
+                { return Err("closed".into()); }
+                if method == "session/prompt" && msg["params"]["sessionId"].as_str() == self.session.as_deref()
                     && u["sessionUpdate"] == "tool_call_update"
                     && matches!(u["status"].as_str(), Some("completed" | "failed"))
                     && !emit(json!({"finished":u["toolCallId"],"status":u["status"]}))
@@ -939,7 +985,7 @@ impl Engine {
                 let started = Instant::now();
                 let ours = method == "session/prompt"
                     && params["sessionId"].as_str() == self.session.as_deref();
-                let fits = ours && self.project.as_ref().is_some_and(|p| permitted(tool, p));
+                let fits = ours && self.project.as_ref().is_some_and(|p| permitted(tool, p, &server_names(&self.process.servers)));
                 let allowed = fits && once.is_some() && emit(json!({"ask":tool}));
                 deadline += started.elapsed();
                 if ours {
@@ -994,7 +1040,7 @@ impl Engine {
     fn new_session(&mut self) -> Result<(), String> {
         let session = self.setup(
             "session/new",
-            json!({"cwd":dunce::simplified(&self.process.work),"mcpServers":[]}),
+            json!({"cwd":dunce::simplified(&self.process.work),"mcpServers":self.process.servers}),
         )?;
         let id = session["sessionId"].as_str().ok_or("session")?.to_owned();
         {
@@ -1170,7 +1216,7 @@ mod tests {
         reject(folder(false), text.clone(), Some(" ".into()), None);
         for kind in ["read", "search", "execute", "edit", "move", "delete", "think"] {
             let tool = json!({"kind":kind,"rawInput":{"command":"node check.mjs"}});
-            assert_eq!(permitted(&tool, &plain(false)), matches!(kind, "read" | "search"));
+            assert_eq!(permitted(&tool, &plain(false), &[]), matches!(kind, "read" | "search"));
         }
     }
 
@@ -1193,17 +1239,17 @@ mod tests {
         let edit = |paths: &[PathBuf]| json!({"kind":"edit","rawInput":{},
             "locations":paths.iter().map(|p| json!({"path":p})).collect::<Vec<_>>(),
             "content":paths.iter().map(|p| json!({"type":"diff","path":p,"newText":"x"})).collect::<Vec<_>>()});
-        assert!(permitted(&edit(&[root.join("src").join("a.txt")]), &project));
-        assert!(permitted(&edit(&[root.join("SRC").join("A.TXT")]), &project));
-        assert!(permitted(&edit(&[root.join("docs").join("new").join("b.md")]), &project));
-        assert!(!permitted(&edit(&[root.join("src").join("b.txt")]), &project));
-        assert!(!permitted(&edit(&[root.join("src").join("a.txt"), root.join("main.rs")]), &project));
-        assert!(!permitted(&edit(&[root.join("docs").join("..").join("main.rs")]), &project));
-        assert!(!permitted(&edit(&[root.join("src").join("a.txt.bak")]), &project));
-        assert!(!permitted(&edit(&[]), &project));
-        assert!(!permitted(&json!({"kind":"edit","rawInput":{}}), &project));
-        assert!(!permitted(&json!({"kind":"execute","rawInput":{"command":"node check.mjs"}}), &project));
-        assert!(permitted(&json!({"kind":"read","rawInput":{}}), &project));
+        assert!(permitted(&edit(&[root.join("src").join("a.txt")]), &project, &[]));
+        assert!(permitted(&edit(&[root.join("SRC").join("A.TXT")]), &project, &[]));
+        assert!(permitted(&edit(&[root.join("docs").join("new").join("b.md")]), &project, &[]));
+        assert!(!permitted(&edit(&[root.join("src").join("b.txt")]), &project, &[]));
+        assert!(!permitted(&edit(&[root.join("src").join("a.txt"), root.join("main.rs")]), &project, &[]));
+        assert!(!permitted(&edit(&[root.join("docs").join("..").join("main.rs")]), &project, &[]));
+        assert!(!permitted(&edit(&[root.join("src").join("a.txt.bak")]), &project, &[]));
+        assert!(!permitted(&edit(&[]), &project, &[]));
+        assert!(!permitted(&json!({"kind":"edit","rawInput":{}}), &project, &[]));
+        assert!(!permitted(&json!({"kind":"execute","rawInput":{"command":"node check.mjs"}}), &project, &[]));
+        assert!(permitted(&json!({"kind":"read","rawInput":{}}), &project, &[]));
         // Two workers can never hold overlapping paths, even if the plan allowed it.
         let local = Local::default();
         let first = local.reserve(Some(1), &[root.join("src")]).unwrap();
@@ -1331,7 +1377,9 @@ mod tests {
     #[test]
     fn offered_tools_match_what_the_app_can_allow() {
         for (build, worker) in [(true, false), (false, false), (true, true), (false, true)] {
-            let rules = permissions(Some(build), worker);
+            let rules = permissions(Some(build), worker, &["demo".to_string()]);
+            assert_eq!(rules["demo_*"] == "ask", build && !worker);
+            for tool in ["websearch", "webfetch"] { assert_eq!(rules[tool] == "ask", !(build && worker)); }
             assert_eq!(rules["*"], "deny");
             assert_eq!(rules["external_directory"], "deny");
             for tool in ["read", "glob", "grep"] { assert_eq!(rules[tool], "ask"); }
@@ -1339,7 +1387,37 @@ mod tests {
             assert_eq!(rules["shell"] == "ask", build && !worker);
             assert_eq!(rules["skill"] == "allow", !worker);
         }
-        assert_eq!(permissions(None, false), json!({"*":"deny"}));
+        assert_eq!(permissions(None, false, &["demo".to_string()]), json!({"*":"deny"}));
+    }
+
+    #[test]
+    fn web_and_server_tools_follow_the_role() {
+        let project = |build, scope| Project { root: "D:/p".into(), build, scope };
+        let servers = ["demo".to_string()];
+        let call = |name: &str, input: Value| json!({"name":name,"kind":"other","rawInput":input});
+        let search = call("websearch", json!({"query":"x"}));
+        let page = call("webfetch", json!({"url":"https://example.com"}));
+        let tool = call("demo_echo", json!({}));
+        let writer = project(true, Some(vec!["D:/p/a".into()]));
+        for web in [&search, &page] {
+            assert!(permitted(web, &project(true, None), &servers) && permitted(web, &project(false, None), &servers));
+            assert!(!permitted(web, &writer, &servers));
+        }
+        assert!(!permitted(&call("webfetch", json!({"url":"file:///c:/x"})), &project(true, None), &servers));
+        assert!(!permitted(&call("websearch", json!({"query":" "})), &project(true, None), &servers));
+        assert!(permitted(&tool, &project(true, None), &servers));
+        assert!(!permitted(&tool, &project(false, None), &servers) && !permitted(&tool, &writer, &servers));
+        for other in ["opencode_worktree_remove", "demo", "demo_", "demos_echo"] {
+            assert!(!permitted(&call(other, json!({})), &project(true, None), &servers), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_running_tool_is_described_shortly() {
+        let shown = step(&json!({"toolCallId":"c","kind":"execute","title":"shell","rawInput":{"command":"x".repeat(900)}}));
+        assert_eq!(shown["step"], "c");
+        assert_eq!(shown["target"].as_str().unwrap().len(), 300);
+        assert_eq!(step(&json!({"toolCallId":"c","kind":"other","title":"demo_echo","rawInput":{}}))["target"], "");
     }
 
     #[test]
@@ -1378,14 +1456,14 @@ mod tests {
         }));
         assert!(!gate.ask(&json!({}), |_| gate.respond(None, false)));
         let command = json!({"kind":"execute","rawInput":{"command":"node check.mjs"}});
-        assert!(permitted(&command, &plain(true)));
+        assert!(permitted(&command, &plain(true), &[]));
         let mut child = command.clone();
         child["_meta"] = json!({"opencode/child-session":{"depth":1}});
-        assert!(!permitted(&child, &plain(true)));
-        assert!(!permitted(&command, &plain(false)));
-        assert!(!permitted(&json!({"kind":"edit","rawInput":{}}), &plain(false)));
-        assert!(!permitted(&json!({"kind":"execute","title":"safe"}), &plain(true)));
-        assert!(!permitted(&json!({"kind":"other"}), &plain(true)));
+        assert!(!permitted(&child, &plain(true), &[]));
+        assert!(!permitted(&command, &plain(false), &[]));
+        assert!(!permitted(&json!({"kind":"edit","rawInput":{}}), &plain(false), &[]));
+        assert!(!permitted(&json!({"kind":"execute","title":"safe"}), &plain(true), &[]));
+        assert!(!permitted(&json!({"kind":"other"}), &plain(true), &[]));
     }
 
     // Opt-in integration tests only. Engine::submit also requires an exact catalog match.

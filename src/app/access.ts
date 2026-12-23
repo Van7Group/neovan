@@ -26,6 +26,19 @@ export function onlyLooks(action: Approval, root = "") {
     LISTING.test(part) || GIT.test(part) || (CONTENT.test(part) && !part.includes("*")));
 }
 
+// "Allow in this chat" covers one tool. Web access covers public addresses only.
+export function chatGrant(action: Approval): string | undefined {
+  if (action.kind === "mcp") return "mcp:" + action.label;
+  if (action.kind !== "web") return undefined;
+  if (!/^https?:/i.test(action.label)) return "web";
+  try {
+    const host = new URL(action.label).hostname.toLowerCase().replace(/\.$/, "");
+    const inside = !host.includes(".") || host.startsWith("[") || /^(0|10|127|169\.254|192\.168|172\.(1[6-9]|2\d|3[01]))\./.test(host) ||
+      /\.(local|localhost|internal|lan|home|arpa)$/.test(host);
+    return inside ? undefined : "web";
+  } catch { return undefined; }
+}
+
 // The user chose the project folder, so ordinary reads inside it need no dialog, as in OpenCode.
 export function automatic(mode: PermissionMode, agent: string, action: Approval, root?: string) {
   const full = mode === "autoaccept" && agent === "Build";
@@ -34,6 +47,8 @@ export function automatic(mode: PermissionMode, agent: string, action: Approval,
     case "share": return full || (action.source === "file" && !sensitive(action));
     case "write": return full || (mode === "edits" && agent === "Build");
     case "run": return full || (agent === "Build" && onlyLooks(action, root));
+    // A query or an address leaves this computer, and a server tool may change anything.
+    case "web": case "mcp": return full;
     default: return false;
   }
 }

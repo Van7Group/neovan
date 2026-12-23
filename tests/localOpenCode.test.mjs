@@ -404,3 +404,37 @@ test("a multi-line command takes one line in the reply, for the lead and for age
   }
   assert.equal((await run("failed", 1)).lines.length, 3);
 });
+
+test("web and server tools ask with their real target, and the running step is shown", async () => {
+  const asked = [], steps = [], answers = [];
+  let output = "", mode = "Build";
+  const run = async () => {
+    window.__TAURI_INTERNALS__.invoke = async (name, args) => {
+      if (name === "answer_opencode") { answers.push(args.allow); return; }
+      const tools = [
+        { name: "websearch", kind: "other", title: "tauri", rawInput: { query: "tauri" } },
+        { name: "webfetch", kind: "fetch", title: "https://a.b/c", rawInput: { url: "https://a.b/c" } },
+        { name: "demo_echo", kind: "other", title: "demo_echo", rawInput: { text: "hey" } },
+      ];
+      for (const [i, tool] of tools.entries()) {
+        const id = String(i);
+        args.stream.onmessage({ step: id, kind: tool.kind, name: tool.name, target: tool.rawInput.query ?? tool.rawInput.url ?? "" });
+        args.stream.onmessage({ permission: i, tool: { ...tool, toolCallId: id } });
+        await new Promise(r => setImmediate(r));
+        args.stream.onmessage({ finished: id, status: "completed" });
+      }
+      args.stream.onmessage("done");
+    };
+    await localChat(model, history, s => { output = s; }, () => false, 0, "web" + mode, { root: "D:/w", mode,
+      approve: async a => { asked.push([a.kind, a.label]); return true; }, refresh() {}, close() {}, step: s => steps.push(s && s.kind + " " + s.text) });
+  };
+  await run();
+  assert.deepEqual(asked, [["web", "tauri"], ["web", "https://a.b/c"], ["mcp", "demo_echo"]]);
+  assert.deepEqual(answers, [true, true, true]);
+  assert.equal(output, "✓ web: tauri\n✓ https://a.b/c\n✓ demo_echo\ndone");
+  assert.deepEqual(steps, ["web tauri", undefined, "fetch https://a.b/c", undefined, "use demo_echo", undefined]);
+  asked.length = answers.length = 0; mode = "Plan";
+  await run();
+  assert.deepEqual(asked.map(a => a[0]), ["web", "web"], "a plan may look things up but not use servers");
+  assert.deepEqual(answers, [true, true, false]);
+});

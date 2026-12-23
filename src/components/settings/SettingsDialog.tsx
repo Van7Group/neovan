@@ -8,7 +8,7 @@ import {
   Info,
   Keyboard,
   Palette,
-  Plug,
+  Plug, Blocks,
   SlidersHorizontal, Trash2,
   X,
   type LucideIcon,
@@ -18,6 +18,7 @@ import { THEMES } from "../../themes/themes";
 import type { ProjectItem } from "../../types";
 import { APP_VERSION, type UpdateCheck } from "../../app/updates";
 import type { Provider } from "../../app/useProvider";
+import { McpPage } from "./McpPage";
 import { KeysPage, ModelsPage, LimitsPage } from "./ProviderPages";
 
 export type PageId =
@@ -27,6 +28,7 @@ export type PageId =
   | "providers"
   | "limits"
   | "models"
+  | "mcp"
   | "projects"
   | "about";
 
@@ -140,6 +142,7 @@ export default function SettingsDialog({
         { id: "providers", label: t("providers"), icon: Plug },
         { id: "limits", label: t("limits"), icon: ChartColumn },
         { id: "models", label: t("modelsPage"), icon: Cpu },
+        { id: "mcp", label: t("mcpPage"), icon: Blocks },
         { id: "projects", label: t("projectsPage"), icon: FolderGit2 },
       ],
     },
@@ -335,6 +338,8 @@ export default function SettingsDialog({
                 <ModelsPage provider={provider} variant={variant} onVariantChange={onVariantChange}
                   onAdd={() => setPage("providers")} />
               )}
+
+              {page === "mcp" && <McpPage busy={provider.working} />}
 
               {page === "projects" && (
                 <>

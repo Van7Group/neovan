@@ -1,5 +1,6 @@
 import { Fragment, memo, useEffect, useRef, useState } from "react";
-import { Check, Copy } from "lucide-react";
+import { Check, Copy, FileText, Globe, Pencil, Plug, Search, Terminal } from "lucide-react";
+import type { Step } from "../../app/localOpenCode";
 import type { Block } from "../../types";
 import { useLang } from "../../app/i18n";
 import type { TeamRun } from "../../app/sessions";
@@ -32,7 +33,10 @@ export function formatElapsed(totalSeconds: number) {
   return h > 0 ? `${h}:${two(m)}:${two(s)}` : `${m}:${two(s)}`;
 }
 
-function WorkingIndicator({startedAt}: {startedAt:number}) {
+const stepIcon = { read: FileText, search: Search, edit: Pencil, run: Terminal, fetch: Globe, web: Globe, use: Plug };
+const stepName = { read: "stepRead", search: "stepSearch", edit: "stepEdit", run: "stepRun", fetch: "stepFetch", web: "stepWeb", use: "stepUse" } as const;
+
+function WorkingIndicator({startedAt, step}: {startedAt:number; step?: Step}) {
   const { t } = useLang();
   const seconds = () => Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
   const [elapsed, setElapsed] = useState(seconds);
@@ -40,9 +44,11 @@ function WorkingIndicator({startedAt}: {startedAt:number}) {
     const id = window.setInterval(() => setElapsed(seconds()), 1000);
     return () => window.clearInterval(id);
   }, [startedAt]);
+  const Icon = step && stepIcon[step.kind];
   return <div className="working">
     <span className="dots3"><i /><i /><i /></span>
     {t("working", { seconds: formatElapsed(elapsed) })}
+    {step && Icon && <span className="working-step" title={step.text}><Icon size={13} />{t(stepName[step.kind])}<code>{step.text}</code></span>}
   </div>;
 }
 
@@ -53,7 +59,7 @@ function MessageList({
   runs = noRuns,
   onOpenAgent, onQuote, quoteSource,
   onResume,
-  working,
+  working, step,
   startedAt,
   autoScroll,
   onUndo,
@@ -66,6 +72,7 @@ function MessageList({
   onOpenAgent?: (run: string, index: number) => void;
   onResume?: (run: string) => void;
   working: boolean;
+  step?: Step;
   startedAt: number;
   autoScroll: boolean;
   onUndo?: (index: number) => Promise<string | undefined>;
@@ -157,7 +164,7 @@ function MessageList({
             </div>
           );
         })}
-        {working && <WorkingIndicator key={startedAt} startedAt={startedAt} />}
+        {working && <WorkingIndicator key={startedAt} startedAt={startedAt} step={step} />}
       </div>
     </div>
   );

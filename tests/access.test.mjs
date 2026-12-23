@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { automatic, onlyLooks, sensitive } from "../src/app/access.ts";
+import { automatic, chatGrant, onlyLooks, sensitive } from "../src/app/access.ts";
 
 const actions = [{kind:"read",label:"read: src/a.ts",text:"{}"}, {kind:"write",label:"src/a.ts"}, {kind:"run",label:"C:/demo"},
   {kind:"share", source:"file", label:"a.ts"}, {kind:"share", source:"command", label:"git status"}];
@@ -43,4 +43,21 @@ test("only plainly harmless looking commands skip the question", () => {
   assert.equal(onlyLooks({kind:"write", label:root, text:"ls"}, root), false);
   assert.equal(automatic("prompt", "Build", {kind:"run", label:root, text:"ls"}, root), true);
   assert.equal(automatic("prompt", "Plan", {kind:"run", label:root, text:"ls"}, root), false);
+});
+
+test("web and server tools ask unless access is full, and a chat grant stays narrow", () => {
+  const web = { kind: "web", label: "tauri release", text: "" }, tool = { kind: "mcp", label: "demo_echo", text: "" };
+  for (const action of [web, tool]) {
+    assert.equal(automatic("prompt", "Build", action), false);
+    assert.equal(automatic("edits", "Build", action), false);
+    assert.equal(automatic("autoaccept", "Plan", action), false);
+    assert.equal(automatic("autoaccept", "Build", action), true);
+  }
+  assert.equal(chatGrant(web), "web");
+  assert.equal(chatGrant({ ...web, label: "https://example.com/a" }), "web");
+  assert.equal(chatGrant(tool), "mcp:demo_echo");
+  for (const label of ["http://localhost:3000", "http://127.0.0.1/", "https://192.168.1.1/", "http://10.0.0.5", "http://172.20.1.1", "http://169.254.169.254/x", "http://[::1]/", "http://2130706433/", "http://nas.local", "http://router/"]) {
+    assert.equal(chatGrant({ ...web, label }), undefined, label);
+  }
+  assert.equal(chatGrant({ kind: "run", label: "x", text: "" }), undefined);
 });

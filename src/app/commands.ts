@@ -13,10 +13,50 @@ const INIT = "Study this project and create AGENTS.md in its root, or improve th
   "Keep it short: what the project is, how to run, test and build it, its structure and the rules a new developer would not guess. " +
   "Check every command and path against the project files.";
 
+// A command the project keeps in a file, in the format OpenCode and Claude Code share.
+export type CustomCommand = { name: string; description: string; body: string };
+export const COMMAND_FOLDERS = [".opencode/command", ".opencode/commands", ".claude/commands"];
+
+export function readCommand(file: string, text: string): CustomCommand | undefined {
+  const name = /^([\p{L}\p{N}_-]{1,40})\.md$/u.exec(file)?.[1].toLowerCase();
+  if (!name || (COMMANDS as readonly string[]).includes(name)) return undefined;
+  const head = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
+  const body = (head ? text.slice(head[0].length) : text).trim();
+  if (!body) return undefined;
+  const line = head && /^description:[ \t]*(.+)$/m.exec(head[1])?.[1].trim().replace(/^(["'])(.*)\1$/, "$2");
+  return { name, body, description: (line || body.split("\n")[0].replace(/^[#\s]+/, "")).slice(0, 120) };
+}
+
+export async function loadCommands(read: (action: { tool: "list" | "read"; path: string }) => Promise<string | null>) {
+  const found = new Map<string, CustomCommand>();
+  for (const folder of COMMAND_FOLDERS) {
+    const names = await read({ tool: "list", path: folder }).catch(() => null);
+    for (const file of (names ?? "").split("\n").filter(n => n.endsWith(".md")).slice(0, 50)) {
+      const command = readCommand(file, await read({ tool: "read", path: folder + "/" + file }).catch(() => null) ?? "");
+      if (command && !found.has(command.name)) found.set(command.name, command);
+    }
+  }
+  return [...found.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function fill(body: string, args: string) {
+  const words = [...args.matchAll(/"([^"]*)"|(\S+)/g)].map(m => m[1] ?? m[2]);
+  let used = false;
+  const text = body.replace(/\$(ARGUMENTS|[1-9])(?!\d)/g, (_, key: string) => {
+    used = true;
+    return key === "ARGUMENTS" ? args : words[Number(key) - 1] ?? "";
+  });
+  return used || !args ? text : text + "\n\n" + args;
+}
+
 // The engine has slash commands of its own, so ours are replaced by plain words before sending.
-export function expand(raw: string): { mode?: AutoMode; text: string; title: string } | undefined {
+export function expand(raw: string, custom: CustomCommand[] = []): { mode?: AutoMode; text: string; title: string } | undefined {
   const match = /^\/(plan|team|review|init)(?:\s+([\s\S]*))?$/.exec(raw.trim());
-  if (!match) return undefined;
+  if (!match) {
+    const own = /^\/([\p{L}\p{N}_-]+)(?:\s+([\s\S]*))?$/u.exec(raw.trim());
+    const command = own && custom.find(c => c.name === own[1].toLowerCase());
+    return command ? { text: fill(command.body, own[2] ?? ""), title: raw.trim() } : undefined;
+  }
   const [, name, rest = ""] = match;
   const title = rest || raw.trim();
   if (name === "plan") return { mode: "plan", title,
@@ -31,7 +71,7 @@ export type Completion = { kind: "command" | "file"; query: string; from: number
 export function completion(text: string, caret: number): Completion | undefined {
   const before = text.slice(0, caret);
   const to = caret + /^\S*/.exec(text.slice(caret))![0].length;
-  const command = /^\/([a-z]*)$/i.exec(before);
+  const command = /^\/([\p{L}\p{N}_-]*)$/u.exec(before);
   if (command) return { kind: "command", query: command[1].toLowerCase(), from: 0, to };
   const file = /(?:^|\s)@([^\s@"]*)$/.exec(before);
   return file ? { kind: "file", query: file[1], from: caret - file[1].length - 1, to } : undefined;

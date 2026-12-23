@@ -35,6 +35,10 @@ export interface Touch {
   after: (paths: string[]) => Promise<void>;
 }
 
+// What the agent is doing right now. The words around it are up to the interface.
+export type StepKind = "read" | "search" | "edit" | "run" | "fetch" | "web" | "use";
+export interface Step { kind: StepKind; text: string }
+
 interface Project {
   root: string;
   mode: string;
@@ -44,6 +48,7 @@ interface Project {
   close: () => void;
   refresh: () => void;
   touch?: Touch;
+  step?: (now?: Step) => void;
   // A finished tool call, with file contents when it was an edit.
   done?: (tool: { name: string; ok: boolean; edit?: { path: string; before: string; after: string } }) => void;
 }
@@ -51,8 +56,9 @@ interface Project {
 interface Tool {
   toolCallId: string;
   kind: string;
+  name?: string;
   title?: string;
-  rawInput: { command?: string; cwd?: string; path?: string };
+  rawInput: { command?: string; cwd?: string; path?: string; query?: string; url?: string };
   content?: { type: string; path: string; oldText?: string; newText?: string }[];
   locations?: { path: string }[];
 }
@@ -66,7 +72,20 @@ function touched(tool: Tool) {
 export type EngineStage = "enginePrepare" | "engineLaunch" | "engineInit" | "engineSession" | "engineRetry";
 type Progress = { stage: EngineStage | "engineReady" };
 type OnStage = (stage?: EngineStage) => void;
-type Event = string | Progress | { permission: number; tool: Tool } | { finished: string; status: string };
+type Event = string | Progress | { permission: number; tool: Tool } | { finished: string; status: string }
+  | { step: string; kind: string; name: string; target: string };
+
+const oneLine = (text: string) => text.replace(/\s+/g, " ").trim().slice(0, 200);
+const webTool = (name?: string) => name === "websearch" || name === "webfetch";
+// The native side only lets through tools of servers the user added.
+const serverTool = (tool: Tool) => tool.kind === "other" && !webTool(tool.name);
+
+export function describeStep(event: { kind: string; name: string; target: string }): Step {
+  const kind: StepKind = event.name === "websearch" ? "web" : event.name === "webfetch" ? "fetch"
+    : event.kind === "execute" ? "run" : event.kind === "read" || event.kind === "search" ? event.kind
+    : ["edit", "move", "delete"].includes(event.kind) ? "edit" : "use";
+  return { kind, text: oneLine(kind === "use" ? event.name : event.target || event.name) };
+}
 
 export function engineFailure(error: unknown): "engineTimeout" | "engineDisconnected" | undefined {
   if (error === "timeout") return "engineTimeout";
@@ -104,6 +123,11 @@ export async function localCatalog(profile = 0, progress?: OnStage): Promise<Ret
 function preview(tool: Tool): Approval {
   const input = tool.rawInput;
   const label = tool.kind + ": " + (input.path || tool.title || tool.toolCallId);
+  if (webTool(tool.name)) {
+    const target = input.query ?? input.url ?? "";
+    return { kind: "web", label: target, text: target, native: true };
+  }
+  if (serverTool(tool)) return { kind: "mcp", label: tool.name ?? label, text: JSON.stringify(input, null, 2), native: true };
   if (tool.kind === "execute") {
     return { kind: "run", label: input.cwd || "PowerShell", text: input.command!, native: true };
   }
@@ -127,6 +151,8 @@ export async function localChat(id: string, history: ChatMessage[], display: (te
   if (!worker) cursors.delete(scope);
   const turn = crypto.randomUUID();
   const tools = new Map<string, Tool>();
+  const steps = new Map<string, Step>();
+  const showStep = () => project?.step?.([...steps.values()].at(-1));
   let approved = 0;
   let closed = false;
   const handle = async (event: Event) => {
@@ -139,16 +165,23 @@ export async function localChat(id: string, history: ChatMessage[], display: (te
       progress?.(event.stage === "engineReady" ? undefined : event.stage);
       return;
     }
+    if ("step" in event) {
+      steps.set(event.step, describeStep(event));
+      showStep();
+      return;
+    }
     if ("finished" in event) {
+      if (steps.delete(event.finished)) showStep();
       const tool = tools.get(event.finished);
       if (!tool) return;
       tools.delete(event.finished);
       const edited = touched(tool);
       if (edited.length) void project?.touch?.after(edited);
-      if (!["read", "search"].includes(tool.kind)) project?.refresh();
+      if (!["read", "search"].includes(tool.kind) && !webTool(tool.name)) project?.refresh();
       // Scripts span many lines. Only one line is an action, the rest would show up as reply text.
-      const name = (tool.kind === "execute" ? tool.rawInput.command ?? "shell" : tool.rawInput.path || tool.title || tool.kind)
-        .replace(/\s+/g, " ").trim().slice(0, 200);
+      const name = oneLine(tool.kind === "execute" ? tool.rawInput.command ?? "shell"
+        : tool.name === "websearch" ? "web: " + tool.rawInput.query
+        : serverTool(tool) ? tool.name ?? tool.kind : tool.rawInput.path || tool.title || tool.kind);
       const change = tool.content?.find(c => c.type === "diff" && typeof c.newText === "string");
       const ok = event.status === "completed";
       project?.done?.({ name, ok,
@@ -161,7 +194,7 @@ export async function localChat(id: string, history: ChatMessage[], display: (te
     }
     const { permission, tool } = event;
     let allow = false;
-    if (project && (project.mode === "Build" || ["read", "search"].includes(tool.kind))) {
+    if (project && (project.mode === "Build" || ["read", "search"].includes(tool.kind) || webTool(tool.name))) {
       allow = await project.approve(preview(tool));
     }
     if (closed || stopped()) return;

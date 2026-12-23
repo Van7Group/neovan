@@ -1,16 +1,16 @@
 import { invoke } from "@tauri-apps/api/core";
 import { isTauri } from "./updates";
-import { type EngineStage, forgetCursor, LEAD_SLOTS, localChat, stopLocal, SUGGESTION_SLOT } from "./localOpenCode";
+import { type EngineStage, forgetCursor, LEAD_SLOTS, localChat, type Step, stopLocal, SUGGESTION_SLOT } from "./localOpenCode";
 import { runTeam, waitForLimit } from "./team";
 import { decideMode } from "./automode";
-import { type AppCommand, expand } from "./commands";
+import { type AppCommand, type CustomCommand, expand as expandWith, loadCommands } from "./commands";
 import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
 import { imageDataUrl, toImagePart } from "./attachments";
 import type { ImagePart } from "./protocols";
 import { useRunLabels } from "../components/chat/RunCard";
 import { SessionMeters } from "../components/layout/SessionMeters";
 import { ChangeList } from "../components/chat/Changes";
-import { automatic, type PermissionMode } from "./access";
+import { automatic, chatGrant, type PermissionMode } from "./access";
 import { runAgent, type Approval } from "./agent";
 import { useApproval, FileBrowser } from "./ProjectTools";
 import { Activity, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -213,6 +213,11 @@ function Shell() {
   const leadSlots = useRef(new Map<string, number>());
   const teamSessions = useRef(new Set<string>());
   const teamRunning = useRef(0);
+  // Web access and server tools allowed for one chat, until the app closes.
+  const chatGrants = useRef(new Set<string>());
+  const [steps, setSteps] = useState<Record<string, Step>>({});
+  const [custom, setCustom] = useState<CustomCommand[]>([]);
+  const expand = (text: string) => expandWith(text, custom);
   const approval = useApproval();
   const asking = !!approval.dialog;
   useEffect(() => { if (asking) callUser(); }, [asking]);
@@ -641,14 +646,28 @@ function Shell() {
     let mode: PermissionMode = access;
     const isStopped = () => stoppedSessions.current.has(sid);
     const held = () => !!root && !isStopped() && grantedNow.current.includes(root);
+    const onStep = (now?: Step) => setSteps(prev => {
+      const old = prev[sid];
+      if (old?.kind === now?.kind && old?.text === now?.text) return prev;
+      const next = { ...prev };
+      if (now) next[sid] = now; else delete next[sid];
+      return next;
+    });
+    const grantKey = (action: Approval) => {
+      const key = chatGrant(action);
+      return key && sid + " " + key;
+    };
+    const remembered = (action: Approval) => chatGrants.current.has(grantKey(action) ?? "");
+    const lasting = (action: Approval) => action.kind !== "web" && action.kind !== "mcp" ? always(action)
+      : grantKey(action) ? () => { chatGrants.current.add(grantKey(action)!); } : undefined;
     const always = (action: Approval) => () => {
       mode = action.kind === "run" ? "autoaccept" : "edits";
       chooseAccess(mode, sid);
     };
     const approve = (action: Approval) => {
       if (!root || !held()) return Promise.resolve(false);
-      if (automatic(mode, agent, action, root)) return Promise.resolve(true);
-      return approval.ask(root, model.name, action, agent === "Build" ? always(action) : undefined, sid);
+      if (automatic(mode, agent, action, root) || remembered(action)) return Promise.resolve(true);
+      return approval.ask(root, model.name, action, agent === "Build" || action.kind === "web" ? lasting(action) : undefined, sid);
     };
     const log = root ? changeLog(root) : undefined;
     // File copies for undo. A continued run adds to the copies of its first part.
@@ -673,7 +692,7 @@ function Shell() {
         provider.limitsOf(), isStopped,
         ({ model: candidateModel, profile }) => localChat(candidateModel, history, onText, isStopped, profile, sid, root ? {
           root, mode: agent,
-          approve, touch,
+          approve, touch, step: onStep,
           close: () => approval.dismiss(sid),
           refresh: () => setRevision(n => n + 1),
           done: ({ edit }) => { if (edit && log) setChanges(sid, log(edit.path, edit.before, edit.after)); },
@@ -704,10 +723,10 @@ function Shell() {
       slot, record: (attemptProfile, attemptModel, outcome) => provider.recordLocal(attemptModel, outcome, attemptProfile),
       stopped: isStopped,
       progress: state => { if (run) setRuns(prev => recordRun(prev, { ...run, ...state })); },
-      approve: (name, action) => approval.ask(root, name, action, always(action), sid),
-      automatic: action => held() && automatic(mode, "Build", action, root),
+      approve: (name, action) => approval.ask(root, name, action, lasting(action), sid),
+      automatic: action => held() && (automatic(mode, "Build", action, root) || remembered(action)),
       changes: files => setChanges(sid, [...priorChanges.filter(old => !files.some(f => f.path === old.path)), ...files]),
-      dismiss: () => approval.dismiss(sid), refresh: () => setRevision(n => n + 1), touch,
+      dismiss: () => approval.dismiss(sid), refresh: () => setRevision(n => n + 1), touch, step: onStep,
     }) : root && !provider.local ? runAgent({
       history, request, display, build: agent === "Build", lang,
       stopped: isStopped,
@@ -748,6 +767,7 @@ function Shell() {
       }
     }).catch(() => setLastAssistantText(sid, t("interruptedReply"))).finally(() => {
       onStage(undefined);
+      onStep(undefined);
       workingRef.current.delete(sid);
       setWorkingSessions(prev => prev.filter(id => id !== sid));
       leadSlots.current.delete(sid);
@@ -782,6 +802,13 @@ function Shell() {
 
   const listFiles = useCallback(async () =>
     (await invoke<string | null>("project_action", { root, action: { tool: "files" } }) ?? "").split("\n").filter(Boolean), [root]);
+
+  // Read again whenever the list opens, so an edited file works at once.
+  const refreshCommands = useCallback(() => {
+    if (!root || !connected) return setCustom([]);
+    void loadCommands(action => invoke<string | null>("project_action", { root, action })).then(setCustom, () => setCustom([]));
+  }, [root, connected]);
+  useEffect(refreshCommands, [refreshCommands]);
 
   const runCommand = (name: AppCommand) => {
     if (name === "new") return newSession();
@@ -1050,6 +1077,7 @@ function Shell() {
                   onResume={workingSessions.includes(activeSessionId) || !connected || !provider.team ? undefined : resumeRun}
                   runs={chatRuns} onOpenAgent={openAgent} onQuote={addQuote}
                   working={workingSessions.includes(activeSessionId)}
+                  step={steps[activeSessionId]}
                   onUndo={connected ? undoReply : undefined}
                   undoBusy={!!activeProject?.sessions.some(s => workingSessions.includes(s.id))}
                   startedAt={starts[activeSessionId] ?? 0} autoScroll={autoScroll} />
@@ -1073,6 +1101,7 @@ function Shell() {
                   projectOpen={!!root}
                   listFiles={root && connected ? listFiles : undefined}
                   onCommand={runCommand}
+                  custom={custom} onCommands={refreshCommands}
                   canUndo={!!root && connected && !activeProject?.sessions.some(s => workingSessions.includes(s.id))}
                   access={access}
                   onAccessChange={chooseAccess}

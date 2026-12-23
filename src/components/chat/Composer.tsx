@@ -4,7 +4,7 @@ import { type RefObject, useEffect, useRef, useState } from "react";
 import { ArrowUp, Check, ShieldCheck, ShieldAlert, FileText, ListPlus, Plus, Search, Square, X } from "lucide-react";
 import { attachmentImages, attachmentPrompt, canReadAttachment, isImageAttachment } from "../../app/attachments";
 import type { ImagePart } from "../../app/protocols";
-import { appCommand, type AppCommand, COMMANDS, complete, completion, matchFiles } from "../../app/commands";
+import { appCommand, type AppCommand, type CustomCommand, COMMANDS, complete, completion, matchFiles } from "../../app/commands";
 import { DropMenu, PickButton } from "../ui/controls";
 import { useLang } from "../../app/i18n";
 
@@ -62,6 +62,9 @@ interface ComposerProps {
   listFiles?: () => Promise<string[]>;
   onCommand: (name: AppCommand) => void;
   canUndo: boolean;
+  // Commands from the project's own files, and a request to read them again.
+  custom: CustomCommand[];
+  onCommands: () => void;
   access: PermissionMode;
   onAccessChange: (mode: PermissionMode) => void;
   provider: Provider;
@@ -83,7 +86,7 @@ interface ComposerProps {
 export default function Composer({
   history, draft, quotes, focusQuote, onQuotes,
   setDraft, suggestion,
-  projectOpen, listFiles, onCommand, canUndo,
+  projectOpen, listFiles, onCommand, canUndo, custom, onCommands,
   access,
   onAccessChange,
   provider,
@@ -176,9 +179,14 @@ export default function Composer({
     void listFiles!().then(list => { if (active) setPaths(list); }, () => { if (active) setPaths([]); });
     return () => { active = false; };
   }, [picking, listFiles]);
-  const descriptions = { plan: t("cmdPlan"), team: t("cmdTeam"), review: t("cmdReview"), init: t("cmdInit"), new: t("cmdNew"), undo: t("cmdUndo") };
+  const listing = typed?.kind === "command";
+  useEffect(() => { if (listing) onCommands(); }, [listing, onCommands]);
+  const descriptions: Record<string, string> = {
+    ...Object.fromEntries(custom.map(c => [c.name, c.description])),
+     plan: t("cmdPlan"), team: t("cmdTeam"), review: t("cmdReview"), init: t("cmdInit"), new: t("cmdNew"), undo: t("cmdUndo") };
   const options: string[] = !typed ? [] : typed.kind === "file" ? picking ? matchFiles(paths ?? [], typed.query) : []
-    : COMMANDS.filter(name => name.startsWith(typed.query) && (name === "undo" ? canUndo : name === "new" || name === "plan" || projectOpen));
+    : [...COMMANDS.filter(name => name === "undo" ? canUndo : name === "new" || name === "plan" || projectOpen), ...custom.map(c => c.name)]
+      .filter(name => name.startsWith(typed.query));
   const chosen = Math.min(choice, options.length - 1);
   const choose = (value: string) => {
     if (!typed) return;
@@ -268,7 +276,7 @@ export default function Composer({
               ref={i === chosen ? el => el?.scrollIntoView({ block: "nearest" }) : undefined}
               onMouseDown={e => e.preventDefault()} onClick={() => choose(value)} title={typed!.kind === "file" ? value : undefined}>
               {typed!.kind === "file" ? <><FileText size={14} /><span>{value}</span></>
-                : <><span>/{value}</span><small>{descriptions[value as keyof typeof descriptions]}</small></>}
+                : <><span>/{value}</span><small>{descriptions[value]}</small></>}
             </button>)}
           </div>}
           {dragging && <div className="drop-hint">{t("dropFiles")}</div>}
