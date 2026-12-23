@@ -152,9 +152,6 @@ fn permitted(tool: &Value, project: &Project, servers: &[String]) -> bool {
     }
 }
 
-// Tools the engine may offer. `build` is None without a project. OpenCode ends the whole
-// turn when a tool call is declined, so a tool that `permitted` always refuses must be
-// denied here: the model then never sees it. Only the lead loads skills, which are text.
 // Project settings stay off: they could start plugins and servers of a folder nobody checked.
 // Only its rules and skills are passed on, and only when they lie in the folder itself.
 fn guidance(root: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
@@ -170,6 +167,9 @@ fn guidance(root: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
     (rules.into_iter().collect(), skills.into_iter().filter(|p| p.is_dir() && inside(p)).collect())
 }
 
+// Tools the engine may offer. `build` is None without a project. OpenCode ends the whole
+// turn when a tool call is declined, so a tool that `permitted` always refuses must be
+// denied here: the model then never sees it. Only the lead loads skills, which are text.
 fn permissions(build: Option<bool>, worker: bool, servers: &[String]) -> Value {
     let Some(build) = build else { return json!({"*":"deny"}) };
     let mut rules = json!({"*":"deny","read":"ask","glob":"ask","grep":"ask",
