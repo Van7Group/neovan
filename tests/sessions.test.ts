@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { removeProject, restoreWorkspace, recordRun, saveWorkspace, removeQueued, navigateHistory, type TeamRun } from "../src/app/sessions.ts";
+import { removeProject, restoreWorkspace, recordRun, saveWorkspace, removeQueued, navigateHistory, chatSearchText, type TeamRun } from "../src/app/sessions.ts";
 
 const project = { id: "my-app", name: "my-app", icon: "folder", dot: "#abcdef", sessions: [
   { id: "welcome", title: "Welcome", letter: "W" },
@@ -141,4 +141,21 @@ test("navigateHistory walks sent messages up and down and restores the live draf
   assert.deepEqual(navigateHistory(h, 1, "down", "typing"), { index: 0, text: "typing" });
   assert.deepEqual(navigateHistory(h, 0, "down", "typing"), null); // already at the draft
   assert.equal(navigateHistory([], 0, "up", "x"), null);
+});
+
+test("chatSearchText gathers message bodies and quote text, lowercased", () => {
+  const blocks = [
+    { type: "user", text: "Fix the LOGIN bug", quotes: [{ id: "1", source: "a.ts", text: "const user", comment: "why here?" }] },
+    { type: "assistant", text: "Done in Auth.ts" },
+    { type: "tools", segs: [{ t: "ran" }] }, // no text field: skipped without error
+    { type: "changed", count: 2 },
+  ];
+  const s = chatSearchText(blocks);
+  assert.match(s, /fix the login bug/);
+  assert.match(s, /done in auth\.ts/);
+  assert.match(s, /const user/);
+  assert.match(s, /why here\?/);
+  assert.equal(s, s.toLowerCase());
+  assert.equal(chatSearchText(undefined), "");
+  assert.equal(chatSearchText([]), "");
 });

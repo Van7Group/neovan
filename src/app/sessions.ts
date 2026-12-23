@@ -182,3 +182,16 @@ export function navigateHistory(history: string[], index: number, dir: "up" | "d
   const next = index - 1;
   return { index: next, text: next === 0 ? live : history[history.length - next] };
 }
+
+// Lowercased searchable text of a chat: every message body, plus the quoted
+// text and comments of selection replies. Used to find a chat by what was said,
+// not just its title.
+export function chatSearchText(blocks: Block[] | undefined): string {
+  if (!blocks) return "";
+  const parts: string[] = [];
+  for (const b of blocks) {
+    if ("text" in b && b.text) parts.push(b.text);
+    if (b.type === "user" && b.quotes) for (const q of b.quotes) parts.push(q.text, q.comment);
+  }
+  return parts.join(" ").toLowerCase();
+}

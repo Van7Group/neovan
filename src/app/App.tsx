@@ -24,7 +24,7 @@ import { limitedUntil, profileCandidates, rotationOrder, withCandidates } from "
 import { DEFAULT_THEME_ID, THEMES } from "../themes/themes";
 import { useUpdates } from "./useUpdates";
 import "./workspace.css";
-import { removeProject, recordRun, removeQueued, restoreWorkspace, saveWorkspace, SESSION_KEY, type TeamRun } from "./sessions";
+import { removeProject, recordRun, removeQueued, restoreWorkspace, saveWorkspace, chatSearchText, SESSION_KEY, type TeamRun } from "./sessions";
 import { useProvider } from "./useProvider";
 import { withQuotes, type Quote } from "./quotes";
 import type { ChatMessage } from "./protocols";
@@ -434,6 +434,13 @@ function Shell() {
     }
     return {tokens: Math.round(total / 4), userTokens: Math.round(user / 4), history};
   }, [blocks, agentBlocks]);
+  // Searchable text per chat so the sidebar search finds a chat by what was
+  // said in it, not only by its title.
+  const searchText = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const [sid, list] of Object.entries(blocksBySession)) map[sid] = chatSearchText(list);
+    return map;
+  }, [blocksBySession]);
   const meters = {
     provider, userTokens: counts.userTokens, tokens: counts.tokens,
     messages: (agentBlocks ?? blocks).length,
@@ -907,6 +914,7 @@ function Shell() {
         activeSessionId={activeSessionId}
         runs={runs} agentView={viewed ? agentView : undefined}
         working={workingSessions}
+        searchText={searchText}
         onOpenAgent={(project, run, index) => { openSession(project, run.sid); openAgent(run.id, index); }}
         onArchive={archiveSession}
         onPin={id => setProjects(ps => ps.map(p => p.id === id ? {...p, pinned: !p.pinned} : p))}

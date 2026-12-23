@@ -29,6 +29,8 @@ interface SidebarProps {
   onDeleteSession: (projectId: string, sessionId: string) => void;
   // Session ids running right now, so each chat shows whether it is working.
   working?: string[];
+  // Lowercased searchable text per chat, so search also matches message content.
+  searchText?: Record<string, string>;
 }
 
 type CtxMenu =
@@ -52,6 +54,7 @@ export default function Sidebar({
   onClearSession,
   onDeleteSession,
   working,
+  searchText,
 }: SidebarProps) {
   const { t } = useLang();
   const [searchOpen, setSearchOpen] = useState(false);
@@ -113,7 +116,8 @@ export default function Sidebar({
       ...p,
       sessions: q
         ? p.sessions.filter(
-            (s) => s.title.toLowerCase().includes(q) || p.name.toLowerCase().includes(q),
+            (s) => s.title.toLowerCase().includes(q) || p.name.toLowerCase().includes(q)
+              || (searchText?.[s.id] ?? "").includes(q),
           )
         : p.sessions,
     }))
