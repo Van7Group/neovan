@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { teamModels } from "../src/app/ratings.ts";
 import { orchestrate, conflicts } from "../src/app/orchestrator.ts";
+import { decideMode } from "../src/app/automode.ts";
 
 const jobs = Array.from({length:4}, (_, i) => ({title:String(i), task:"Investigate " + i}));
 const reply = text => ({outcome:"ok",text});
@@ -214,4 +215,29 @@ test("brief reports preserve the worker task, scope and evidence for review",asy
   await s.run;
   assert.match(s.reviews[0],/report 0/);
   assert.doesNotMatch(s.reviews[0],/"task":|"status":/);
+});
+
+test("decideMode routes ambiguous requests to plan, team or plain chat", () => {
+  // Empty or whitespace stays a plain chat.
+  assert.equal(decideMode(""), "chat");
+  assert.equal(decideMode("   "), "chat");
+  // Plan-only: asking for a plan with no implement verb, including a how-question.
+  assert.equal(decideMode("составь план рефакторинга проекта"), "plan");
+  assert.equal(decideMode("plan how to approach this feature"), "plan");
+  assert.equal(decideMode("how should we structure the module?"), "plan");
+  // A plan request that also asks to implement is not plan-only.
+  assert.equal(decideMode("составь план и реализуй его сразу"), "chat");
+  // Explicit multi-agent wording goes to the team.
+  assert.equal(decideMode("use the orchestrator for this"), "team");
+  assert.equal(decideMode("раздели на задачи и сделай"), "team");
+  // Three or more task lines, or three or more file paths, mean a team job.
+  assert.equal(decideMode("1. first item\n2. second item\n3. third item"), "team");
+  assert.equal(decideMode("update src/a.ts and src/b.ts and src/c.ts"), "team");
+  // Two paths, or a single small edit, stay a plain chat.
+  assert.equal(decideMode("update src/a.ts and src/b.ts"), "chat");
+  assert.equal(decideMode("fix the login bug"), "chat");
+  assert.equal(decideMode("add a button to the settings page"), "chat");
+  // A long, project-wide complex brief is a team job; the same words when short are not.
+  assert.equal(decideMode("refactor the architecture"), "chat");
+  assert.equal(decideMode("We need to refactor the architecture of the whole project and migrate the data layer across all files, redesign the module boundaries and overhaul the build."), "team");
 });
