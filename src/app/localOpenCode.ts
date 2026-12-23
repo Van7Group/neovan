@@ -146,10 +146,12 @@ export async function localChat(id: string, history: ChatMessage[], display: (te
       const edited = touched(tool);
       if (edited.length) void project?.touch?.after(edited);
       if (!["read", "search"].includes(tool.kind)) project?.refresh();
-      const name = tool.kind === "execute" ? tool.rawInput.command ?? "shell" : tool.rawInput.path || tool.title || tool.kind;
+      // Scripts span many lines. Only one line is an action, the rest would show up as reply text.
+      const name = (tool.kind === "execute" ? tool.rawInput.command ?? "shell" : tool.rawInput.path || tool.title || tool.kind)
+        .replace(/\s+/g, " ").trim().slice(0, 200);
       const change = tool.content?.find(c => c.type === "diff" && typeof c.newText === "string");
       const ok = event.status === "completed";
-      project?.done?.({ name: name.split("\n")[0].slice(0, 200), ok,
+      project?.done?.({ name, ok,
         edit: ok && change ? { path: change.path, before: change.oldText ?? "", after: change.newText! } : undefined });
       if (worker && ok) return;
       text += (text && !text.endsWith("\n") ? "\n" : "") +

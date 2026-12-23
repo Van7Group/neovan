@@ -376,3 +376,31 @@ test("binary, unreadable and large attachments do not replace or erase the promp
   const long = new File(["x".repeat(8100)],"note.md");
   assert.equal(await attachmentPrompt("", "files", [long]),"files\n\n--- note.md ---\n"+"x".repeat(8000));
 });
+
+test("a multi-line command takes one line in the reply, for the lead and for agents", async () => {
+  const command = "$env:PYTHONIOENCODING='utf-8'; @'\r\nimport re\n\n\tprint(\"<b>hi</b>\")\n'@ | python -\n" + "x".repeat(400);
+  const run = async (status, worker) => {
+    let output = "", done;
+    window.__TAURI_INTERNALS__.invoke = async (name, args) => {
+      if (name === "answer_opencode") return;
+      args.stream.onmessage("Checking.");
+      args.stream.onmessage({permission:1,tool:{kind:"execute",toolCallId:"1",rawInput:{command}}});
+      await new Promise(r=>setImmediate(r));
+      args.stream.onmessage({finished:"1",status});
+      args.stream.onmessage("Found it.");
+    };
+    const project = {root:"D:/lines",mode:"Build",approve:async()=>true,refresh(){},close(){},done:t=>{done=t;}};
+    await localChat(model,history,s=>{output=s;},()=>false,0,"lines",project,worker);
+    return { lines: output.split("\n"), done };
+  };
+  for (const [status, mark] of [["completed","✓"],["failed","✗"]]) {
+    const { lines, done } = await run(status);
+    assert.equal(lines.length, 3);
+    assert.equal(lines[0], "Checking.");
+    assert.ok(lines[1].startsWith(mark + " $env:PYTHONIOENCODING='utf-8'; @' import re print("));
+    assert.ok(lines[1].length <= 202);
+    assert.equal(lines[2], "Found it.");
+    assert.equal(done.name, lines[1].slice(2));
+  }
+  assert.equal((await run("failed", 1)).lines.length, 3);
+});
