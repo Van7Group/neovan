@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { profileCandidates, rotationOrder, workerStart, withCandidates, withFallback } from "../src/app/fallback.ts";
+import { limitSummary, profileCandidates, rotationOrder, workerStart, withCandidates, withFallback } from "../src/app/fallback.ts";
 import { spareModels } from "../src/app/ratings.ts";
 
 const no = () => false;
@@ -21,6 +21,32 @@ test("other failures are final and a stop is respected", async () => {
     assert.equal(calls, 1);
   }
   assert.equal(await withFallback(["a"], new Map(), () => true, async () => assert.fail()), "cancelled");
+});
+test("a pre-start unavailable route is skipped without pausing it, and stays final when all are unavailable", async () => {
+  const limits = new Map(), used = [];
+  const result = await withCandidates(profileCandidates(["m", "s"], [1, 2]), limits, no,
+    async ({ model, profile }) => { used.push(profile + ":" + model); return profile === 1 && model === "m" ? "unavailable" : "ok"; });
+  assert.equal(result, "ok");
+  assert.deepEqual(used, ["1:m", "2:m"]);
+  // No provisional hold or pause is left on the skipped route.
+  assert.equal(limits.has("1:m"), false);
+  // Every route unavailable before starting: that outcome is the final answer.
+  assert.equal(await withFallback(["a", "b"], new Map(), no, async () => "unavailable"), "unavailable");
+  // A limit still wins the report over unavailable routes when nothing ran.
+  const until = Date.now() + 60_000;
+  const mixed = await withCandidates(profileCandidates(["m"], [1, 2]), new Map(), no,
+    async ({ profile }) => profile === 1 ? "unavailable" : { name: "m", until, free: true });
+  assert.equal(mixed.until, until);
+});
+test("the limit summary counts every paused route across profiles, soonest first", () => {
+  const now = Date.now();
+  const summary = limitSummary(new Map([
+    ["1:a", now + 90_000], ["2:a", now + 30_000], ["1:b", now + 60_000], ["3:c", now - 1],
+  ]), now);
+  assert.equal(summary.paused, 3);
+  assert.deepEqual(summary.routes.map(r => r.key), ["2:a", "1:b", "1:a"]);
+  assert.equal(summary.next.key, "2:a");
+  assert.equal(limitSummary(new Map(), now).next, undefined);
 });
 test("when every model is paused the earliest return time is reported without new requests", async () => {
   const now = Date.now(), limits = new Map([["a", now + 90_000], ["b", now + 30_000]]);

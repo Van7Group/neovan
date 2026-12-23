@@ -13,7 +13,10 @@ export function limitedUntil(outcome: Outcome, now = Date.now()): number | undef
 // profile (or another key) has its own pause and is not skipped with the first.
 export interface Candidate<T> { key: string; label: string; value: T }
 
-// Try candidates in order and skip those still paused. Any result other than a limit is final.
+// Try candidates in order and skip those still paused. A limit moves to the
+// next candidate. "unavailable" means the attempt failed before any text or
+// tool ran, so replaying it on another profile cannot duplicate work and also
+// moves on. Everything else is final.
 // A candidate is provisionally paused while its attempt runs, so parallel chats
 // sharing this map cannot all check the same free route before anyone records a limit.
 export async function withCandidates<T>(candidates: Candidate<T>[], limits: Limits, stopped: () => boolean,
@@ -38,11 +41,12 @@ export async function withCandidates<T>(candidates: Candidate<T>[], limits: Limi
     tried = true;
     onAttempt?.(candidate, outcome);
     const until = limitedUntil(outcome);
-    if (until === undefined) {
+    if (until === undefined && outcome !== "unavailable") {
       if (limits.get(candidate.key) === held) limits.delete(candidate.key);
       return outcome;
     }
-    limits.set(candidate.key, until);
+    if (until !== undefined) limits.set(candidate.key, until);
+    else if (limits.get(candidate.key) === held) limits.delete(candidate.key);
     last = outcome;
   }
   // Everything is paused. Report the moment the first route comes back, by its own name.
@@ -58,6 +62,17 @@ export async function withCandidates<T>(candidates: Candidate<T>[], limits: Limi
 export function withFallback(models: string[], limits: Limits, stopped: () => boolean,
   attempt: (model: string, retry: boolean) => Promise<Outcome>): Promise<Outcome> {
   return withCandidates(models.map(model => ({ key: model, label: model, value: model })), limits, stopped, attempt);
+}
+
+// Every currently paused route across all profiles and models, soonest first.
+// This is only what the providers have told us so far; nobody reports the
+// remaining server quota itself.
+export function limitSummary(limits: Limits, now = Date.now()) {
+  const routes = [...limits.entries()]
+    .filter(([, until]) => until > now)
+    .sort((a, b) => a[1] - b[1])
+    .map(([key, until]) => ({ key, until }));
+  return { paused: routes.length, next: routes[0], routes };
 }
 
 export interface ProfileCandidate { model: string; profile: number }

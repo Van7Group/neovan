@@ -673,6 +673,7 @@ function Shell() {
           }) + (crew ? " " + t("teamLimit") : "")
           : provider.local && result === 429 ? t("profileRateLimit") + (crew ? " " + t("teamLimit") : "")
           : result === "engineTimeout" || result === "engineDisconnected" ? t(result) + " " + t("checkBeforeRetry")
+          : result === "unavailable" && provider.local ? t("localReplyError")
           : result === "localError" ? t("localReplyError")
           : result === 403 ? t("deniedModel")
           : result === 401 ? t("invalidKey")

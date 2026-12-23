@@ -37,7 +37,9 @@ test("ACP never retries a rejected prompt or forwards the direct provider system
   const prompts = [];
   native(async args => { prompts.push(args.prompt); throw Error("private"); });
   const turns = [...history, { role:"assistant", content:"ok" }, { role:"user", content:"again" }];
-  assert.equal(await localChat(model,turns,()=>{},()=>false),"localError");
+  // Rejected before anything ran: one submit only, reported as skippable so
+  // the caller may move this same prompt to another profile.
+  assert.equal(await localChat(model,turns,()=>{},()=>false),"unavailable");
   assert.equal(prompts.length,1);
   assert.doesNotMatch(prompts[0],/direct only/);
   assert.match(prompts[0],/again/);
@@ -190,13 +192,32 @@ test("Plan rejects shell execution and project scope never crosses folders", asy
   assert.deepEqual(answer,{id:42,allow:false});
 });
 
-test("a generation error is never retried on another profile", async () => {
+test("a prompt that never started is reported skippable, without localChat retrying it itself", async () => {
   let calls = 0;
   native(async args => { if (++calls === 2) throw "rejected"; args.stream.onmessage("ok"); });
   await localChat(model,history,()=>{},()=>false,3,"current");
   const next = [...history,{role:"assistant",content:"ok"},{role:"user",content:"continue"}];
-  assert.equal(await localChat(model,next,()=>{},()=>false,3,"current"),"localError");
+  assert.equal(await localChat(model,next,()=>{},()=>false,3,"current"),"unavailable");
   assert.equal(calls,2);
+});
+
+test("pre-start engine and auth failures are skippable, but not after an approved tool", async () => {
+  for (const error of ["timeout", "exited", "busy", "http:401", "http:403"]) {
+    native(async () => { throw error; });
+    assert.equal(await localChat(model, history, () => {}, () => false), "unavailable", error);
+  }
+  // An approved tool already ran on this attempt: the failure stays final.
+  const decisions = [];
+  window.__TAURI_INTERNALS__.invoke = async (name, args) => {
+    if (name === "answer_opencode") { decisions.push(args); return; }
+    assert.equal(name, "local_opencode");
+    args.stream.onmessage({permission: 3, tool: {kind: "read", rawInput: {path: "a.ts"}, toolCallId: "t1"}});
+    await new Promise(r => setImmediate(r));
+    throw "timeout";
+  };
+  const project = {root: "D:/fixture", mode: "Build", approve: async () => true, refresh() {}, close() {}};
+  assert.equal(await localChat(model, history, () => {}, () => false, 0, "", project), "engineTimeout");
+  assert.deepEqual(decisions, [{id: 3, allow: true}]);
 });
 
 test("ACP distinguishes a timeout from a lost engine without replaying partial work", async () => {
@@ -253,7 +274,7 @@ test("catalog errors and busy chat prompts are not replayed", async () => {
   let calls = 0;
   native(async args => { calls++; throw args.model ? "busy" : "catalog"; });
   await assert.rejects(localCatalog(1), error => error === "catalog");
-  assert.equal(await localChat(model, history, () => {}, () => false, 1), "localError");
+  assert.equal(await localChat(model, history, () => {}, () => false, 1), "unavailable");
   assert.equal(calls, 2);
 });
 

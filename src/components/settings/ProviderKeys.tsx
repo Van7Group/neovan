@@ -7,7 +7,7 @@ import { FREE_PROVIDERS, PROVIDER_LIST, findProviders, providerInfo, type Provid
 // Connect any provider the bundled engine knows. The key goes to Windows Credential Manager.
 export function ProviderKeys({ provider }: { provider: Provider }) {
   const { t } = useLang();
-  const { providerIds, setProviderKey, working, checkingLocal } = provider;
+  const { providerIds, providerCounts, setProviderKey, working, checkingLocal } = provider;
   const [open, setOpen] = useState("");
   const [query, setQuery] = useState("");
   const [draft, setDraft] = useState("");
@@ -46,8 +46,8 @@ export function ProviderKeys({ provider }: { provider: Provider }) {
         <button className="set-btn" onClick={() => setConfirm("")}>{t("cancel")}</button>
         <button className="set-btn danger" disabled={busy} onClick={() => void change(info.id, null)}>{t("disconnect")}</button>
       </> : connected ? <>
-        <span className="key-state ready">{t("connected")}</span>
-        {!info.local && <button className="set-btn" aria-expanded={open === info.id} disabled={busy} onClick={() => select(info.id)}>{t("replaceKey")}</button>}
+        <span className="key-state ready">{t("connected")}{(providerCounts[info.id] ?? 0) > 1 && <span className="pv-count">×{providerCounts[info.id]}</span>}</span>
+        {!info.local && <button className="set-btn" aria-expanded={open === info.id} disabled={busy} onClick={() => select(info.id)}>{t("addKey")}</button>}
         <button className="pv-icon" disabled={busy} title={t("disconnect")} aria-label={t("disconnect") + " " + info.name}
           onClick={() => { select(""); setConfirm(info.id); }}><Trash2 size={15} /></button>
       </> : <button className={"set-btn" + (offer ? " primary" : "")} disabled={busy} aria-expanded={open === info.id}

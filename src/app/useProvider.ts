@@ -1,7 +1,7 @@
 import { useRef, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useRatings } from "./useRatings";
 import { defaultLocalModel, freeModel } from "./providerList";
-import type { Limits } from "./fallback";
+import { limitedUntil, type Limits } from "./fallback";
 import { spareModels, teamModels, type TeamChoice } from "./ratings";
 import { invoke } from "@tauri-apps/api/core";
 import { isTauri } from "./updates";
@@ -9,6 +9,25 @@ import { startupProfile, type EngineStage, engineFailure, localCatalog, stopLoca
 import { chatModels } from "./provider";
 import { recordTurn, type ProfileUsage } from "./profileUsage";
 import { ProviderStore, type Outcome } from "./providerStore";
+
+// Local route pauses ("profile:model" -> reset time) survive a restart, so a
+// route the provider already limited is not retried first after relaunch.
+// Only final attempt outcomes are written (see recordLocal), never the
+// provisional in-flight holds withCandidates uses against parallel races.
+const LOCAL_LIMITS_KEY = "neovan.localLimits.v1";
+function loadLocalLimits(): Limits {
+  const limits: Limits = new Map();
+  try {
+    const saved = JSON.parse(localStorage.getItem(LOCAL_LIMITS_KEY) ?? "{}") as Record<string, unknown>;
+    const now = Date.now();
+    for (const [key, until] of Object.entries(saved)) {
+      if (/^\d+:.+/.test(key) && typeof until === "number" && Number.isFinite(until) && until > now) {
+        limits.set(key, until);
+      }
+    }
+  } catch { /* start with no remembered pauses */ }
+  return limits;
+}
 
 export function useProvider(working: boolean) {
   const [store] = useState(() => new ProviderStore());
@@ -42,10 +61,58 @@ export function useProvider(working: boolean) {
   useEffect(() => {
     try { localStorage.setItem("neovan.activity.v1", JSON.stringify(usage)); } catch { /* in memory */ }
   }, [usage]);
+  const limits = useRef<Limits>(loadLocalLimits());
+  // Providers connected with the user's own key. Keys themselves never come back here.
+  const [providerIds, setProviderIds] = useState<string[]>([]);
+  const [providerCounts, setProviderCounts] = useState<Record<string, number>>({});
+  const refreshProviderCounts = async () => {
+    if (!isTauri()) return;
+    try {
+      const counts = await invoke<Record<string, number>>("provider_counts");
+      if (counts && typeof counts === "object") setProviderCounts(counts);
+    } catch { /* counts are decoration; the engine still gets its key */ }
+  };
+  useEffect(() => { void refreshProviderCounts(); }, []);
+  // A profile created and signed in from Settings joins rotation at once,
+  // without waiting for the next app start to rediscover it.
+  const refreshProfiles = async (extra?: number) => {
+    if (!isTauri()) return;
+    try {
+      const ids = await invoke<number[]>("opencode_profiles");
+      if (Array.isArray(ids)) {
+        setProfiles(prev => [...new Set([...(extra === undefined ? [] : [extra]), ...ids, ...prev])]);
+        return;
+      }
+    } catch { /* fall through to the explicit id */ }
+    if (extra !== undefined) setProfiles(prev => prev.includes(extra) ? prev : [...prev, extra]);
+  };
   // Rotation runs attempts on other profiles: count each against the one that ran it.
   const recordLocal = (model: string, outcome: Outcome, atProfile = profile) => {
     const at = Date.now();
     setUsage(old => ({...old, [atProfile]: recordTurn(old[atProfile], outcome, model, at)}));
+    const key = atProfile + ":" + model;
+    const until = limitedUntil(outcome, at);
+    if (until !== undefined) limits.current.set(key, until);
+    // Persist only final outcomes, and only in storage: the in-memory holds
+    // of parallel attempts belong to withCandidates and must stay untouched.
+    try {
+      const saved = JSON.parse(localStorage.getItem(LOCAL_LIMITS_KEY) ?? "{}") as Record<string, unknown>;
+      if (until === undefined) delete saved[key];
+      else saved[key] = until;
+      for (const [savedKey, savedUntil] of Object.entries(saved)) {
+        if (typeof savedUntil !== "number" || savedUntil <= at) delete saved[savedKey];
+      }
+      localStorage.setItem(LOCAL_LIMITS_KEY, JSON.stringify(saved));
+    } catch { /* pauses stay in memory */ }
+    // The bundled engine holds one key per provider at a time. When an attempt
+    // on a connected provider is limited (or never started), advance to the
+    // next stored key so the next engine launch uses a different account.
+    // Running engines keep the key they started with.
+    const owner = model.split("/")[0];
+    if (isTauri() && owner && owner !== "opencode" && providerIds.includes(owner)
+      && (until !== undefined || outcome === "unavailable")) {
+      void invoke("provider_advance_key", { id: owner }).catch(() => {});
+    }
   };
   const chooseLocal = (value: string) => {
     choices.current.set(profile, value);
@@ -86,12 +153,12 @@ export function useProvider(working: boolean) {
       if (automatic && reason) setRetry(target);
     } finally { connecting.current = false; setStage(undefined); }
   };
-  // Providers connected with the user's own key. Keys themselves never come back here.
-  const [providerIds, setProviderIds] = useState<string[]>([]);
+  // Adding a key appends it to that provider's stored keys; removing deletes all.
   const setProviderKey = async (id: string, key: string | null): Promise<string | undefined> => {
     if (working || checkingLocal || connecting.current) return "busy";
     try { setProviderIds(await invoke<string[]>("provider_key", { id, key })); }
     catch (error) { return String(error); }
+    await refreshProviderCounts();
     await toggleLocal(profile, false, true);
   };
   useEffect(() => {
@@ -171,9 +238,9 @@ export function useProvider(working: boolean) {
   };
   const team = local && selected ? teamModels(models, selected, ratings.scores, teamChoice) : undefined;
   const spare = local ? spareModels(models, ratings.scores) : [];
-  // Pauses reported by the providers, kept while the app is open. Local keys are
-  // "profile:model", so one shared map serves every profile in a rotation.
-  const limits = useRef(new Map<string, number>());
+  // Pauses reported by the providers. Local keys are "profile:model", so one
+  // shared map serves every profile in a rotation; final pauses are persisted
+  // in recordLocal, provisional holds are not.
   const limitsOf = (): Limits => limits.current;
   const loading = scoped.some(c => c.refreshing);
   const remove = (id: string) => {
@@ -183,7 +250,7 @@ export function useProvider(working: boolean) {
     }
     store.remove(id);
   };
-  return { spare, limitsOf, providerIds, setProviderKey, ratings, team, teamChoice, chooseTeam, store, saveFailed, connections, scoped, models, keyId, setKeyId, selected, usage, recordLocal, selectModel: local ? chooseLocal : selectModel, loading, remove,
+  return { spare, limitsOf, providerIds, providerCounts, setProviderKey, refreshProfiles, ratings, team, teamChoice, chooseTeam, store, saveFailed, connections, scoped, models, keyId, setKeyId, selected, usage, recordLocal, selectModel: local ? chooseLocal : selectModel, loading, remove,
     local, profile, profiles, working, toggleLocal, checkingLocal, engineStage, localFailed };
 }
 

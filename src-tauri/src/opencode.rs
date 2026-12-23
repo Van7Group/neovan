@@ -35,8 +35,15 @@ impl Gate {
             if slot.is_some() { return false; }
             *slot = Some((id, tx));
         }
-        let accepted = send(json!({"permission":id,"tool":tool}))
-            && rx.recv_timeout(Duration::from_secs(300)).unwrap_or(false);
+        // A person may step away from the dialog for a long while; Stop still
+        // answers false through respond(), so waiting here cannot wedge the chat.
+        let accepted = send(json!({"permission":id,"tool":tool})) && loop {
+            match rx.recv_timeout(Duration::from_secs(300)) {
+                Ok(allow) => break allow,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break false,
+            }
+        };
         self.respond(Some(id), false);
         accepted
     }
@@ -596,11 +603,23 @@ fn retry_start<T>(mut start: impl FnMut() -> Result<T, String>, current: impl Fn
 
 fn call_timeout(method: &str) -> Duration {
     Duration::from_secs(match method {
-        "initialize" | "session/new" => 120,
+        "initialize" | "session/new" => 180,
+        "session/set_config_option" => 120,
         // Silence, not total time: every message from the agent starts it again.
+        // Before the prompt produces anything the caller may rotate profiles,
+        // so it stays short; see prompt_silence.
         "session/prompt" => 300,
         _ => 40,
     })
+}
+
+// How long a prompt may stay silent. Before its first update nothing has been
+// shown or changed, so 300 s is enough to hand over to the next profile. Once
+// the agent is visibly working it may run a long command or test suite without
+// a single update, so silence alone must not kill a turn that is making
+// progress; Stop still ends it at once.
+fn prompt_silence(heard: bool) -> Duration {
+    Duration::from_secs(if heard { 1800 } else { 300 })
 }
 
 // Timing of each ACP call, printed by live tests only.
@@ -848,6 +867,7 @@ impl Engine {
         let started = Instant::now();
         trace(self.process.pid, method, started, "start");
         let mut strikes = 0;
+        let mut heard = false;
         self.process.send(&request)?;
         loop {
             let wait = deadline
@@ -865,7 +885,14 @@ impl Engine {
                 }
             };
             let msg: Value = serde_json::from_str(&line).map_err(|_| "protocol")?;
-            if method == "session/prompt" { deadline = Instant::now() + call_timeout(method); }
+            if method == "session/prompt" {
+                if msg["method"] == "session/update"
+                    && msg["params"]["sessionId"].as_str() == self.session.as_deref()
+                {
+                    heard = true;
+                }
+                deadline = Instant::now() + prompt_silence(heard);
+            }
             if msg["method"] == "session/update" {
                 let u = &msg["params"]["update"];
                 if method == "session/prompt"
@@ -901,6 +928,10 @@ impl Engine {
                 let fits = ours && self.project.as_ref().is_some_and(|p| permitted(tool, p));
                 let allowed = fits && once.is_some() && emit(json!({"ask":tool}));
                 deadline += started.elapsed();
+                if ours {
+                    heard = true;
+                    deadline = Instant::now() + prompt_silence(true);
+                }
                 // A tool outside the agent's rights is refused, the agent may go on without it.
                 let reject = params["options"].as_array()
                     .and_then(|items| items.iter().find(|v| v["kind"] == "reject_once"))
@@ -1330,10 +1361,14 @@ mod tests {
 
     #[test]
     fn startup_timeouts_do_not_change_prompt_or_configuration_deadlines() {
-        assert_eq!(call_timeout("initialize").as_secs(), 120);
-        assert_eq!(call_timeout("session/new").as_secs(), 120);
+        assert_eq!(call_timeout("initialize").as_secs(), 180);
+        assert_eq!(call_timeout("session/new").as_secs(), 180);
         assert_eq!(call_timeout("session/prompt").as_secs(), 300);
-        assert_eq!(call_timeout("session/set_config_option").as_secs(), 40);
+        assert_eq!(call_timeout("session/set_config_option").as_secs(), 120);
+        // Long silence kills only a prompt that never produced anything; a
+        // working agent gets half an hour between updates (long commands).
+        assert_eq!(prompt_silence(false).as_secs(), 300);
+        assert_eq!(prompt_silence(true).as_secs(), 1800);
     }
 
     #[test]

@@ -15,7 +15,7 @@ pub fn run() {
             profiles::opencode_profiles, profiles::profile_names, profiles::create_profile,
             profiles::rename_profile, profiles::login_profile, profiles::profile_emails, opencode::local_opencode,
             ratings::aa_leaderboard, ratings::aa_configured, ratings::aa_page, ratings::aa_key,
-            providers::provider_ids, providers::provider_key,
+            providers::provider_ids, providers::provider_counts, providers::provider_key, providers::provider_advance_key,
             opencode::stop_opencode, opencode::answer_opencode
         ])
         .plugin(tauri_plugin_updater::Builder::new().build())

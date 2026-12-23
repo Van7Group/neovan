@@ -70,7 +70,7 @@ export async function localCatalog(profile = 0, progress?: OnStage): Promise<Ret
     profile, model: null, prompt: null, stream,
   });
   let rows: Awaited<ReturnType<typeof discover>>;
-  const deadline = Date.now() + 120_000;
+  const deadline = Date.now() + 300_000;
   for (let delay = 250; ; delay = Math.min(2000, delay * 2)) {
     try {
       rows = await discover();
@@ -113,6 +113,7 @@ export async function localChat(id: string, history: ChatMessage[], display: (te
   if (!worker) cursors.delete(scope);
   const turn = crypto.randomUUID();
   const tools = new Map<string, Tool>();
+  let approved = 0;
   let closed = false;
   const handle = async (event: Event) => {
     if (closed || stopped()) return;
@@ -146,7 +147,7 @@ export async function localChat(id: string, history: ChatMessage[], display: (te
       allow = await project.approve(preview(tool));
     }
     if (closed || stopped()) return;
-    if (allow) tools.set(tool.toolCallId, tool);
+    if (allow) { approved++; tools.set(tool.toolCallId, tool); }
     await invoke("answer_opencode", { id: permission, allow, ...(worker ? { worker } : slot ? { slot } : {}) });
   };
   const submit = (previous: string | null) => {
@@ -182,11 +183,17 @@ export async function localChat(id: string, history: ChatMessage[], display: (te
     return "ok";
   } catch (error) {
     if (stopped() || error === "denied") return "cancelled";
+    // Nothing reached the user and no approved tool ran yet: this exact prompt
+    // has not started anywhere, so another profile may safely take it over.
+    const progressed = !!text || tools.size > 0 || approved > 0;
     const limit = /^rate_limited(?::(\d+))?$/.exec(String(error));
     const refused = /^http:(4\d\d)$/.exec(String(error));
-    if (refused) return Number(refused[1]);
+    if (refused) {
+      const code = Number(refused[1]);
+      return !progressed && (code === 401 || code === 403) ? "unavailable" : code;
+    }
     if (limit) return limit[1] ? { name: id, until: Date.now() + Number(limit[1]), free: true } : 429;
-    return engineFailure(error) ?? "localError";
+    return progressed ? engineFailure(error) ?? "localError" : "unavailable";
   } finally {
     closed = true;
     project?.close();

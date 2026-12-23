@@ -3,6 +3,7 @@ import { Gauge, ArrowRight } from "lucide-react";
 import type { Provider } from "../../app/useProvider";
 import { useLang } from "../../app/i18n";
 import type { Rate } from "../../app/provider";
+import { limitSummary } from "../../app/fallback";
 import { Activity, Breakdown } from "../ui/Activity";
 import { TokenRing } from "../ui/controls";
 
@@ -31,7 +32,8 @@ export function SessionMeters({ provider, userTokens, tokens, messages, modelNam
   const record = matching.length === 1 && matching[0].record.lastModel === selected?.name ? matching[0].record : undefined;
   const requests = fresh(record?.requestRate, now);
   const tokensLeft = fresh(record?.tokenRate, now);
-  const nextReset = Math.min(requests?.resetsAt ?? Infinity, tokensLeft?.resetsAt ?? Infinity);
+  const localLimits = limitSummary(provider.limitsOf(), now);
+  const nextReset = Math.min(requests?.resetsAt ?? Infinity, tokensLeft?.resetsAt ?? Infinity, localLimits.next?.until ?? Infinity);
   useEffect(() => {
     if (!Number.isFinite(nextReset)) return;
     const timer = setTimeout(() => tick(n => n+1), Math.min(2147483647, Math.max(0,nextReset - Date.now()) + 10));
@@ -86,6 +88,8 @@ export function SessionMeters({ provider, userTokens, tokens, messages, modelNam
         {ratio !== undefined && <p>{t("ringNote")}</p>}
         {local && <Activity usage={usage}/>}
         {local && <div>{profile ? t("profileNumber",{id:profile}) : t("localTemp")}<b>{stats?.sent ?? 0}</b></div>}
+        {local && localLimits.paused > 0 && <div>{t("pausedRoutes",{count:localLimits.paused})}
+          {localLimits.next && <b>{new Date(localLimits.next.until).toLocaleString(lang)}</b>}</div>}
 
         {selected?.pause && <p>{t(selected.pause.estimated ? "localPause":"retryTime",{time:new Date(selected.pause.until).toLocaleString(lang)})}</p>}
         {!local && !requests && !tokensLeft && <p>{t(matching.length>1 ? "multiKeys" : "quotaUnavailable")}</p>}
