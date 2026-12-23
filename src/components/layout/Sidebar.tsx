@@ -27,6 +27,8 @@ interface SidebarProps {
   onRenameSession: (projectId: string, sessionId: string, title: string) => void;
   onClearSession: (sessionId: string) => void;
   onDeleteSession: (projectId: string, sessionId: string) => void;
+  // Session ids running right now, so each chat shows whether it is working.
+  working?: string[];
 }
 
 type CtxMenu =
@@ -49,6 +51,7 @@ export default function Sidebar({
   onRenameSession,
   onClearSession,
   onDeleteSession,
+  working,
 }: SidebarProps) {
   const { t } = useLang();
   const [searchOpen, setSearchOpen] = useState(false);
@@ -266,6 +269,7 @@ export default function Sidebar({
                       <MessageSquare size={12} />
                     </span>
                     <span className="s-title">{s.title}</span>
+                    {working?.includes(s.id) && <span className="sess-working" role="img" aria-label={t("runningNow")} title={t("runningNow")} />}
                   </button>
                   {agentsOf(s.id).map(({ run, job, index }) => (
                     <button key={run.id + index} type="button" title={job.title}

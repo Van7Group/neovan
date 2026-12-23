@@ -10,6 +10,7 @@ export const ro = {
   archive: "Arhivează",
   unarchive: "Restaurează",
   archived: "Arhivă ({count})",
+  runningNow: "În curs",
   changedFiles: "Fișiere modificate",
   noChanges: "Nicio modificare",
   agentsLabel: "Agenți",

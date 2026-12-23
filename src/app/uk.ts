@@ -10,6 +10,7 @@ export const uk = {
   archive: "До архіву",
   unarchive: "Повернути з архіву",
   archived: "Архів ({count})",
+  runningNow: "Виконується",
   changedFiles: "Змінені файли",
   noChanges: "Змін поки немає",
   agentsLabel: "Агенти",

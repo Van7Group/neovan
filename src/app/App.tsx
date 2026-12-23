@@ -906,6 +906,7 @@ function Shell() {
         projects={projects}
         activeSessionId={activeSessionId}
         runs={runs} agentView={viewed ? agentView : undefined}
+        working={workingSessions}
         onOpenAgent={(project, run, index) => { openSession(project, run.sid); openAgent(run.id, index); }}
         onArchive={archiveSession}
         onPin={id => setProjects(ps => ps.map(p => p.id === id ? {...p, pinned: !p.pinned} : p))}

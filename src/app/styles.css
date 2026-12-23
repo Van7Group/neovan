@@ -118,6 +118,7 @@ svg { flex: none; }
 .session-row:hover { background: var(--hover); color: var(--text); }
 .session-row.active { background: var(--selected); color: var(--text); font-weight: 600; }
 .session-row .s-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sess-working { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--primary, var(--faint)); animation: pulse 1.4s ease-in-out infinite; }
 .avatar-chip {
   width: 19px; height: 19px; border-radius: 5px; flex: none;
   background: #34352d; border: 1px solid #45463c;
