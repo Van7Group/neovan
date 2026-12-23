@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { limitSummary, profileCandidates, rotationOrder, workerStart, withCandidates, withFallback } from "../src/app/fallback.ts";
+import { limitSummary, profileCandidates, rotationOrder, workerStart, withCandidates, withFallback, routeLabel } from "../src/app/fallback.ts";
 import { spareModels } from "../src/app/ratings.ts";
 
 const no = () => false;
@@ -131,4 +131,11 @@ test("spare models are free, spread over providers and never paid", () => {
   assert.ok(!spare.includes("openrouter/openai/gpt-6") && !spare.includes("groq/whisper-large") && !spare.includes("nvidia/a"));
   assert.deepEqual(new Set(spare.slice(0, 3).map(id => id.split("/")[0])), new Set(["opencode", "openrouter", "groq"]));
   assert.equal(spare.filter(id => id.startsWith("openrouter/")).length, 2);
+});
+test("routeLabel splits a profile:model pause key and leaves other shapes intact", () => {
+  assert.deepEqual(routeLabel("2:opencode/muse-ember-1.1-free"), { profile: 2, model: "opencode/muse-ember-1.1-free" });
+  assert.deepEqual(routeLabel("0:opencode/x-free"), { profile: 0, model: "opencode/x-free" });
+  // A bare model key (withFallback) or an unexpected shape keeps the whole string.
+  assert.deepEqual(routeLabel("opencode/muse-ember-1.1-free"), { profile: null, model: "opencode/muse-ember-1.1-free" });
+  assert.deepEqual(routeLabel("weird"), { profile: null, model: "weird" });
 });

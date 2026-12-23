@@ -75,6 +75,15 @@ export function limitSummary(limits: Limits, now = Date.now()) {
   return { paused: routes.length, next: routes[0], routes };
 }
 
+// A pause key is "profile:model" (see profileCandidates). Split it so the
+// settings summary can show "Profile N: model" instead of the raw key. An
+// unexpected shape (e.g. a bare model key from withFallback) keeps the model
+// slug and reports no profile.
+export function routeLabel(key: string): { profile: number | null; model: string } {
+  const m = /^(\d+):(.+)$/.exec(key);
+  return m ? { profile: Number(m[1]), model: m[2] } : { profile: null, model: key };
+}
+
 export interface ProfileCandidate { model: string; profile: number }
 
 // The selected profile first, then every other existing one, without duplicates.

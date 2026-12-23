@@ -9,7 +9,7 @@ import { maskKey, type KeyRecord } from "../../app/keys";
 import {
   effortOptions, PROVIDERS, providerName, type ProviderId, available, sourceName, type Connection, type ListedModel, type Rate,
 } from "../../app/provider";
-import { limitSummary } from "../../app/fallback";
+import { limitSummary, routeLabel } from "../../app/fallback";
 import type { Provider } from "../../app/useProvider";
 import { ProviderKeys } from "./ProviderKeys";
 
@@ -443,15 +443,21 @@ export function LimitsPage({ provider, onAdd }: Props) {
   const rows = provider.connections.filter(c => !id || c.record.id === id);
   const ready = rows.filter(c => c.models?.some(m => available(c, m, now))).length;
   const localLimits = limitSummary(provider.limitsOf(), now);
+  // "profile:model" -> "Profile N: model" (profile 0 is the guest session).
+  const routeName = (key: string) => {
+    const { profile, model } = routeLabel(key);
+    if (profile === null) return model;
+    return (profile ? t("profileNumber", { id: profile }) : t("localTemp")) + ": " + model;
+  };
   return <>
     <h3>{t("limits")}</h3>
     {labelsFailed && <p className="sub">{t("profileError")}</p>}
     {localLimits.paused > 0 && <section className="set-group pv-overview">
       <strong>{t("allProfiles")}</strong>
       <div>{t("pausedRoutes", { count: localLimits.paused })}</div>
-      {localLimits.next && <p className="pv-muted">{t("nextResetAll", { route: localLimits.next.key, time: time(localLimits.next.until) })}</p>}
+      {localLimits.next && <p className="pv-muted">{t("nextResetAll", { route: routeName(localLimits.next.key), time: time(localLimits.next.until) })}</p>}
       {localLimits.routes.map(route => <div key={route.key} className="pv-muted">
-        {route.key}: {t("retryTime", { time: time(route.until) })}
+        {routeName(route.key)}: {t("retryTime", { time: time(route.until) })}
       </div>)}
       <p className="pv-muted">{t("quotaUnknown")}</p>
     </section>}
