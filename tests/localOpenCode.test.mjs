@@ -222,7 +222,7 @@ test("pre-start engine and auth failures are skippable, but not after an approve
 
 test("ACP distinguishes a timeout from a lost engine without replaying partial work", async () => {
   for (const [error, expected] of [["timeout","engineTimeout"], ["exited","engineDisconnected"],
-    ["pipe","engineDisconnected"], ["rate_limited",429], ["http:401",401], ["http:402",402], ["http:999","localError"], ["closed","localError"]]) {
+    ["pipe","engineDisconnected"], ["rate_limited","interrupted"], ["http:401",401], ["http:402",402], ["http:999","localError"], ["closed","localError"]]) {
     let calls = 0;
     const shown = [];
     native(async args => {
@@ -234,6 +234,28 @@ test("ACP distinguishes a timeout from a lost engine without replaying partial w
     assert.equal(calls, 1);
     assert.deepEqual(shown, ["partial"]);
   }
+});
+
+test("a rate limit rotates only before progress, never after text or an approved tool", async () => {
+  // Before any progress: the limit is reported so another profile can take over.
+  native(async () => { throw "rate_limited"; });
+  assert.equal(await localChat(model, history, () => {}, () => false), 429);
+  native(async () => { throw "rate_limited:5000"; });
+  const pause = await localChat(model, history, () => {}, () => false);
+  assert.equal(typeof pause === "object" && pause.free, true);
+  // After an approved tool ran, the limit must not replay the turn elsewhere:
+  // report it as interrupted so the partial work is kept, not duplicated.
+  const decisions = [];
+  window.__TAURI_INTERNALS__.invoke = async (name, args) => {
+    if (name === "answer_opencode") { decisions.push(args); return; }
+    assert.equal(name, "local_opencode");
+    args.stream.onmessage({permission: 7, tool: {kind: "read", rawInput: {path: "a.ts"}, toolCallId: "t1"}});
+    await new Promise(r => setImmediate(r));
+    throw "rate_limited";
+  };
+  const project = {root: "D:/fixture", mode: "Build", approve: async () => true, refresh() {}, close() {}};
+  assert.equal(await localChat(model, history, () => {}, () => false, 0, "", project), "interrupted");
+  assert.deepEqual(decisions, [{id: 7, allow: true}]);
 });
 
 test("connection stages stay out of chat text and never ask for permission", async () => {

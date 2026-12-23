@@ -188,6 +188,12 @@ export async function localChat(id: string, history: ChatMessage[], display: (te
     const progressed = !!text || tools.size > 0 || approved > 0;
     const limit = /^rate_limited(?::(\d+))?$/.exec(String(error));
     const refused = /^http:(4\d\d)$/.exec(String(error));
+    // A rate limit reached after the turn made progress (text shown or a tool
+    // ran) must not move the same turn to another profile or key: the route
+    // takeover replays the turn from the start and duplicates the work already
+    // done. Keep the partial result and stop, like a lost connection. Before
+    // any progress the limit still rotates (handled below).
+    if (progressed && (limit || refused?.[1] === "429")) return "interrupted";
     if (refused) {
       const code = Number(refused[1]);
       return !progressed && (code === 401 || code === 403) ? "unavailable" : code;
