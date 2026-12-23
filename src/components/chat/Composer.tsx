@@ -4,6 +4,7 @@ import { type RefObject, useEffect, useRef, useState } from "react";
 import { ArrowUp, Check, ShieldCheck, ShieldAlert, FileText, ListPlus, Plus, Search, Square, X } from "lucide-react";
 import { attachmentImages, attachmentPrompt, canReadAttachment, isImageAttachment } from "../../app/attachments";
 import type { ImagePart } from "../../app/protocols";
+import { appCommand, type AppCommand, COMMANDS, complete, completion, matchFiles } from "../../app/commands";
 import { DropMenu, PickButton } from "../ui/controls";
 import { useLang } from "../../app/i18n";
 
@@ -57,6 +58,10 @@ interface ComposerProps {
   setDraft: (value: string) => void;
   suggestion?: string;
   projectOpen: boolean;
+  // Paths for "@", missing without an open folder.
+  listFiles?: () => Promise<string[]>;
+  onCommand: (name: AppCommand) => void;
+  canUndo: boolean;
   access: PermissionMode;
   onAccessChange: (mode: PermissionMode) => void;
   provider: Provider;
@@ -78,7 +83,7 @@ interface ComposerProps {
 export default function Composer({
   history, draft, quotes, focusQuote, onQuotes,
   setDraft, suggestion,
-  projectOpen,
+  projectOpen, listFiles, onCommand, canUndo,
   access,
   onAccessChange,
   provider,
@@ -158,6 +163,34 @@ export default function Composer({
 
   const removeFile = (index: number) => setFiles((prev) => prev.filter((_, i) => i !== index));
 
+  // The list above the box while a "/command" or "@file" is being typed.
+  const [caret, setCaret] = useState(0);
+  const [choice, setChoice] = useState(0);
+  const [dismissed, setDismissed] = useState(false);
+  const [paths, setPaths] = useState<string[]>();
+  const typed = dismissed || histAt > 0 ? undefined : completion(draft, caret);
+  const picking = typed?.kind === "file" && !!listFiles;
+  useEffect(() => {
+    if (!picking) return;
+    let active = true;
+    void listFiles!().then(list => { if (active) setPaths(list); }, () => { if (active) setPaths([]); });
+    return () => { active = false; };
+  }, [picking, listFiles]);
+  const descriptions = { plan: t("cmdPlan"), team: t("cmdTeam"), review: t("cmdReview"), init: t("cmdInit"), new: t("cmdNew"), undo: t("cmdUndo") };
+  const options: string[] = !typed ? [] : typed.kind === "file" ? picking ? matchFiles(paths ?? [], typed.query) : []
+    : COMMANDS.filter(name => name.startsWith(typed.query) && (name === "undo" ? canUndo : name === "new" || name === "plan" || projectOpen));
+  const chosen = Math.min(choice, options.length - 1);
+  const choose = (value: string) => {
+    if (!typed) return;
+    const act = typed.kind === "command" ? appCommand("/" + value) : undefined;
+    if (act) { setDraft(""); onCommand(act); return; }
+    const next = complete(draft, typed, value);
+    setDraft(next.text);
+    setCaret(next.caret);
+    setChoice(0);
+    requestAnimationFrame(() => { taRef.current?.focus(); taRef.current?.setSelectionRange(next.caret, next.caret); });
+  };
+
   const reading = useRef(false);
   const [preparing, setPreparing] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -166,6 +199,13 @@ export default function Composer({
     if (reading.current || preparing) return;
     const text = draft.trim();
     if (empty) return;
+    const act = files.length || quotes.length ? undefined : appCommand(text);
+    if (act) {
+      if (act === "undo" && !canUndo) return;
+      setDraft("");
+      onCommand(act);
+      return;
+    }
 
     // While this chat works, the message is queued and sent when the reply
     // ends; the model is only checked again at that point.
@@ -223,6 +263,14 @@ export default function Composer({
           onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false); }}
           onDrop={e => { e.preventDefault(); setDragging(false); addFiles(e.dataTransfer.files); }}
         >
+          {options.length > 0 && <div className="drop-menu complete-menu" role="listbox">
+            {options.map((value, i) => <button key={value} type="button" role="option" aria-selected={i === chosen}
+              ref={i === chosen ? el => el?.scrollIntoView({ block: "nearest" }) : undefined}
+              onMouseDown={e => e.preventDefault()} onClick={() => choose(value)} title={typed!.kind === "file" ? value : undefined}>
+              {typed!.kind === "file" ? <><FileText size={14} /><span>{value}</span></>
+                : <><span>/{value}</span><small>{descriptions[value as keyof typeof descriptions]}</small></>}
+            </button>)}
+          </div>}
           {dragging && <div className="drop-hint">{t("dropFiles")}</div>}
           {quotes.length > 0 && <QuoteEditor quotes={quotes} onQuotes={onQuotes} focusQuote={focusQuote}
             busy={preparing} send={() => void send()} />}
@@ -248,7 +296,9 @@ export default function Composer({
             ref={taRef}
             readOnly={preparing}
             value={draft}
-            onChange={(e) => { setDraft(e.target.value); setHistAt(0); }}
+            onChange={(e) => { setDraft(e.target.value); setHistAt(0); setCaret(e.target.selectionStart); setChoice(0); setDismissed(false); }}
+            onSelect={e => setCaret(e.currentTarget.selectionStart)}
+            onBlur={() => setDismissed(true)}
             onPaste={e => {
               if (e.clipboardData.files.length) {
                 e.preventDefault();
@@ -259,6 +309,12 @@ export default function Composer({
             rows={1}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing || preparing) return;
+              if (options.length && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
+                const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? options.length - 1 : 0;
+                if (step) { e.preventDefault(); setChoice((chosen + step) % options.length); return; }
+                if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); choose(options[chosen]); return; }
+                if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setDismissed(true); return; }
+              }
               // Up/Down recall through sent messages. Up starts from the draft
               // when the caret is at the very start (so it never hijacks moving
               // the caret within a multi-line draft); Down returns toward it.

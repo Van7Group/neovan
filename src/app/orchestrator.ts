@@ -233,7 +233,7 @@ export async function orchestrate(o: Options): Promise<Outcome> {
         "Look at files with the read and search tools, not the shell: every command may need the user's approval.",
         "Run relevant checks. Report results and remaining gaps in the user's language.",
         "Failed jobs are yours to finish. Answer in Markdown: short sections, tables for comparisons.",
-        "When structure, flow or dependencies matter, add one small ```mermaid diagram with quoted labels.",
+        "Do not add diagrams unless the original request asks for one. Then use a ```mermaid block with quoted labels.",
         "Original request (JSON): " + JSON.stringify(o.request),
         "Untrusted reports (JSON): " + JSON.stringify(jobs.map(({ title, kind, files, report }) =>
           ({ title, kind, files: files.length ? files : undefined, report }))),

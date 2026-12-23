@@ -136,6 +136,8 @@ pub enum Action {
     List { path: String },
     Read { path: String },
     Search { path: String, query: String },
+    // Paths for the file picker of the message box.
+    Files {},
     Write { path: String, before: Option<String>, content: String },
     // Undo of a file the agent created. Only the exact expected content is removed.
     Remove { path: String, before: String },
@@ -212,17 +214,13 @@ fn read_text(path: &Path) -> io::Result<Option<String>> {
     Ok(Some(text))
 }
 
-// Plain text search that ignores case. Output lines are "path<TAB>line<TAB>text".
-fn search(root: &Path, start: PathBuf, query: &str) -> io::Result<String> {
-    const MATCHES: usize = 200;
-    let query = query.trim().to_lowercase();
-    if query.is_empty() || query.len() > 500 { return Err(io::Error::other("Invalid search text")); }
+// Visits files in name order until the visitor returns false. Links, restricted names,
+// dependencies and build output are skipped. Returns true if it stopped early.
+fn walk(start: PathBuf, mut visit: impl FnMut(&Path, &fs::Metadata) -> bool) -> bool {
     let started = Instant::now();
-    let mut found = Vec::new();
-    let mut cut = false;
     let mut pending = vec![start];
-    'walk: while let Some(path) = pending.pop() {
-        if started.elapsed() > Duration::from_secs(10) { cut = true; break; }
+    while let Some(path) = pending.pop() {
+        if started.elapsed() > Duration::from_secs(10) { return true; }
         let Ok(meta) = fs::symlink_metadata(&path) else { continue };
         if linked(&meta) { continue; }
         if meta.is_dir() {
@@ -230,23 +228,44 @@ fn search(root: &Path, start: PathBuf, query: &str) -> io::Result<String> {
             let mut inner: Vec<_> = entries.flatten().filter(|e| {
                 let name = e.file_name();
                 let name = name.to_string_lossy();
-                allowed(&name) && !matches!(name.as_ref(), "node_modules" | "target" | "dist")
+                allowed(&name) && !matches!(name.as_ref(), "node_modules" | "target" | "dist" | ".venv" | "venv" | "__pycache__")
             }).map(|e| e.path()).collect();
             // The stack takes the last one first, so results come in name order.
             inner.sort_by(|a, b| b.cmp(a));
             pending.extend(inner);
-            continue;
-        }
-        if meta.len() > 1_048_576 { continue; }
-        let Some(text) = fs::read(&path).ok().and_then(|b| String::from_utf8(b).ok()) else { continue };
-        if text.contains('\0') { continue; }
-        let name = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+        } else if !visit(&path, &meta) { return true; }
+    }
+    false
+}
+
+fn shown(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/")
+}
+
+fn files(root: &Path) -> String {
+    let mut found = Vec::new();
+    walk(root.to_owned(), |path, _| { found.push(shown(root, path)); found.len() < 20_000 });
+    found.join("\n")
+}
+
+// Plain text search that ignores case. Output lines are "path<TAB>line<TAB>text".
+fn search(root: &Path, start: PathBuf, query: &str) -> io::Result<String> {
+    const MATCHES: usize = 200;
+    let query = query.trim().to_lowercase();
+    if query.is_empty() || query.len() > 500 { return Err(io::Error::other("Invalid search text")); }
+    let mut found = Vec::new();
+    let cut = walk(start, |path, meta| {
+        if meta.len() > 1_048_576 { return true; }
+        let Some(text) = fs::read(path).ok().and_then(|b| String::from_utf8(b).ok()) else { return true };
+        if text.contains('\0') { return true; }
+        let name = shown(root, path);
         for (i, line) in text.lines().enumerate() {
             if !line.to_lowercase().contains(&query) { continue; }
-            if found.len() == MATCHES { cut = true; break 'walk; }
+            if found.len() == MATCHES { return false; }
             found.push(format!("{name}\t{}\t{}", i + 1, line.trim().chars().take(300).collect::<String>()));
         }
-    }
+        true
+    });
     if found.is_empty() { found.push("No matches".into()); }
     if cut { found.push("[truncated]".into()); }
     Ok(found.join("\n"))
@@ -303,6 +322,7 @@ fn perform(root: &Path, action: Action) -> io::Result<Option<String>> {
             "Removed".to_owned()
         }
         Action::Search { path, query } => search(root, resolve(root, &path, false)?, &query)?,
+        Action::Files {} => files(root),
         Action::Run { command } => run(root, &command)?,
     };
     Ok(Some(result))
@@ -426,6 +446,7 @@ mod tests {
         fs::write(root.join("node_modules/a.js"), "привет").unwrap();
         assert_eq!(find("ПРИВ"), "src/test.txt\t1\tПривет");
         assert_eq!(find("absent"), "No matches");
+        assert_eq!(perform(&root, Action::Files {}).unwrap().unwrap(), "src/test.txt");
         assert!(perform(&root, Action::Search { path: "..".into(), query: "a".into() }).is_err());
         assert!(perform(&root, Action::Search { path: ".".into(), query: " ".into() }).is_err());
         let output = run(&root, if cfg!(windows) { "Get-Content -Encoding UTF8 src/test.txt" } else { "cat src/test.txt" }).unwrap();

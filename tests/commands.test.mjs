@@ -1,0 +1,50 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { completion, complete, expand, matchFiles } from "../src/app/commands.ts";
+
+test("a command picks the mode and never reaches the engine with its slash", () => {
+  assert.equal(expand("fix the bug"), undefined);
+  assert.equal(expand("/unknown thing"), undefined);
+  assert.equal(expand("/plans for today"), undefined);
+  assert.equal(expand("see /plan"), undefined);
+  const plan = expand("/plan add login\nwith tests");
+  assert.equal(plan.mode, "plan");
+  assert.equal(plan.title, "add login\nwith tests");
+  assert.ok(plan.text.endsWith("add login\nwith tests"));
+  assert.deepEqual(expand("/team port it"), { mode: "team", text: "port it", title: "port it" });
+  for (const text of ["/plan", "/team", "/review", "/init", "/review only src"]) {
+    const made = expand(text);
+    assert.ok(made.text.trim());
+    assert.doesNotMatch(made.text, /^\//);
+  }
+  assert.match(expand("/review only src").text, /only src$/);
+  // These act on the app, so they are not messages.
+  assert.equal(expand("/new"), undefined);
+  assert.equal(expand("/undo"), undefined);
+});
+
+test("typing @ or / opens the right list at the caret", () => {
+  assert.deepEqual(completion("/", 1), { kind: "command", query: "", from: 0, to: 1 });
+  assert.deepEqual(completion("/re", 3), { kind: "command", query: "re", from: 0, to: 3 });
+  assert.equal(completion("/plan x", 7), undefined);
+  assert.equal(completion("a /re", 5), undefined);
+  assert.deepEqual(completion("see @src/a now", 10), { kind: "file", query: "src/a", from: 4, to: 10 });
+  assert.deepEqual(completion("see @src/app now", 8), { kind: "file", query: "src", from: 4, to: 12 });
+  assert.equal(completion("mail me@example.com", 19), undefined);
+  assert.equal(completion("plain", 5), undefined);
+});
+
+test("a picked file replaces what was typed and quotes a path with spaces", () => {
+  const text = "see @src/a now", at = completion(text, 10);
+  assert.deepEqual(complete(text, at, "src/app.ts"), { text: "see @src/app.ts now", caret: 16 });
+  assert.deepEqual(complete("@re", completion("@re", 3), "my docs/read me.md"),
+    { text: '@"my docs/read me.md" ', caret: 22 });
+  assert.deepEqual(complete("/pl", completion("/pl", 3), "plan"), { text: "/plan ", caret: 6 });
+});
+
+test("files are ranked by name first and the list stays short", () => {
+  const files = ["app/readme/x.ts", "docs/my-app.md", "src/App.tsx", "src/b.ts"];
+  assert.deepEqual(matchFiles(files, "app"), ["src/App.tsx", "docs/my-app.md", "app/readme/x.ts"]);
+  assert.deepEqual(matchFiles(files, "SRC/b"), ["src/b.ts"]);
+  assert.equal(matchFiles(Array.from({ length: 50 }, (_, i) => i + ".ts"), "").length, 8);
+});

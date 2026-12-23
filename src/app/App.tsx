@@ -3,6 +3,8 @@ import { isTauri } from "./updates";
 import { type EngineStage, forgetCursor, LEAD_SLOTS, localChat, stopLocal, SUGGESTION_SLOT } from "./localOpenCode";
 import { runTeam, waitForLimit } from "./team";
 import { decideMode } from "./automode";
+import { type AppCommand, expand } from "./commands";
+import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
 import { imageDataUrl, toImagePart } from "./attachments";
 import type { ImagePart } from "./protocols";
 import { useRunLabels } from "../components/chat/RunCard";
@@ -129,6 +131,11 @@ function CommandPalette({
   );
 }
 
+// Flashes the taskbar button when the user is in another window.
+function callUser() {
+  if (isTauri() && !document.hasFocus()) void getCurrentWindow().requestUserAttention(UserAttentionType.Informational).catch(() => {});
+}
+
 function Shell() {
   const { t, lang } = useLang();
   const [sideOpen, setSideOpen] = useState(() => loadBool("neovan-sidebar", true));
@@ -207,6 +214,8 @@ function Shell() {
   const teamSessions = useRef(new Set<string>());
   const teamRunning = useRef(0);
   const approval = useApproval();
+  const asking = !!approval.dialog;
+  useEffect(() => { if (asking) callUser(); }, [asking]);
   const createProject = (name: string, sid: string = crypto.randomUUID(), root?: string) => {
     const id = crypto.randomUUID();
     const session = { id: sid, title: t("newSession"), letter: "N" };
@@ -562,7 +571,8 @@ function Shell() {
     if (restoring) return false;
     if (root && !connected) { void pickFolder(activeProjectId); return false; }
     // No mode picker: the request itself decides plan-only, team, or plain chat.
-    const decided = resume ? "team" : decideMode(text);
+    const command = expand(text);
+    const decided = resume ? "team" : command?.mode ?? decideMode(text);
     const agent = decided === "plan" ? "Plan" : "Build";
     const coordinatedRun = !!root && provider.local && decided === "team";
     if (coordinatedRun && teamRunning.current > 0) { setFolderError(t("teamBusy")); return false; }
@@ -577,7 +587,7 @@ function Shell() {
     provider.store.stopChat(sid + ":suggestion");
     if (!activeProjectId) createProject(t("chats"), sid);
     // Name a new chat after its first request.
-    const requestTitle = text.trim() || quoteDrafts[sid]?.find(q => q.comment.trim())?.comment.trim() || "";
+    const requestTitle = (command?.title ?? text).trim() || quoteDrafts[sid]?.find(q => q.comment.trim())?.comment.trim() || "";
     const title = requestTitle.split("\n")[0].replace(/^[#*\s]+/, "").slice(0, 60);
     if (title && !blocksBySession[sid]?.length) setProjects(ps => ps.map(p => ({ ...p, sessions: p.sessions.map(s =>
       s.id === sid && newTitles.includes(s.title) ? { ...s, title } : s) })));
@@ -609,11 +619,11 @@ function Shell() {
         )
         .map((b) => {
           const past = b.type === "user" ? b.images?.map(toImagePart).filter((image): image is ImagePart => !!image) : undefined;
-          return { role: b.type, content: b.type === "user" ? withQuotes(b.text, b.quotes)
+          return { role: b.type, content: b.type === "user" ? withQuotes(expand(b.text)?.text ?? b.text, b.quotes)
             : b.text + (b.undone ? "\n\n[The user undid the file edits of this reply. Read the files again before relying on them.]" : ""),
             ...(past?.length && { images: past }) };
         }),
-      { role: "user", content: withQuotes(historyText ?? text, quotes), ...(images?.length && { images }) },
+      { role: "user", content: withQuotes(expand(historyText ?? text)?.text ?? historyText ?? text, quotes), ...(images?.length && { images }) },
     ];
     const priorChanges = resume ? (blocksBySession[sid]?.[resume.at!] as { changes?: FileChange[] } | undefined)?.changes ?? [] : [];
     if (resume) setLastAssistantText(sid, "");
@@ -742,6 +752,7 @@ function Shell() {
       setWorkingSessions(prev => prev.filter(id => id !== sid));
       leadSlots.current.delete(sid);
       if (coordinated) { teamRunning.current = Math.max(0, teamRunning.current - 1); teamSessions.current.delete(sid); }
+      if (!isStopped() && !queuedRef.current[sid]?.length) callUser();
       if (suggestAfter && !isStopped()) suggestNext(sid, model, history, textSoFar);
     });
     return true;
@@ -750,7 +761,7 @@ function Shell() {
   const resumeRun = (id: string) => {
     const run = runs.find(r => r.id === id);
     const asked = run?.at ? blocks[run.at - 1] : undefined;
-    if (run && asked?.type === "user" && run.at === blocks.length - 1) send(asked.text, withQuotes(asked.text, asked.quotes), run);
+    if (run && asked?.type === "user" && run.at === blocks.length - 1) send(asked.text, withQuotes(expand(asked.text)?.text ?? asked.text, asked.quotes), run);
   };
 
   // Send the oldest queued message of the open chat once it is idle again.
@@ -768,6 +779,16 @@ function Shell() {
       });
     }
   }, [queuedHead, activeSessionId, workingSessions, restoring, provider.selected]);
+
+  const listFiles = useCallback(async () =>
+    (await invoke<string | null>("project_action", { root, action: { tool: "files" } }) ?? "").split("\n").filter(Boolean), [root]);
+
+  const runCommand = (name: AppCommand) => {
+    if (name === "new") return newSession();
+    const at = blocks.reduce((found, b, i) => b.type === "assistant" && b.undo && !b.undone ? i : found, -1);
+    if (at < 0) return setFolderError(t("undoNothing"));
+    void undoReply(at).then(problem => { if (problem) setFolderError(problem); });
+  };
 
   const newSession = () => {
     if (!activeProjectId) return createProject(t("chats"));
@@ -1050,6 +1071,9 @@ function Shell() {
                   setDraft={setDraft}
                   suggestion={suggestions[activeSessionId]}
                   projectOpen={!!root}
+                  listFiles={root && connected ? listFiles : undefined}
+                  onCommand={runCommand}
+                  canUndo={!!root && connected && !activeProject?.sessions.some(s => workingSessions.includes(s.id))}
                   access={access}
                   onAccessChange={chooseAccess}
                   provider={provider}

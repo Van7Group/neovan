@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { teamModels } from "../src/app/ratings.ts";
 import { orchestrate, conflicts } from "../src/app/orchestrator.ts";
 import { decideMode } from "../src/app/automode.ts";
@@ -248,4 +249,10 @@ test("decideMode routes ambiguous requests to plan, team or plain chat", () => {
   // A long, project-wide complex brief is a team job; the same words when short are not.
   assert.equal(decideMode("refactor the architecture"), "chat");
   assert.equal(decideMode("We need to refactor the architecture of the whole project and migrate the data layer across all files, redesign the module boundaries and overhaul the build."), "team");
+});
+
+test("the final answer draws a diagram only when the user asked for one", () => {
+  const source = readFileSync("src/app/orchestrator.ts", "utf8");
+  assert.doesNotMatch(source, /When structure, flow or dependencies matter/);
+  assert.match(source, /Do not add diagrams unless the original request asks for one/);
 });
