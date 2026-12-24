@@ -39,6 +39,8 @@ import { freeModel, hostProfile, place, serverFailure, serverProblem } from "./r
 import { ServerDialog } from "../components/project/ServerDialog";
 import { applyUndo, recorder } from "./undo";
 import type { Question } from "./questions";
+import { carrier, limitStep } from "./carry";
+import type { Outcome } from "./providerStore";
 import { GitPanel } from "../components/chat/GitPanel";
 import { loadUndo, pruneUndo, saveUndo } from "./undoStore";
 
@@ -761,17 +763,18 @@ function Shell() {
       after: (paths: string[]) => copies.after(paths.map(path => relative(root, path))),
     } : undefined;
     let step = 0;
+    const carry = carrier(history, value => display(value));
     const request = (onText: (value: string) => void) =>
       provider.local ? withCandidates(
         profileCandidates([model.id, ...spare], rotationOrder(profile, profiles)),
         provider.limitsOf(), isStopped,
-        ({ model: candidateModel, profile }) => localChat(candidateModel, history, onText, isStopped, profile, sid, root ? {
+        ({ model: candidateModel, profile }) => carry((turns, onText) => localChat(candidateModel, turns, onText, isStopped, profile, sid, root ? {
           root, mode: agent,
           approve, touch, step: onStep, question,
           close: () => approval.dismiss(sid),
           refresh: () => setRevision(n => n + 1),
           done: ({ edit }) => { if (edit && log) setChanges(sid, log(edit.path, edit.before, edit.after)); },
-        } : undefined, undefined, onStage, slot),
+        } : undefined, undefined, onStage, slot)),
         ({ value: { model: candidateModel, profile } }, outcome) => provider.recordLocal(candidateModel, outcome, profile))
         : provider.store.chat(sid, model.value, provider.keyId, history, onText, step++ === 0, variant);
     const display = (reply: string) => {
@@ -780,13 +783,24 @@ function Shell() {
     };
     // Continuous plain chat (local profiles or direct keys): when every route
     // is paused, wait for the earliest reset and ask again instead of ending.
+    const waiting = async (outcome: Outcome) => {
+      const until = limitedUntil(outcome);
+      if (until !== undefined) onStep(limitStep(until, lang));
+      const go = await waitForLimit(outcome, isStopped);
+      onStep(undefined);
+      return go;
+    };
+    let stalled = false;
     const single = async () => {
       let last: Awaited<ReturnType<typeof request>> = "localError";
       for (let round = 0; round < 8; round++) {
         step = 0;
         last = await request(display);
-        if (limitedUntil(last) === undefined || isStopped()) return last;
-        if (round === 7 || !await waitForLimit(last, isStopped)) return isStopped() ? "cancelled" : last;
+        if (isStopped()) return last;
+        // Every route stalled: one more try, then say so.
+        if (last === "stalled" && !stalled) { stalled = true; continue; }
+        if (limitedUntil(last) === undefined) return last;
+        if (round === 7 || !await waiting(last)) return isStopped() ? "cancelled" : last;
       }
       return last;
     };
@@ -794,7 +808,7 @@ function Shell() {
     if (coordinated) { teamRunning.current++; teamSessions.current.add(sid); }
     const run = coordinated ? resume ? { id: resume.id, sid, at: resume.at, startedAt: resume.startedAt, title: resume.title } : { id: crypto.randomUUID(), sid, at: (blocksBySession[sid]?.length ?? 0) + 1, startedAt: Date.now(), title: requestTitle.slice(0, 100) } : null;
     const task = coordinated ? runTeam({
-      root, model: model.id, workerModel: crew?.worker.id ?? model.id, spare, limits: provider.limitsOf(), resume: resume?.jobs, profile, profiles, history, display,
+      waiting, root, model: model.id, workerModel: crew?.worker.id ?? model.id, spare, limits: provider.limitsOf(), resume: resume?.jobs, profile, profiles, history, display,
       slot, record: (attemptProfile, attemptModel, outcome) => provider.recordLocal(attemptModel, outcome, attemptProfile),
       stopped: isStopped,
       progress: state => { if (run) setRuns(prev => recordRun(prev, { ...run, ...state })); },
@@ -806,7 +820,7 @@ function Shell() {
       root, history, request, display, build: agent === "Build", lang,
       rules: () => projectRules(path => invoke<string | null>("project_action", { root, action: { tool: "read", path } })),
       stopped: isStopped,
-      wait: outcome => waitForLimit(outcome, isStopped),
+      wait: waiting,
       approve,
       perform: async action => {
         if (action.tool === "write") await copies?.before([action.path]);
@@ -833,6 +847,7 @@ function Shell() {
             time: new Date(result.until).toLocaleString(lang),
           }) + (crew ? " " + t("teamLimit") : "")
           : provider.local && result === 429 ? t("profileRateLimit") + (crew ? " " + t("teamLimit") : "")
+          : result === "stalled" ? t("modelStalled")
           : result === "engineTimeout" || result === "engineDisconnected" ? t(result) + " " + t("checkBeforeRetry")
           : serverFailure(result) ? trouble(result)
           : result === "unavailable" && provider.local ? t("localReplyError")

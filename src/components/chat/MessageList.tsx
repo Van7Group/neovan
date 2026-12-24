@@ -1,5 +1,5 @@
 import { Fragment, memo, useEffect, useRef, useState } from "react";
-import { Check, Copy, FileText, Globe, Pencil, Plug, Search, Terminal } from "lucide-react";
+import { Clock, Check, Copy, FileText, Globe, Pencil, Plug, Search, Terminal } from "lucide-react";
 import type { Step } from "../../app/localOpenCode";
 import type { Block } from "../../types";
 import { useLang } from "../../app/i18n";
@@ -33,8 +33,8 @@ export function formatElapsed(totalSeconds: number) {
   return h > 0 ? `${h}:${two(m)}:${two(s)}` : `${m}:${two(s)}`;
 }
 
-const stepIcon = { read: FileText, search: Search, edit: Pencil, run: Terminal, fetch: Globe, web: Globe, use: Plug };
-const stepName = { read: "stepRead", search: "stepSearch", edit: "stepEdit", run: "stepRun", fetch: "stepFetch", web: "stepWeb", use: "stepUse" } as const;
+const stepIcon = { read: FileText, search: Search, edit: Pencil, run: Terminal, fetch: Globe, web: Globe, use: Plug, busy: Clock, limit: Clock };
+const stepName = { read: "stepRead", search: "stepSearch", edit: "stepEdit", run: "stepRun", fetch: "stepFetch", web: "stepWeb", use: "stepUse", busy: "stepBusy", limit: "stepLimit" } as const;
 
 function WorkingIndicator({startedAt, step}: {startedAt:number; step?: Step}) {
   const { t } = useLang();

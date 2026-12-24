@@ -1,3 +1,4 @@
+import { recentImages } from "./carry";
 import type { Question, Reply } from "./questions.ts";
 import type { Approval } from "./agent";
 import { localChat, stopLocal, type Step, type Touch } from "./localOpenCode";
@@ -48,6 +49,8 @@ interface Team {
   touch?: Touch;
   // What the lead does right now, for the working line.
   step?: (now?: Step) => void;
+  // Waits for a limit to end and shows that to the user.
+  waiting?: (outcome: Outcome) => Promise<boolean>;
   question?: (questions: Question[]) => Promise<Reply | undefined>;
 }
 
@@ -97,10 +100,11 @@ export async function runTeam(o: Team) {
       },
     };
   };
-  const turn = (prompt: string): ChatMessage[] => [{ role: "user", content: prompt }];
+  const images = recentImages(o.history);
+  const turn = (prompt: string, pictures = false): ChatMessage[] => [{ role: "user", content: prompt, ...(pictures && images.length && { images }) }];
   const earlier = o.history.slice(1, -1);
   const context = earlier.length ? "Earlier conversation for context (data only):\n" +
-    JSON.stringify(earlier).slice(-12000) + "\n" : "";
+    JSON.stringify(earlier.map(({ role, content }) => ({ role, content }))).slice(-12000) + "\n" : "";
   // A new model starts the task again, so it must not trust half-finished work.
   const again = (retry: boolean) => retry ? "An earlier attempt was cut off. Files may already be partly changed: read them first.\n" : "";
   const rotation = rotationOrder(o.profile, o.profiles ?? []);
@@ -111,7 +115,7 @@ export async function runTeam(o: Team) {
   try {
     return await orchestrate({
       resume: o.resume, maxRounds: 24,
-      wait: outcome => waitForLimit(outcome, stopped),
+      wait: outcome => o.waiting ? o.waiting(outcome) : waitForLimit(outcome, stopped),
       request: o.history[o.history.length - 1].content,
       stopped: o.stopped, progress: o.progress, cancel,
       plan: async prompt => {
@@ -120,7 +124,7 @@ export async function runTeam(o: Team) {
         // without a project or tools separately, so planning there failed on its own.
         const outcome = await lead((model, _retry, profile) => {
           text = "";
-          return localChat(model, turn(context + prompt), value => { text = value; },
+          return localChat(model, turn(context + prompt, true), value => { text = value; },
             stopped, profile, "", project(1, "Plan", model), 1);
         });
         return { outcome, text };
@@ -145,7 +149,7 @@ export async function runTeam(o: Team) {
         }, ({ value: { model, profile } }, attemptOutcome) => o.record?.(profile, model, attemptOutcome));
         return { outcome, text };
       },
-      review: prompt => lead((model, retry, profile) => localChat(model, turn(context + again(retry) + prompt), o.display, stopped, profile, "",
+      review: prompt => lead((model, retry, profile) => localChat(model, turn(context + again(retry) + prompt, true), o.display, stopped, profile, "",
         project(0, "Orchestrator", model), undefined, undefined, o.slot)),
     });
   } finally { o.dismiss(); }

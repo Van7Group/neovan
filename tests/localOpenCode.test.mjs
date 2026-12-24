@@ -222,7 +222,7 @@ test("pre-start engine and auth failures are skippable, but not after an approve
 
 test("ACP distinguishes a timeout from a lost engine without replaying partial work", async () => {
   for (const [error, expected] of [["timeout","engineTimeout"], ["exited","engineDisconnected"],
-    ["pipe","engineDisconnected"], ["rate_limited","interrupted"], ["http:401",401], ["http:402",402], ["http:999","localError"], ["closed","localError"]]) {
+    ["pipe","engineDisconnected"], ["http:401",401], ["http:402",402], ["http:999","localError"], ["closed","localError"]]) {
     let calls = 0;
     const shown = [];
     native(async args => {
@@ -236,26 +236,41 @@ test("ACP distinguishes a timeout from a lost engine without replaying partial w
   }
 });
 
-test("a rate limit rotates only before progress, never after text or an approved tool", async () => {
+test("a limit or a silent model in the middle of work is marked, so another profile can go on", async () => {
   // Before any progress: the limit is reported so another profile can take over.
   native(async () => { throw "rate_limited"; });
   assert.equal(await localChat(model, history, () => {}, () => false), 429);
   native(async () => { throw "rate_limited:5000"; });
   const pause = await localChat(model, history, () => {}, () => false);
   assert.equal(typeof pause === "object" && pause.free, true);
-  // After an approved tool ran, the limit must not replay the turn elsewhere:
-  // report it as interrupted so the partial work is kept, not duplicated.
+  native(async () => { throw "stalled"; });
+  assert.equal(await localChat(model, history, () => {}, () => false), "unavailable");
+  // After an approved tool ran the same request must not simply start again.
   const decisions = [];
   window.__TAURI_INTERNALS__.invoke = async (name, args) => {
     if (name === "answer_opencode") { decisions.push(args); return; }
     assert.equal(name, "local_opencode");
     args.stream.onmessage({permission: 7, tool: {kind: "read", rawInput: {path: "a.ts"}, toolCallId: "t1"}});
     await new Promise(r => setImmediate(r));
-    throw "rate_limited";
+    throw problem;
   };
+  let problem = "rate_limited:9000";
   const project = {root: "D:/fixture", mode: "Build", approve: async () => true, refresh() {}, close() {}};
-  assert.equal(await localChat(model, history, () => {}, () => false, 0, "", project), "interrupted");
+  const cut = await localChat(model, history, () => {}, () => false, 0, "", project);
+  assert.equal(cut.partial, true);
+  assert.ok(cut.until > Date.now() + 8000 && cut.until <= Date.now() + 9000);
   assert.deepEqual(decisions, [{id: 7, allow: true}]);
+  problem = "stalled";
+  assert.equal(await localChat(model, history, () => {}, () => false, 0, "", project), "stalled");
+});
+
+test("a new engine session gets the pictures of earlier messages, a busy model is shown", async () => {
+  const image = { mediaType: "image/png", data: "AAAA" }, steps = []; let prompt;
+  native(async args => { prompt = args.prompt; args.stream.onmessage({ busy: 1 }); args.stream.onmessage("ok"); });
+  await localChat(model, [{ role: "user", content: "look", images: [image] }, { role: "assistant", content: "cut" }, { role: "user", content: "go on" }],
+    () => {}, () => false, 0, "", { root: "D:/fixture", mode: "Build", approve: async () => true, refresh() {}, close() {}, step: now => steps.push(now?.kind) });
+  assert.deepEqual(JSON.parse(prompt.slice(prompt.indexOf("{"))).images, [image]);
+  assert.deepEqual(steps, ["busy", undefined]);
 });
 
 test("connection stages stay out of chat text and never ask for permission", async () => {

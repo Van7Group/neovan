@@ -262,6 +262,10 @@ fn rpc_failure(error: &Value) -> String {
 fn long_pause(update: &Value) -> Option<String> {
     let retry = update["_meta"].get("opencode/retry")?;
     let error = &retry["error"];
+    // An overloaded model would be asked again without end.
+    if retry["attempt"].as_u64().unwrap_or(0) >= 6 && error["status"].as_u64() != Some(429) && error["type"] != "provider.rate-limit" {
+        return Some("stalled".into());
+    }
     if error["type"] != "provider.rate-limit" && error["status"].as_u64() != Some(429) { return None; }
     let short = error["retryAfterMs"].as_u64().is_none_or(|ms| ms <= 15_000);
     if short && retry["attempt"].as_u64().unwrap_or(0) < 4 { return None; }
@@ -593,6 +597,8 @@ struct Engine {
     // Tools refused during the current prompt because they left the worker's files.
     refused: u8,
     answer: Arc<Mutex<Option<Value>>>,
+    // The current model is a free one of OpenCode.
+    free: bool,
 }
 
 // None means the process has ended.
@@ -743,9 +749,13 @@ fn call_timeout(method: &str) -> Duration {
 // shown or changed, so 300 s is enough to hand over to the next profile. Once
 // the agent is visibly working it may run a long command or test suite without
 // a single update, so silence alone must not kill a turn that is making
-// progress; Stop still ends it at once.
-fn prompt_silence(heard: bool) -> Duration {
-    Duration::from_secs(if heard { 1800 } else { 300 })
+// progress; Stop still ends it at once. With no tool at work a silent model is stuck.
+fn prompt_silence(heard: bool, tools: &HashMap<String, bool>, free: bool) -> Duration {
+    Duration::from_secs(if !heard { 300 }
+        else if tools.values().any(|running| *running) { 1800 }
+        // A long file is being written, or a paid model thinks without showing it.
+        else if !tools.is_empty() || !free { 600 }
+        else { 180 })
 }
 
 // Timing of each ACP call, printed by live tests only.
@@ -825,6 +835,7 @@ impl Engine {
             models: Vec::new(),
             refused: 0,
             answer: Arc::default(),
+            free: false,
         }
     }
 
@@ -1033,6 +1044,8 @@ impl Engine {
         trace(self.process.pid, method, started, "start");
         let mut strikes = 0;
         let mut heard = false;
+        // Tools the agent has called and whether they already run.
+        let mut tools: HashMap<String, bool> = HashMap::new();
         self.process.send(&request)?;
         loop {
             let wait = deadline
@@ -1042,7 +1055,8 @@ impl Engine {
                 Ok(Some(line)) => line,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     trace(self.process.pid, method, started, "timeout");
-                    return Err("timeout".into());
+                    let stuck = method == "session/prompt" && heard && !tools.values().any(|running| *running);
+                    return Err(if stuck { "stalled" } else { "timeout" }.into());
                 }
                 Ok(None) | Err(mpsc::RecvTimeoutError::Disconnected) => {
                     trace(self.process.pid, method, started, "exited");
@@ -1055,8 +1069,16 @@ impl Engine {
                     && msg["params"]["sessionId"].as_str() == self.session.as_deref()
                 {
                     heard = true;
+                    let update = &msg["params"]["update"];
+                    if let Some(id) = update["toolCallId"].as_str() {
+                        match update["status"].as_str() {
+                            Some("completed" | "failed") => { tools.remove(id); }
+                            Some(status) => { tools.insert(id.to_owned(), status == "in_progress"); }
+                            None => {}
+                        }
+                    }
                 }
-                deadline = Instant::now() + prompt_silence(heard);
+                deadline = Instant::now() + prompt_silence(heard, &tools, self.free);
             }
             if msg["method"] == "session/update" {
                 let u = &msg["params"]["update"];
@@ -1082,6 +1104,9 @@ impl Engine {
                 { return Err("closed".into()); }
                 if method == "session/prompt" && msg["params"]["sessionId"].as_str() == self.session.as_deref() {
                     if let Some(limit) = long_pause(u) { return Err(limit); }
+                    if let Some(attempt) = u["_meta"]["opencode/retry"]["attempt"].as_u64() {
+                        if !emit(json!({"busy":attempt})) { return Err("closed".into()); }
+                    }
                 }
                 continue;
             }
@@ -1100,7 +1125,7 @@ impl Engine {
                 deadline += started.elapsed();
                 if ours {
                     heard = true;
-                    deadline = Instant::now() + prompt_silence(true);
+                    deadline = Instant::now() + prompt_silence(true, &tools, self.free);
                 }
                 // A tool outside the agent's rights is refused. OpenCode then ends the turn
                 // and submit resumes it.
@@ -1131,7 +1156,7 @@ impl Engine {
                 deadline += started.elapsed();
                 if ours {
                     heard = true;
-                    deadline = Instant::now() + prompt_silence(true);
+                    deadline = Instant::now() + prompt_silence(true, &tools, self.free);
                 }
                 let result = if answered { json!({"action":"accept","content":content.unwrap_or(json!({}))}) }
                     else { json!({"action":"cancel"}) };
@@ -1220,6 +1245,7 @@ impl Engine {
         if !self.models.iter().any(|m| m["id"] == model.as_str()) {
             return Err("model".into());
         }
+        self.free = model.starts_with("opencode/");
         let sid = self.session.clone().ok_or("session")?;
         let mode = if self.project.as_ref().is_some_and(|p| p.build) { "build" } else { "plan" };
         if !continuation {
@@ -1622,7 +1648,8 @@ mod tests {
         assert_eq!(long_pause(&note(4, limit(json!(5_000)))).as_deref(), Some("rate_limited:5000"));
         assert_eq!(long_pause(&note(3, limit(Value::Null))), None);
         assert_eq!(long_pause(&note(4, limit(Value::Null))).as_deref(), Some("rate_limited"));
-        assert_eq!(long_pause(&note(9, json!({"type":"provider.overloaded","status":503}))), None);
+        assert_eq!(long_pause(&note(9, json!({"type":"provider.overloaded","status":503}))).as_deref(), Some("stalled"));
+        assert_eq!(long_pause(&note(5, json!({"type":"provider.overloaded","status":503}))), None);
         assert_eq!(long_pause(&json!({"_meta":{"opencode/retry":null}})), None);
         assert_eq!(long_pause(&json!({"sessionUpdate":"agent_message_chunk"})), None);
     }
@@ -1676,8 +1703,12 @@ mod tests {
         assert_eq!(call_timeout("session/set_config_option").as_secs(), 120);
         // Long silence kills only a prompt that never produced anything; a
         // working agent gets half an hour between updates (long commands).
-        assert_eq!(prompt_silence(false).as_secs(), 300);
-        assert_eq!(prompt_silence(true).as_secs(), 1800);
+        let tools = |all: &[(&str, bool)]| all.iter().map(|(id, on)| (id.to_string(), *on)).collect::<HashMap<_, _>>();
+        assert_eq!(prompt_silence(false, &tools(&[]), true).as_secs(), 300);
+        assert_eq!(prompt_silence(true, &tools(&[("a", false), ("b", true)]), true).as_secs(), 1800);
+        assert_eq!(prompt_silence(true, &tools(&[("a", false)]), true).as_secs(), 600);
+        assert_eq!(prompt_silence(true, &tools(&[]), false).as_secs(), 600);
+        assert_eq!(prompt_silence(true, &tools(&[]), true).as_secs(), 180);
     }
 
     #[test]

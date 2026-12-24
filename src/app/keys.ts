@@ -5,7 +5,9 @@ import { isTauri } from "./updates";
 // device's local storage (profile of the installed app / browser) and are
 // never sent anywhere except to the provider itself.
 
-export type ModelPause = { name: string; until: number; estimated?: boolean; free?: boolean; clientHint?: boolean };
+export type ModelPause = { name: string; until: number; estimated?: boolean; free?: boolean; clientHint?: boolean;
+  // Set when the limit came after the model had already written or done something.
+  partial?: boolean };
 
 export interface KeyRecord {
   id: string;

@@ -1,3 +1,4 @@
+import { recentImages } from "./carry.ts";
 import { readQuestions, summary, type Question, type Reply } from "./questions.ts";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type { ChatMessage } from "./protocols";
@@ -38,7 +39,7 @@ export interface Touch {
 }
 
 // What the agent is doing right now. The words around it are up to the interface.
-export type StepKind = "read" | "search" | "edit" | "run" | "fetch" | "web" | "use";
+export type StepKind = "read" | "search" | "edit" | "run" | "fetch" | "web" | "use" | "busy" | "limit";
 export interface Step { kind: StepKind; text: string }
 
 interface Project {
@@ -78,7 +79,7 @@ export type EngineStage = "enginePrepare" | "engineLaunch" | "engineInit" | "eng
 type Progress = { stage: EngineStage | "engineReady" };
 type OnStage = (stage?: EngineStage) => void;
 type Event = string | Progress | { permission: number; tool: Tool } | { finished: string; status: string }
-  | { step: string; kind: string; name: string; target: string };
+  | { step: string; kind: string; name: string; target: string } | { busy: number };
 
 const oneLine = (text: string) => text.replace(/\s+/g, " ").trim().slice(0, 200);
 const webTool = (name?: string) => name === "websearch" || name === "webfetch";
@@ -159,9 +160,16 @@ export async function localChat(id: string, history: ChatMessage[], display: (te
   const steps = new Map<string, Step>();
   const showStep = () => project?.step?.([...steps.values()].at(-1));
   let approved = 0;
+  let busy = false;
   let closed = false;
   const handle = async (event: Event) => {
     if (closed || stopped()) return;
+    if (typeof event !== "string" && "busy" in event) {
+      busy = true;
+      project?.step?.({ kind: "busy", text: "" });
+      return;
+    }
+    if (busy) { busy = false; showStep(); }
     if (typeof event === "string") {
       display(text += event);
       return;
@@ -234,7 +242,8 @@ export async function localChat(id: string, history: ChatMessage[], display: (te
       : turns[turns.length - 1].content;
     // Photos travel as ACP image blocks. The native side recognises this
     // prefix, strips it, and attaches the blocks to the prompt (opencode.rs).
-    const lastImages = turns[turns.length - 1].images;
+    // A new engine session has not seen the pictures of earlier messages.
+    const lastImages = previous ? turns[turns.length - 1].images : recentImages(turns);
     const prompt = lastImages?.length
       ? IMAGE_PREFIX + JSON.stringify({ text: base, images: lastImages })
       : base;
@@ -264,12 +273,12 @@ export async function localChat(id: string, history: ChatMessage[], display: (te
     const progressed = !!text || tools.size > 0 || approved > 0;
     const limit = /^rate_limited(?::(\d+))?$/.exec(String(error));
     const refused = /^http:(4\d\d)$/.exec(String(error));
-    // A rate limit reached after the turn made progress (text shown or a tool
-    // ran) must not move the same turn to another profile or key: the route
-    // takeover replays the turn from the start and duplicates the work already
-    // done. Keep the partial result and stop, like a lost connection. Before
-    // any progress the limit still rotates (handled below).
-    if (progressed && (limit || refused?.[1] === "429")) return "interrupted";
+    // Cut off in the middle: the caller lets another profile or model go on
+    // with a note of what was already done (see carry.ts).
+    if (error === "stalled") return progressed ? "stalled" : "unavailable";
+    if (progressed && (limit || refused?.[1] === "429")) {
+      return { name: id, until: Date.now() + Number(limit?.[1] ?? 5 * 60_000), free: true, partial: true };
+    }
     if (refused) {
       const code = Number(refused[1]);
       return !progressed && (code === 401 || code === 403) ? "unavailable" : code;

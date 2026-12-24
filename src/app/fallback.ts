@@ -41,7 +41,8 @@ export async function withCandidates<T>(candidates: Candidate<T>[], limits: Limi
     tried = true;
     onAttempt?.(candidate, outcome);
     const until = limitedUntil(outcome);
-    if (until === undefined && outcome !== "unavailable") {
+    // A stalled model may answer on another route; the caller hands over what was done.
+    if (until === undefined && outcome !== "unavailable" && outcome !== "stalled") {
       if (limits.get(candidate.key) === held) limits.delete(candidate.key);
       return outcome;
     }
@@ -51,6 +52,7 @@ export async function withCandidates<T>(candidates: Candidate<T>[], limits: Limi
   }
   // Everything is paused. Report the moment the first route comes back, by its own name.
   if (!order.length) return 429;
+  if (last === "stalled") return last;
   const next = order.reduce((best, c) => {
     const until = limits.get(c.key) ?? Infinity;
     return until < (limits.get(best.key) ?? Infinity) ? c : best;
