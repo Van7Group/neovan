@@ -25,7 +25,7 @@ export function SkillsPage({ busy: working, project, onChange }: { busy: boolean
     catch (e) { setProblem(explain(e)); }
     finally { setPending(false); setConfirm(""); onChange(); }
   };
-  useEffect(() => { if (isTauri()) void invoke<PersonalSkill[]>("skills_list").then(setSkills, e => setProblem(explain(e))); }, []);
+  useEffect(() => { if (isTauri()) void invoke<PersonalSkill[]>("skills_list").then(setSkills, () => setProblem(t("skillRead"))); }, []);
   return <>
     <h3>{t("skillsPage")}</h3>
     <p className="sub">{t("skillsSub")}</p>
