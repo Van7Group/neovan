@@ -300,6 +300,8 @@ export const uk = {
   allProfiles: "Усі профілі на пристрої",
   stops: "Зупинено",
   quotaUnknown: "Локальна статистика. OpenCode не надав залишок квоти.",
+  limitShort: "ліміт до {time}",
+  limitNext: "{model} на ліміті. Поки відповість інша безкоштовна модель.",
   swapLimit: "Відповідає {model}. {chosen} на ліміті до {time}.",
   swapOther: "Відповідає {model}. {chosen} зайнята в іншому чаті або не відповідає.",
   limitTitle: "Моделі на ліміті",

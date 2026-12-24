@@ -210,6 +210,9 @@ export function chatModels(connections: Connection[], now: number) {
     || a.provider.localeCompare(b.provider) || a.value.localeCompare(b.value));
 }
 
+// The engine puts the name of the service first, which only takes room next to a chat.
+export const plainName = (name: string) => name.replace(/^OpenCode API \/ /, "");
+
 export function sourceName(m: ListedModel) {
   return m.provider === "opencode-go" ? "Go" : PROVIDERS.find(p => p.id === m.provider)?.name ?? m.provider;
 }

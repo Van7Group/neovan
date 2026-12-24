@@ -24,6 +24,7 @@
   --danger: #f7a798;
   --success: #77c59c;
   --info: #9ac9ff;
+  --warn: #f4b45f;
   --shadow: rgb(0 0 0 / 35%);
   --scrim: rgb(0 0 0 / 54%);
   --scroll: color-mix(in srgb, var(--dim) 40%, transparent);
@@ -36,6 +37,7 @@
   --danger: #b02d25;
   --success: #17794b;
   --info: #245da4;
+  --warn: #8f5300;
   --shadow: rgb(26 42 60 / 12%);
   --scrim: rgb(20 30 46 / 24%);
 }
@@ -583,6 +585,7 @@ svg { flex: none; }
 @container chat (max-width: 590px) {
   .composer-row { flex-wrap: wrap; }
   .composer-row > .model-pick { order: 1; flex: 0 0 100%; }
+  .composer-row > .model-pick.instead { background: none; }
   .composer-row .pick-btn { font-size: 12px; padding-inline: 4px; gap: 3px; }
   .composer-row .connection-chip { padding: 4px; }
   .composer textarea { max-height: 23vh; }

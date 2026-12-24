@@ -22,7 +22,7 @@ import SessionHeader from "../components/layout/SessionHeader";
 import MessageList from "../components/chat/MessageList";
 import Composer from "../components/chat/Composer";
 import SettingsDialog, { type PageId } from "../components/settings/SettingsDialog";
-import { effortOptions } from "./provider";
+import { plainName, effortOptions } from "./provider";
 import { limitedUntil, profileCandidates, modelBack, rotationOrder, withCandidates } from "./fallback";
 import { DEFAULT_THEME_ID, THEMES } from "../themes/themes";
 import { useUpdates } from "./useUpdates";
@@ -505,6 +505,12 @@ function Shell() {
   const activeTitle =
     activeProject?.sessions.find((s) => s.id === activeSessionId)?.title ?? t("sessionFallback");
   const blocks = blocksBySession[activeSessionId] ?? [];
+  // The message box names the model that really answers, and says when the chosen one cannot.
+  const newest = workingSessions.includes(activeSessionId) ? blocks[blocks.length - 1] : undefined;
+  const answering = newest?.type === "assistant" && newest.by && newest.swap ? { name: newest.by, why: newest.swap } : undefined;
+  const limitHost = place(root)?.host;
+  const limitUntil = provider.local && provider.selected ? modelBack(provider.limitsOf(), provider.selected.id,
+    limitHost ? [hostProfile(limitHost)] : rotationOrder(provider.profile, provider.profiles)) : undefined;
 
   const runLabels = useRunLabels();
   const agentBlocks = useMemo<Block[] | undefined>(() => viewed && [
@@ -820,12 +826,13 @@ function Shell() {
       after: (paths: string[]) => copies.after(paths.map(path => relative(root, path))),
     } : undefined;
     // The chosen model stays in the message box, so the reply says when another one answers.
-    const nameOf = (id: string) => provider.models.find(m => m.id === id)?.name ?? id;
+    const nameOf = (id: string) => plainName(provider.models.find(m => m.id === id)?.name ?? id);
+    const chosen = plainName(model.name);
     const tell = (id: string) => {
       const until = modelBack(provider.limitsOf(), model.id, rotationOrder(profile, profiles));
-      patchReply(sid, replyAt, { swap: id === model.id ? undefined
-        : until !== undefined ? t("swapLimit", { model: nameOf(id), chosen: model.name, time: clock(until) })
-        : t("swapOther", { model: nameOf(id), chosen: model.name }) });
+      patchReply(sid, replyAt, { by: id === model.id ? undefined : nameOf(id), swap: id === model.id ? undefined
+        : until !== undefined ? t("swapLimit", { model: nameOf(id), chosen, time: clock(until) })
+        : t("swapOther", { model: nameOf(id), chosen }) });
     };
     let shots = priorReply?.type === "assistant" ? priorReply.shots ?? [] : [];
     const picture = (data: string) => patchReply(sid, replyAt, { shots: shots = [...shots, keepShot(sid, data)] });
@@ -1418,6 +1425,7 @@ function Shell() {
               <Activity mode={viewed ? "hidden" : "visible"}>
                 <Composer
                   key={activeSessionId}
+                  answering={answering} limitUntil={limitUntil}
                   history={counts.history}
                   quotes={quoteDrafts[activeSessionId] ?? []} onQuotes={updateQuotes} focusQuote={focusQuote}
                   draft={drafts[activeSessionId] ?? ""}

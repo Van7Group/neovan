@@ -140,7 +140,7 @@ function MessageList({
                     instead of one heap collected at the very end. */}
                 {!!b.changes?.length && <ChangeList changes={b.changes} live={working && i === lastReply}
                   undo={onUndo && b.undo ? { undone: !!b.undone, disabled: undoBusy, run: () => onUndo(i) } : undefined} />}
-                {b.swap && <p className="reviewed"><Shuffle size={13} />{b.swap}</p>}
+                {b.swap && <p className="reviewed swapped"><Shuffle size={15} />{b.swap}</p>}
                 {b.review && <p className="reviewed"><ScanEye size={13} />{t("reviewedBy", { model: b.review })}</p>}
                 <Markdown text={b.text} />
                 {!!b.shots?.length && <Shots ids={b.shots} />}

@@ -36,8 +36,8 @@ export type Block =
       journal?: string; stale?: boolean;
       // The project's check after these edits, and the name of the model when it reviewed the work of another.
       check?: import("./app/check").CheckResult; review?: string;
-      // Why another model answers instead of the chosen one.
-      swap?: string;
+      // Why another model answers instead of the chosen one, and its name.
+      swap?: string; by?: string;
       // Keys of the pictures of pages the agent opened.
       shots?: string[] }
   | { type: "tools"; segs: Seg[] }

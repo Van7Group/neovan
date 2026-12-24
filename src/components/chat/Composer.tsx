@@ -10,7 +10,7 @@ import { DropMenu, PickButton } from "../ui/controls";
 import { useLang } from "../../app/i18n";
 
 import { navigateHistory } from "../../app/sessions";
-import { sourceName, effortOptions } from "../../app/provider";
+import { plainName, sourceName, effortOptions } from "../../app/provider";
 import type { Provider } from "../../app/useProvider";
 
 import type { PermissionMode } from "../../app/access";
@@ -65,6 +65,10 @@ interface ComposerProps {
   // This chat is generating: the send button becomes Stop for it, and a
   // submitted message is queued for when the current reply finishes.
   working?: boolean;
+  // The model that answers now when it is not the chosen one, and why.
+  answering?: { name: string; why: string };
+  // When the chosen model can answer again, if it is at its limit.
+  limitUntil?: number;
   onStop?: () => void;
   // Texts of the messages waiting behind the running reply, oldest first.
   queued?: string[];
@@ -86,7 +90,7 @@ export default function Composer({
   access,
   onAccessChange,
   provider,
-  busy, working, onStop, queued, onClearQueue, onRemoveQueued,
+  busy, working, answering, limitUntil, onStop, queued, onClearQueue, onRemoveQueued,
   openProviders,
   variant,
   onVariantChange,
@@ -112,7 +116,7 @@ export default function Composer({
     if (value) provider.selectModel(value);
     setMenu(null);
   };
-  const modelName = provider.engineStage ? t(provider.engineStage) : selected ? selected.name + (provider.local ? "" : " (" + sourceName(selected) + ")") + (selected.ready ? "" : ", " + unavailable(selected.pause))
+  const modelName = provider.engineStage ? t(provider.engineStage) : selected ? plainName(selected.name) + (provider.local ? "" : " (" + sourceName(selected) + ")") + (selected.ready ? "" : ", " + unavailable(selected.pause))
     : t(!hasSource ? "missingKey" : models.length ? "chooseModel" : loading ? "checking" : "noModels");
   // Paid models of a connected provider are one click away, never mixed in by surprise.
   const paid = models.some(m => m.free === false);
@@ -411,7 +415,9 @@ export default function Composer({
             {hasSource && <button type="button" className="connection-chip" onClick={openProviders} title={t("providers")}>
               {provider.local ? provider.profile ? "ACP " + provider.profile : "ACP" : "API"}
             </button>}
-            <PickButton model label={modelName} open={menu === "model"} onClick={() => {
+            <PickButton model label={answering && !provider.engineStage ? answering.name : modelName} instead={!!answering && !provider.engineStage}
+              note={!answering && !provider.engineStage && selected?.ready && limitUntil ? t("limitShort", { time: new Date(limitUntil).toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit" }) }) : undefined}
+              title={answering?.why ?? (limitUntil && selected ? t("limitNext", { model: modelName }) : undefined)} open={menu === "model"} onClick={() => {
               setQuery("");
               if (!hasSource) openProviders();
               else toggle("model");

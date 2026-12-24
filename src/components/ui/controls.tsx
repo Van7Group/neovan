@@ -5,7 +5,7 @@ import {
   Camera,
   ChartColumn,
   Check,
-  ChevronDown,
+  ChevronDown, Shuffle,
   Cloud,
   Compass,
   Cpu,
@@ -195,15 +195,22 @@ export function PickButton({
   label,
   open,
   onClick,
+  instead, note, title,
 }: {
   label: string;
   model?: boolean;
+  // Another model answers right now, or the chosen one has to wait.
+  instead?: boolean;
+  note?: string;
+  title?: string;
   open: boolean;
   onClick: () => void;
 }) {
   return (
-    <button type="button" title={label} className={model ? "pick-btn model-pick" : "pick-btn"} onClick={onClick} aria-expanded={open}>
+    <button type="button" title={title ?? label} className={(model ? "pick-btn model-pick" : "pick-btn") + (instead ? " instead" : "")} onClick={onClick} aria-expanded={open}>
+      {instead && <Shuffle size={14} />}
       <span>{label}</span>
+      {note && <span className="pick-note">{note}</span>}
       <ChevronDown size={13} className="chev" />
     </button>
   );

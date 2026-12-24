@@ -300,6 +300,8 @@ export const ro = {
   allProfiles: "Toate profilurile locale",
   stops: "Oprite",
   quotaUnknown: "Activitate locală. OpenCode nu a raportat cota rămasă.",
+  limitShort: "limită până la {time}",
+  limitNext: "{model} a atins limita. Până atunci va răspunde alt model gratuit.",
   swapLimit: "Răspunde {model}. {chosen} a atins limita până la {time}.",
   swapOther: "Răspunde {model}. {chosen} este ocupat în alt chat sau nu răspunde.",
   limitTitle: "Modele la limită",
