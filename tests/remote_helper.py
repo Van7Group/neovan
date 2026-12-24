@@ -122,6 +122,13 @@ with tempfile.TemporaryDirectory() as temp:
     assert ask(op="folders", path=temp)["ok"] == ["outside", "проект one"]
     assert "error" in ask(op="folders", path=temp + "/none")
     assert "error" in ask(op="nonsense")
+    # The state of the server is looked at without a granted folder.
+    state = ask(op="health")["ok"]
+    assert 0 < state["memory"]["free"] <= state["memory"]["total"] and state["cores"] > 0 and state["uptime"] > 0
+    assert any(d["path"] == "/" for d in state["disks"]) or not any(line.startswith("/dev/") and line.split()[1] == "/" for line in open("/proc/mounts"))
+    assert all(0 <= d["percent"] <= 100 and 0 <= d["files"] <= 100 and d["free"] <= d["total"] for d in state["disks"])
+    assert state["failed"] is None or isinstance(state["failed"], list)
+    assert state["containers"] is None or isinstance(state["containers"], list)
     # A replaced folder does not inherit access.
     os.rename(root, temp + "/old")
     os.mkdir(root)

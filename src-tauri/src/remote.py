@@ -1,7 +1,7 @@
 # File access inside one granted folder of a server. The app sends this text over ssh and
 # nothing is installed. One JSON request per line, one JSON answer per line.
 # The rules are the same as in project.rs.
-import json, os, select, signal, stat, subprocess, sys, tempfile, time
+import json, os, re, select, signal, stat, subprocess, sys, tempfile, time
 
 LIMIT = 128 * 1024
 SKIPPED = {"node_modules", "target", "dist", ".venv", "venv", "__pycache__"}
@@ -338,6 +338,60 @@ def act(root, action):
     raise Refused("Unknown action")
 
 
+def said(*args):
+    # A short look with a tool of the server. None when it is missing, fails or takes long.
+    try:
+        done = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            timeout=8, env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LC_ALL": "C"})
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return done.stdout.decode("utf-8", "replace").splitlines() if done.returncode == 0 else None
+
+
+def disks(mounts):
+    # Real disks only: the rest is memory, or images that are always full.
+    found, seen = [], set()
+    for line in mounts:
+        device, path, kind = (line.split() + ["", "", ""])[:3]
+        if not device.startswith("/dev/") or device in seen or kind in ("squashfs", "iso9660", "erofs"):
+            continue
+        path = re.sub(r"\\([0-7]{3})", lambda code: chr(int(code.group(1), 8)), path)
+        try:
+            info = os.statvfs(path)
+        except OSError:
+            continue
+        seen.add(device)
+        used, free = info.f_blocks - info.f_bfree, info.f_bavail
+        if used + free:
+            found.append({"path": path, "total": info.f_blocks * info.f_frsize, "free": free * info.f_frsize,
+                "percent": -(-used * 100 // (used + free)),
+                "files": (info.f_files - info.f_ffree) * 100 // info.f_files if info.f_files else 0})
+    return found[:20]
+
+
+def health():
+    # Only looks. Names of services and containers, never their settings or logs.
+    with open("/proc/mounts", encoding="utf-8", errors="replace") as file:
+        mounts = file.readlines()
+    with open("/proc/meminfo") as file:
+        memory = {line.split(":")[0]: int(line.split()[1]) * 1024 for line in file if len(line.split()) > 1}
+    with open("/proc/uptime") as file:
+        uptime = int(float(file.read().split()[0]))
+    units = said("systemctl", "list-units", "--state=failed", "--plain", "--no-legend", "--no-pager")
+    boxes = said("docker", "ps", "-a", "--format", "{{.Names}}\t{{.State}}\t{{.Status}}")
+    ill = None
+    if boxes is not None:
+        ill = []
+        for line in boxes:
+            name, state, status = (line.split("\t") + ["", ""])[:3]
+            if state in ("restarting", "dead") or "(unhealthy)" in status:
+                ill.append({"name": name[:100], "state": "unhealthy" if "(unhealthy)" in status else state})
+    return {"disks": disks(mounts), "memory": {"total": memory.get("MemTotal", 0), "free": memory.get("MemAvailable", 0)},
+        "load": os.getloadavg()[1], "cores": os.cpu_count() or 1, "uptime": uptime,
+        "failed": None if units is None else [line.split()[0][:100] for line in units if line.strip()][:50],
+        "containers": ill and ill[:50], "restart": os.path.exists("/var/run/reboot-required")}
+
+
 def guidance(root):
     # The project's own rules and skills, only when they really lie in the folder.
     inside = lambda path: within(root, os.path.realpath(path))
@@ -355,6 +409,8 @@ def guidance(root):
 
 def answer(ask):
     op = ask["op"]
+    if op == "health":
+        return health()
     if op == "identity":
         return identity(ask["root"])
     if op == "folders":

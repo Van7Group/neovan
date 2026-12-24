@@ -38,6 +38,8 @@ import { LanguageProvider, newTitles, useLang } from "./i18n";
 import { changeLog, type FileChange, relative } from "./diff";
 import { freeModel, hostProfile, place, serverFailure, serverProblem } from "./remote";
 import { ServerDialog } from "../components/project/ServerDialog";
+import { ServerHealth } from "../components/project/ServerHealth";
+import { healthPrompt } from "./health";
 import { CheckDialog } from "../components/project/CheckDialog";
 import { REPAIRS, repairPrompt } from "./check";
 import { runCheck } from "./checkRun";
@@ -1373,6 +1375,8 @@ function Shell() {
                 {!connected && !restoring && <button className="set-btn" onClick={() => place(root) ? reconnect(activeProjectId, root) : pickFolder(activeProjectId)}>
                   {t(place(root) ? "reconnect" : "reopenFolder")}
                 </button>}
+                {connected && place(root) && <ServerHealth key={place(root)!.host} host={place(root)!.host}
+                  onFix={health => { const { host } = place(root)!; send(t("healthRequest", { host }), healthPrompt(host, health), undefined, undefined, []); }} />}
                 {connected && <button className="set-btn" onClick={() => setPanelOpen(v => !v)}>
                   {t("filesLabel")}
                 </button>}

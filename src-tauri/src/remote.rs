@@ -279,6 +279,12 @@ pub async fn remote_folders(host: String, path: String) -> Result<Vec<String>, S
     }).await.map_err(|e| e.to_string())?
 }
 
+// Disk, memory and failed services. Only a look: it opens no files and changes nothing.
+#[tauri::command]
+pub async fn remote_health(host: String) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || ask(&host, &json!({"op":"health"}))).await.map_err(|e| e.to_string())?
+}
+
 fn question(lang: &str, place: &Place) -> (String, String) {
     let Place { host, dir } = place;
     match lang {
