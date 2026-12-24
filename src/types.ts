@@ -29,7 +29,9 @@ export type Block =
   | { type: "user"; text: string; quotes?: import("./app/quotes").Quote[]; images?: string[] }
   | { type: "assistant"; text: string; changes?: import("./app/diff").FileChange[];
       // Key of the saved file copies, and whether these edits are undone right now.
-      undo?: string; undone?: boolean }
+      undo?: string; undone?: boolean;
+      // Key of the saved journal, and whether files changed while the notes of the project did not.
+      journal?: string; stale?: boolean }
   | { type: "tools"; segs: Seg[] }
   | { type: "changed"; count: number }
   | { type: "note"; text: string };

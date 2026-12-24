@@ -161,3 +161,17 @@
 .question label:hover,.question label:has(:checked) {background:var(--hover);border-color:var(--border2)}
 .question label input {margin-top:3px;flex:none}
 .question label small {display:block;color:var(--dim);margin-top:2px}
+
+/* Actions under a message and the work log */
+.reply-actions {display:flex;flex-wrap:wrap;gap:4px}
+.user-branch {opacity:0;margin-left:auto}
+.block.user:hover .user-branch,.user-branch:focus-visible {opacity:1}
+.journal {flex-basis:100%;margin-top:4px;padding:10px 12px;border:1px solid var(--border);border-radius:10px;font-size:13px}
+.journal p {margin:0 0 8px;color:var(--dim)}
+.journal ol {list-style:none;margin:0;padding:0;max-height:340px;overflow:auto;scrollbar-width:thin;scrollbar-color:var(--scroll) transparent}
+.journal li {display:flex;gap:10px;align-items:baseline;padding:3px 0;font-variant-numeric:tabular-nums}
+.journal time {flex:none;width:52px;color:var(--faint);text-align:right}
+.journal li>span {flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.journal li code {margin-left:8px;color:var(--dim)}
+.journal li b {flex:none;font-weight:500;color:var(--dim)}
+.journal li.long b {color:var(--danger)}

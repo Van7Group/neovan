@@ -53,6 +53,8 @@ interface Project {
   close: () => void;
   refresh: () => void;
   touch?: Touch;
+  // Notes of the project for a new engine session.
+  memory?: () => Promise<string>;
   step?: (now?: Step) => void;
   // A finished tool call, with file contents when it was an edit.
   done?: (tool: { name: string; ok: boolean; edit?: { path: string; before: string; after: string } }) => void;
@@ -232,14 +234,16 @@ export async function localChat(id: string, history: ChatMessage[], display: (te
     if (allow) { approved++; tools.set(tool.toolCallId, tool); }
     await invoke("answer_opencode", { id: permission, allow, ...(worker ? { worker } : slot ? { slot } : {}) });
   };
-  const submit = (previous: string | null) => {
+  const submit = async (previous: string | null) => {
+    const notes = previous ? "" : await project?.memory?.() ?? "";
+    if (stopped()) throw "closed";
     const stream = new Channel<Event>();
     stream.onmessage = event => { void handle(event).catch(() => stopLocal(worker, slot)); };
     const turns = history.filter(m => m.role !== "system");
     const textOnly = turns.map(({ role, content }) => ({ role, content }));
-    const base = !previous && turns.length > 1
+    const base = notes + (!previous && turns.length > 1
       ? "Continue the conversation. Answer the last user message.\n" + JSON.stringify(textOnly)
-      : turns[turns.length - 1].content;
+      : turns[turns.length - 1].content);
     // Photos travel as ACP image blocks. The native side recognises this
     // prefix, strips it, and attaches the blocks to the prompt (opencode.rs).
     // A new engine session has not seen the pictures of earlier messages.

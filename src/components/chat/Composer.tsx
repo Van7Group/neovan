@@ -2,7 +2,7 @@ import { QuoteEditor } from "./Quotes";
 import type { Quote } from "../../app/quotes";
 import { type RefObject, useEffect, useRef, useState } from "react";
 import { ArrowUp, Check, ShieldCheck, ShieldAlert, FileText, ListPlus, Plus, Search, Square, X } from "lucide-react";
-import { attachmentImages, attachmentPrompt, canReadAttachment, isImageAttachment } from "../../app/attachments";
+import { attachmentImages, attachmentPrompt, canReadAttachment, imageFile, isImageAttachment } from "../../app/attachments";
 import type { ImagePart } from "../../app/protocols";
 import { appCommand, type AppCommand, type CustomCommand, COMMANDS, complete, completion, matchFiles } from "../../app/commands";
 import { DropMenu, PickButton } from "../ui/controls";
@@ -81,6 +81,8 @@ interface ComposerProps {
   variant: string;
   onVariantChange: (v: string) => void;
   onSend: (text: string, historyText?: string, images?: ImagePart[]) => boolean;
+  // Pictures of the message a branch was started from.
+  startImages?: string[];
 }
 
 export default function Composer({
@@ -94,7 +96,7 @@ export default function Composer({
   openProviders,
   variant,
   onVariantChange,
-  onSend,
+  onSend, startImages,
 }: ComposerProps) {
   const { t, lang } = useLang();
   const modes = {
@@ -125,7 +127,7 @@ export default function Composer({
   const matches = models.filter(m => (!hasFree || !freeOnly || m.free !== false) &&
     [m.id, m.name, sourceName(m)].join(" ").toLowerCase().includes(query.trim().toLowerCase())
   );
-  const [files, setFiles] = useState<File[]>([]);
+  const [files, setFiles] = useState<File[]>(() => (startImages ?? []).map(imageFile));
   // Up/Down recall through this chat's sent messages. histAt counts steps back
   // from the live draft (0 = draft); the draft is saved on the first step up.
   const [histAt, setHistAt] = useState(0);

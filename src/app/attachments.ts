@@ -89,3 +89,9 @@ export function readImages(value: unknown): string[] | undefined {
     item.length <= 2_000_000 && /^data:image\/(png|jpeg|gif|webp);base64,/.test(item)).slice(0, 4);
   return urls.length ? urls : undefined;
 }
+
+// A saved picture as a file again, for the message box.
+export function imageFile(url: string, index: number): File {
+  const [head, data] = url.split(",", 2), type = head.slice(5).split(";")[0];
+  return new File([Uint8Array.from(atob(data), c => c.charCodeAt(0))], `image-${index + 1}.${type.split("/")[1]}`, { type });
+}

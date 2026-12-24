@@ -195,3 +195,14 @@ export function chatSearchText(blocks: Block[] | undefined): string {
   }
   return parts.join(" ").toLowerCase();
 }
+
+// The start of another talk from this place. After a reply the talk goes on from it, from the
+// user's own message it starts before it, with the message in the box to be changed.
+export function branchAt(blocks: Block[], index: number): { blocks: Block[]; draft: string; quotes?: Quote[]; images?: string[] } | undefined {
+  const from = blocks[index];
+  if (from?.type !== "user" && from?.type !== "assistant") return;
+  const kept = blocks.slice(0, from.type === "user" ? index : index + 1).map((b): Block =>
+    b.type === "assistant" ? { type: "assistant", text: b.text, ...(b.changes && { changes: b.changes }) } : b);
+  return from.type === "assistant" ? { blocks: kept, draft: "" }
+    : { blocks: kept, draft: from.text, ...(from.quotes && { quotes: from.quotes }), ...(from.images && { images: from.images }) };
+}

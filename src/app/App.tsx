@@ -28,7 +28,7 @@ import { useUpdates } from "./useUpdates";
 import "./workspace.css";
 import { loadSkills, merged, personalCommands, type PersonalSkill } from "./skills";
 import { afterRun, due, oldChats, readTasks, taskAccess, type Task, TASKS_KEY } from "./schedule";
-import { removeProject, recordRun, removeQueued, restoreWorkspace, saveWorkspace, chatSearchText, SESSION_KEY, type TeamRun } from "./sessions";
+import { branchAt, removeProject, recordRun, removeQueued, restoreWorkspace, saveWorkspace, chatSearchText, SESSION_KEY, type TeamRun } from "./sessions";
 import { useProvider } from "./useProvider";
 import { withQuotes, type Quote } from "./quotes";
 import type { ChatMessage } from "./protocols";
@@ -43,6 +43,9 @@ import { carrier, limitStep } from "./carry";
 import type { Outcome } from "./providerStore";
 import { GitPanel } from "../components/chat/GitPanel";
 import { loadUndo, pruneUndo, saveUndo } from "./undoStore";
+import { keepJournal, pruneJournals } from "./journalStore";
+import { ending } from "./journal";
+import { forgotten, memoryText, readMemory } from "./memory";
 
 const THEME_KEY = "neovan-theme";
 const AUTOSCROLL_KEY = "neovan-autoscroll";
@@ -534,7 +537,7 @@ function Shell() {
     });
   };
 
-  const patchReply = (sid: string, at: number, patch: { undo?: string; undone?: boolean }) => setBlocksBySession(m => {
+  const patchReply = (sid: string, at: number, patch: Partial<Extract<Block, { type: "assistant" }>>) => setBlocksBySession(m => {
     const block = m[sid]?.[at];
     if (block?.type !== "assistant") return m;
     return { ...m, [sid]: m[sid].map((b, i) => i === at ? { ...block, ...patch } : b) };
@@ -542,7 +545,7 @@ function Shell() {
 
   // Copies of deleted chats must not outlive them.
   const sessionIds = projects.flatMap(p => p.sessions.map(s => s.id)).join("\n");
-  useEffect(() => { void pruneUndo(new Set(sessionIds.split("\n"))).catch(() => {}); }, [sessionIds]);
+  useEffect(() => { for (const prune of [pruneUndo, pruneJournals]) void prune(new Set(sessionIds.split("\n"))).catch(() => {}); }, [sessionIds]);
 
   // Puts the files of one reply back, or the edits again if they are undone. Returns a problem to show.
   const undoReply = async (at: number): Promise<string | undefined> => {
@@ -667,11 +670,14 @@ function Shell() {
     setWorkingSessions(prev => prev.includes(sid) ? prev : [...prev, sid]);
     if (slot !== undefined) leadSlots.current.set(sid, slot);
     setStarts(prev => ({ ...prev, [sid]: Date.now() }));
-    const onStage = (stage?: EngineStage) => setStages(prev => {
-      const next = { ...prev };
-      if (stage) next[sid] = stage; else delete next[sid];
-      return next;
-    });
+    const onStage = (stage?: EngineStage) => {
+      if (stage) work.phase("engine", t(stage)); else work.phase("model");
+      setStages(prev => {
+        const next = { ...prev };
+        if (stage) next[sid] = stage; else delete next[sid];
+        return next;
+      });
+    };
     const teamCrew = decided === "team" ? provider.team : undefined;
     // A saved lead choice wins; otherwise the chat model the user picked leads.
     const crew = teamCrew ? {
@@ -706,28 +712,45 @@ function Shell() {
       { role: "user", content: withQuotes(expand(historyText ?? text)?.text ?? historyText ?? text, quotes), ...(images?.length && { images }) },
     ];
     const priorChanges = resume ? (blocksBySession[sid]?.[resume.at!] as { changes?: FileChange[] } | undefined)?.changes ?? [] : [];
+    const journalId = crypto.randomUUID(), work = keepJournal(journalId, sid);
     if (resume) setLastAssistantText(sid, "");
     else setBlocksBySession((m) => ({
       ...m,
       [sid]: [
         ...(m[sid] ?? []),
         { type: "user", text, ...(quotes?.length && { quotes }), ...(images?.length && { images: images.map(imageDataUrl) }) },
-        { type: "assistant", text: "" },
+        { type: "assistant", text: "", journal: journalId },
       ],
     }));
+    if (resume) patchReply(sid, resume.at!, { journal: journalId, stale: false });
 
     let textSoFar = "";
     const model = crew?.lead ?? provider.selected;
     let mode: PermissionMode = access;
     const isStopped = () => stoppedSessions.current.has(sid);
     const held = () => !!root && !isStopped() && grantedNow.current.includes(root);
-    const onStep = (now?: Step) => setSteps(prev => {
-      const old = prev[sid];
-      if (old?.kind === now?.kind && old?.text === now?.text) return prev;
-      const next = { ...prev };
-      if (now) next[sid] = now; else delete next[sid];
-      return next;
-    });
+    const onStep = (now?: Step) => {
+      work.phase(now?.kind ?? "model", now?.text);
+      setSteps(prev => {
+        const old = prev[sid];
+        if (old?.kind === now?.kind && old?.text === now?.text) return prev;
+        const next = { ...prev };
+        if (now) next[sid] = now; else delete next[sid];
+        return next;
+      });
+    };
+    const clock = (until: number) => new Date(until).toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit" });
+    const attempted = (name: string, atProfile: number, outcome: Outcome) => {
+      provider.recordLocal(name, outcome, atProfile);
+      const until = limitedUntil(outcome);
+      if (outcome !== "ok" && outcome !== "cancelled") work.note("cut", until !== undefined ? t("journalLimitUntil", { time: clock(until) }) : outcome === "stalled" ? t("journalStalled") : String(outcome));
+    };
+    // The notes are read once, when the message is sent, and compared after the work.
+    const readNotes = () => readMemory(path => invoke<string | null>("project_action", { root, action: { tool: "read", path } }));
+    const notes = root && connected ? readNotes() : undefined;
+    const memory = async () => notes ? memoryText(await notes, agent === "Build") : "";
+    let edited = false;
+    const landed = (changes: FileChange[]) => { edited ||= changes.length > 0; setChanges(sid, changes); };
     const grantKey = (action: Approval) => {
       const key = chatGrant(action);
       return key && sid + " " + key;
@@ -743,9 +766,17 @@ function Shell() {
     const approve = (action: Approval) => {
       if (!root || !held()) return Promise.resolve(false);
       if (automatic(mode, agent, action, root) || remembered(action)) return Promise.resolve(true);
-      return approval.ask(root, model.name, action, agent === "Build" || action.kind === "web" ? lasting(action) : undefined, sid);
+      return asked(model.name, action, agent === "Build" || action.kind === "web");
     };
-    const question = (questions: Question[]) => held() ? approval.askUser(questions, requestTitle.slice(0, 100), sid) : Promise.resolve(undefined);
+    const asked = (name: string, action: Approval, always = true) => {
+      const back = work.waitUser(action.kind === "run" ? action.text : action.label);
+      return approval.ask(root!, name, action, always ? lasting(action) : undefined, sid).finally(back);
+    };
+    const question = (questions: Question[]) => {
+      if (!held()) return Promise.resolve(undefined);
+      const back = work.waitUser(questions[0].text);
+      return approval.askUser(questions, requestTitle.slice(0, 100), sid).finally(back);
+    };
     const log = root ? changeLog(root) : undefined;
     // File copies for undo. A continued run adds to the copies of its first part.
     const replyAt = resume ? resume.at! : (blocksBySession[sid]?.length ?? 0) + 1;
@@ -768,14 +799,14 @@ function Shell() {
       provider.local ? withCandidates(
         profileCandidates([model.id, ...spare], rotationOrder(profile, profiles)),
         provider.limitsOf(), isStopped,
-        ({ model: candidateModel, profile }) => carry((turns, onText) => localChat(candidateModel, turns, onText, isStopped, profile, sid, root ? {
+        ({ model: candidateModel, profile }) => carry((turns, onText) => (work.note("route", t("journalProfile", { model: candidateModel, profile })), localChat(candidateModel, turns, onText, isStopped, profile, sid, root ? {
           root, mode: agent,
-          approve, touch, step: onStep, question,
+          approve, touch, step: onStep, question, memory,
           close: () => approval.dismiss(sid),
           refresh: () => setRevision(n => n + 1),
-          done: ({ edit }) => { if (edit && log) setChanges(sid, log(edit.path, edit.before, edit.after)); },
-        } : undefined, undefined, onStage, slot)),
-        ({ value: { model: candidateModel, profile } }, outcome) => provider.recordLocal(candidateModel, outcome, profile))
+          done: ({ edit }) => { if (edit && log) landed(log(edit.path, edit.before, edit.after)); },
+        } : undefined, undefined, onStage, slot))),
+        ({ value: { model: candidateModel, profile } }, outcome) => attempted(candidateModel, profile, outcome))
         : provider.store.chat(sid, model.value, provider.keyId, history, onText, step++ === 0, variant);
     const display = (reply: string) => {
       textSoFar = reply;
@@ -809,31 +840,37 @@ function Shell() {
     const run = coordinated ? resume ? { id: resume.id, sid, at: resume.at, startedAt: resume.startedAt, title: resume.title } : { id: crypto.randomUUID(), sid, at: (blocksBySession[sid]?.length ?? 0) + 1, startedAt: Date.now(), title: requestTitle.slice(0, 100) } : null;
     const task = coordinated ? runTeam({
       waiting, root, model: model.id, workerModel: crew?.worker.id ?? model.id, spare, limits: provider.limitsOf(), resume: resume?.jobs, profile, profiles, history, display,
-      slot, record: (attemptProfile, attemptModel, outcome) => provider.recordLocal(attemptModel, outcome, attemptProfile),
+      slot, record: (attemptProfile, attemptModel, outcome) => attempted(attemptModel, attemptProfile, outcome),
       stopped: isStopped,
       progress: state => { if (run) setRuns(prev => recordRun(prev, { ...run, ...state })); },
-      approve: (name, action) => approval.ask(root, name, action, lasting(action), sid),
+      approve: (name, action) => asked(name, action),
+      memory,
       automatic: action => held() && (automatic(mode, "Build", action, root) || remembered(action)),
-      changes: files => setChanges(sid, [...priorChanges.filter(old => !files.some(f => f.path === old.path)), ...files]),
+      changes: files => landed([...priorChanges.filter(old => !files.some(f => f.path === old.path)), ...files]),
       dismiss: () => approval.dismiss(sid), refresh: () => setRevision(n => n + 1), touch, step: onStep, question,
     }) : root && !provider.local ? runAgent({
       root, history, request, display, build: agent === "Build", lang,
-      rules: () => projectRules(path => invoke<string | null>("project_action", { root, action: { tool: "read", path } })),
+      rules: async () => await projectRules(path => invoke<string | null>("project_action", { root, action: { tool: "read", path } })) + "\n" + await memory(),
       stopped: isStopped,
       wait: waiting,
       approve,
       perform: async action => {
+        onStep({ kind: action.tool === "write" ? "edit" : action.tool === "run" ? "run" : action.tool === "search" ? "search" : "read", text: action.tool === "run" ? action.command : action.path });
         if (action.tool === "write") await copies?.before([action.path]);
         const output = await invoke<string | null>("project_action", { root, action })
-          .finally(() => action.tool === "write" ? copies?.after([action.path]) : undefined);
-        if (action.tool === "write") setChanges(sid, log!(action.path, action.before ?? "", action.content));
+          .finally(() => { onStep(undefined); return action.tool === "write" ? copies?.after([action.path]) : undefined; });
+        if (action.tool === "write") landed(log!(action.path, action.before ?? "", action.content));
         if (action.tool === "write" || action.tool === "run") setRevision(n => n + 1);
         return output;
       },
     }) : single();
     let suggestAfter = false;
     // An edit cut off by Stop still gets its copy before the chat is free again.
+    if (!provider.local) work.note("route", model.name);
     void task.finally(() => copies?.settle()).then(result => {
+      work.end(isStopped() ? "stopped" : ending(result), "");
+      if (edited && notes && result === "ok") void Promise.all([notes, readNotes()])
+        .then(([before, after]) => { if (forgotten(before, after)) patchReply(sid, replyAt, { stale: true }); });
       if (result === "ok") {
         suggestAfter = !isStopped();
         if (!textSoFar) setLastAssistantText(sid, t("emptyResponse"));
@@ -857,7 +894,7 @@ function Shell() {
           : typeof result === "number" ? t("providerHttpError", { status: result }) : t("keysUnavailable");
         setLastAssistantText(sid, [textSoFar, message].filter(Boolean).join("\n"));
       }
-    }).catch(() => setLastAssistantText(sid, t("interruptedReply"))).finally(() => {
+    }).catch(() => { work.end("failed", ""); setLastAssistantText(sid, t("interruptedReply")); }).finally(() => {
       onStage(undefined);
       onStep(undefined);
       workingRef.current.delete(sid);
@@ -1000,6 +1037,22 @@ function Shell() {
           : p,
       ),
     );
+    selectChat(id);
+  };
+
+  // Pictures wait here until the new chat opens its message box.
+  const branchImages = useRef(new Map<string, string[]>());
+  const branchChat = (index: number) => {
+    const branch = branchAt(blocksBySession[activeSessionId] ?? [], index);
+    const source = activeProject?.sessions.find(s => s.id === activeSessionId);
+    if (!branch || !source) return;
+    const id = crypto.randomUUID();
+    setProjects(ps => ps.map(p => p.id !== activeProjectId ? p : { ...p, sessions: p.sessions.flatMap(s => s.id !== source.id ? [s]
+      : [s, { id, title: source.title.endsWith(t("branchTitle", { title: "" })) ? source.title : t("branchTitle", { title: source.title }).slice(0, 80), letter: "B" }]) }));
+    if (branch.blocks.length) setBlocksBySession(m => ({ ...m, [id]: branch.blocks }));
+    if (branch.draft) setDrafts(prev => ({ ...prev, [id]: branch.draft }));
+    if (branch.quotes) updateQuotes(branch.quotes.map(q => ({ ...q, id: crypto.randomUUID() })), id);
+    if (branch.images) branchImages.current.set(id, branch.images);
     selectChat(id);
   };
 
@@ -1254,6 +1307,8 @@ function Shell() {
                   working={workingSessions.includes(activeSessionId)}
                   step={steps[activeSessionId]}
                   onUndo={connected ? undoReply : undefined}
+                  onBranch={activeProject ? branchChat : undefined}
+                  onNotes={connected ? () => { send(t("notesRequest")); } : undefined}
                   undoBusy={!!activeProject?.sessions.some(s => workingSessions.includes(s.id))}
                   startedAt={starts[activeSessionId] ?? 0} autoScroll={autoScroll} />
               </Activity>
@@ -1290,7 +1345,12 @@ function Shell() {
                   openProviders={() => setSettingsPage("providers")}
                   variant={variant}
                   onVariantChange={setVariant}
-                  onSend={(text, historyText, images) => send(text, historyText, undefined, images)}
+                  startImages={branchImages.current.get(activeSessionId)}
+                  onSend={(text, historyText, images) => {
+                    const sent = send(text, historyText, undefined, images);
+                    if (sent) branchImages.current.delete(activeSessionId);
+                    return sent;
+                  }}
                 />
               </Activity>
             </div>

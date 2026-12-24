@@ -1,5 +1,5 @@
 import { Fragment, memo, useEffect, useRef, useState } from "react";
-import { Clock, Check, Copy, FileText, Globe, Pencil, Plug, Search, Terminal } from "lucide-react";
+import { Clock, Check, Copy, FileText, GitFork, Globe, NotebookPen, Pencil, Plug, Search, Terminal } from "lucide-react";
 import type { Step } from "../../app/localOpenCode";
 import type { Block } from "../../types";
 import { useLang } from "../../app/i18n";
@@ -9,6 +9,8 @@ import { QuotedText, SelectionReply } from "./Quotes";
 import { ChangeList } from "./Changes";
 import { Markdown } from "./Markdown";
 import { RunCard } from "./RunCard";
+import { formatElapsed } from "./elapsed";
+import { JournalView } from "./JournalView";
 
 // Long pasted prompts stay readable without pushing the answer off the screen.
 function Bubble({ text, quotes, images }: { text: string; quotes?: Quote[]; images?: string[] }) {
@@ -24,13 +26,6 @@ function Bubble({ text, quotes, images }: { text: string; quotes?: Quote[]; imag
       <img key={i} src={src} alt="" />)}</div>}
     <div className={long && !open ? "clipped" : undefined}>{text}</div>
     {long && <button type="button" onClick={() => setOpen(!open)}>{t(open ? "showLess" : "showAll")}</button>}</div>;
-}
-
-// Minutes and hours, not raw seconds: 0:07, 12:34, 1:02:03.
-export function formatElapsed(totalSeconds: number) {
-  const h = Math.floor(totalSeconds / 3600), m = Math.floor((totalSeconds % 3600) / 60), s = totalSeconds % 60;
-  const two = (n: number) => String(n).padStart(2, "0");
-  return h > 0 ? `${h}:${two(m)}:${two(s)}` : `${m}:${two(s)}`;
 }
 
 const stepIcon = { read: FileText, search: Search, edit: Pencil, run: Terminal, fetch: Globe, web: Globe, use: Plug, busy: Clock, limit: Clock };
@@ -64,6 +59,7 @@ function MessageList({
   autoScroll,
   onUndo,
   undoBusy = false,
+  onBranch, onNotes,
 }: {
   blocks: Block[];
   runs?: TeamRun[];
@@ -78,6 +74,10 @@ function MessageList({
   onUndo?: (index: number) => Promise<string | undefined>;
   // Some chat of this project is working, so its files may be changing.
   undoBusy?: boolean;
+  // Another chat that starts from this place.
+  onBranch?: (index: number) => void;
+  // Asks the agent to write down the work in the notes of the project.
+  onNotes?: () => void;
 }) {
   const { t } = useLang();
   // Runs saved by older versions do not know their reply.
@@ -117,6 +117,7 @@ function MessageList({
             return (
               <div key={i} className="block user">
                 <Bubble text={b.text} quotes={b.quotes} images={b.images} />
+                {onBranch && <button type="button" className="reply-copy user-branch" title={t("branchHint")} onClick={() => onBranch(i)}><GitFork size={13} />{t("branchEdit")}</button>}
               </div>
             );
           if (b.type === "assistant")
@@ -130,11 +131,18 @@ function MessageList({
                 {!!b.changes?.length && <ChangeList changes={b.changes} live={working && i === lastReply}
                   undo={onUndo && b.undo ? { undone: !!b.undone, disabled: undoBusy, run: () => onUndo(i) } : undefined} />}
                 <Markdown text={b.text} />
+                <div className="reply-actions">
                 {b.text && <button type="button" className="reply-copy"
                   onClick={() => void copyBlock(i, b.text)}>
                   {copiedAt === i ? <Check size={13} /> : <Copy size={13} />}
                   {copiedAt === i ? t("copied") : t("copy")}
                 </button>}
+                {onBranch && b.text && !(working && i === lastReply) && <button type="button" className="reply-copy" title={t("branchHint")}
+                  onClick={() => onBranch(i)}><GitFork size={13} />{t("branch")}</button>}
+                {b.stale && onNotes && !working && i === blocks.length - 1 && <button type="button" className="reply-copy" title={t("notesHint")}
+                  onClick={onNotes}><NotebookPen size={13} />{t("notesUpdate")}</button>}
+                {b.journal && <JournalView id={b.journal} live={working && i === lastReply} />}
+                </div>
               </div>
               </Fragment>
             );

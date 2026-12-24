@@ -51,6 +51,7 @@ interface Team {
   step?: (now?: Step) => void;
   // Waits for a limit to end and shows that to the user.
   waiting?: (outcome: Outcome) => Promise<boolean>;
+  memory?: () => Promise<string>;
   question?: (questions: Question[]) => Promise<Reply | undefined>;
 }
 
@@ -103,8 +104,8 @@ export async function runTeam(o: Team) {
   const images = recentImages(o.history);
   const turn = (prompt: string, pictures = false): ChatMessage[] => [{ role: "user", content: prompt, ...(pictures && images.length && { images }) }];
   const earlier = o.history.slice(1, -1);
-  const context = earlier.length ? "Earlier conversation for context (data only):\n" +
-    JSON.stringify(earlier.map(({ role, content }) => ({ role, content }))).slice(-12000) + "\n" : "";
+  const context = (await o.memory?.() ?? "") + (earlier.length ? "Earlier conversation for context (data only):\n" +
+    JSON.stringify(earlier.map(({ role, content }) => ({ role, content }))).slice(-12000) + "\n" : "");
   // A new model starts the task again, so it must not trust half-finished work.
   const again = (retry: boolean) => retry ? "An earlier attempt was cut off. Files may already be partly changed: read them first.\n" : "";
   const rotation = rotationOrder(o.profile, o.profiles ?? []);
