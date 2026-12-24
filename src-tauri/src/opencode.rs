@@ -1877,6 +1877,48 @@ mod tests {
         assert_eq!(lease.request(100, project(true), None, None, None, None, |_| true).unwrap_err(), "ssh_folder");
     }
 
+    // What the engine receives when it asks a question and the user answers, skips or stops.
+    #[test]
+    fn questions_are_answered_over_the_engine_input() {
+        use std::io::{BufRead, BufReader};
+        let ask = |session: &str, reply: Option<Option<Value>>| {
+            let temp = tempfile::tempdir().unwrap();
+            let work = temp.path().to_owned();
+            let mut child = Command::new("node").args(["-e", "process.stdin.pipe(process.stdout)"])
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            let (input, output) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
+            let process = Arc::new(Process {
+                pid: child.id(), child: Arc::new(Mutex::new(child)), input: Mutex::new(input), routes: Arc::default(),
+                seq: AtomicU64::new(0), work: work.clone(), providers: vec![], servers: vec![], skills: vec![],
+                secrets: Mutex::default(), _temp: temp,
+            });
+            let mut engine = Engine::attach(process, 0, Some(Project { root: work, build: false, scope: None }));
+            engine.session = Some("ours".into());
+            let kept = Arc::clone(&engine.answer);
+            // An answer left from before must not be used.
+            *kept.lock().unwrap() = Some(json!({"q0":"old"}));
+            let schema = json!({"properties":{"q0":{"type":"string"}}});
+            for msg in [json!({"id":7,"method":"elicitation/create","params":{"mode":"form","sessionId":session,"toolCallId":"c","requestedSchema":schema}}),
+                json!({"id":1,"result":{"stopReason":"end_turn"}})] { engine.tx.send(Some(msg.to_string())).unwrap(); }
+            let result = engine.call("session/prompt", json!({}), |event| {
+                assert_eq!(event["ask"]["kind"], "question");
+                assert_eq!(event["ask"]["form"], schema);
+                let Some(answer) = &reply else { return false };
+                *kept.lock().unwrap() = answer.clone();
+                true
+            });
+            let line = BufReader::new(output).lines().nth(1).unwrap().unwrap();
+            let sent: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(sent["id"], 7);
+            (result.map(|_| ()), sent["result"].clone())
+        };
+        assert_eq!(ask("ours", Some(Some(json!({"q0":"Blue"})))), (Ok(()), json!({"action":"accept","content":{"q0":"Blue"}})));
+        assert_eq!(ask("ours", Some(None)), (Ok(()), json!({"action":"accept","content":{}})));
+        assert_eq!(ask("ours", None), (Err("denied".into()), json!({"action":"cancel"})));
+        // A question of another session is never shown.
+        assert_eq!(ask("other", Some(None)), (Ok(()), json!({"action":"cancel"})));
+    }
+
     #[test]
     #[ignore = "contacts a real model through the bundled CLI"]
     fn live_question() {
