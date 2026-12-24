@@ -114,7 +114,8 @@
 .server-dialog { width:min(520px,92vw) }
 .server-hosts { display:flex;flex-wrap:wrap;gap:8px;margin-top:14px }
 .server-hosts button { display:flex;align-items:center;gap:6px }
-.server-hosts button[aria-pressed=true] { background:var(--selected);color:var(--text) }
+.server-hosts button[aria-pressed=true] { border-color:var(--text);color:var(--text) }
+.server-hosts button[aria-pressed=false] { color:var(--dim) }
 .server-path { display:flex;align-items:center;gap:8px;margin-top:14px }
 .server-path input { flex:1;min-width:0;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--composer);color:var(--text);font-size:13px }
 .server-folders { height:min(260px,34vh);overflow-y:auto;margin-top:8px }

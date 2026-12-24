@@ -1758,6 +1758,55 @@ mod tests {
     }
 
     // Opt in explicitly. Uses a synthetic directory and defaults to a temporary guest profile.
+    // Needs an empty folder on a server: NEOVAN_SERVER_TEST=ssh://host/tmp/some-folder
+    #[test]
+    #[ignore = "contacts a real server over ssh and a free model"]
+    fn live_server_project() {
+        use std::cell::RefCell;
+        let root = PathBuf::from(env::var("NEOVAN_SERVER_TEST").expect("a server folder"));
+        let place = crate::remote::place(&root).unwrap();
+        let started = Instant::now();
+        let id = crate::remote::identity(&place).unwrap();
+        println!("connected {:.1}s", started.elapsed().as_secs_f32());
+        let act = |action: Value| crate::remote::act(&place, &id, &action);
+        act(json!({"tool":"write","path":"кор/note.txt","before":null,"content":"color=red\n"})).unwrap();
+        assert!(crate::remote::act(&place, "1:1", &json!({"tool":"list","path":"."})).is_err(), "a replaced folder has no access");
+        let local = Local::default();
+        let kinds = RefCell::new(Vec::new());
+        let text = RefCell::new(String::new());
+        let mut lease = local.reserve(None, &[]).unwrap();
+        lease.folder = id.clone();
+        let project = |build| Some(Project { root: root.clone(), build, scope: None });
+        let models = lease.request(100, project(true), None, None, None, None, |_| true).unwrap();
+        println!("engine {:.1}s, {} models", started.elapsed().as_secs_f32(), models.as_array().unwrap().len());
+        let model = env::var("NEOVAN_SERVER_MODEL").ok().or(models[0]["id"].as_str().map(str::to_owned));
+        let prompt = "Read the file кор/note.txt with the read tool. Then change red to blue in it with the edit tool. Then run exactly this with shell: cat кор/note.txt; uname -s. Then reply DONE.";
+        lease.request(100, project(true), model, Some(prompt.into()), None, Some("first".into()), |event| {
+            if let Some(tool) = event.get("ask") {
+                let kind = tool["kind"].as_str().unwrap_or("").to_owned();
+                println!("asks {kind} {}", tool["locations"]);
+                let ok = kind != "execute" || tool["rawInput"]["command"].as_str().is_some_and(|c| c.starts_with("cat ") || c.starts_with("uname"));
+                kinds.borrow_mut().push(kind);
+                return local.0[0].gate.ask(tool, |e| local.0[0].gate.respond(Some(e["permission"].as_u64().unwrap() as u32), ok));
+            }
+            if let Some(part) = event.as_str() { text.borrow_mut().push_str(part); }
+            true
+        }).unwrap();
+        println!("reply {:.1}s: {}", started.elapsed().as_secs_f32(), text.borrow().trim());
+        for kind in ["read", "edit", "execute"] { assert!(kinds.borrow().iter().any(|k| k == kind), "{kind}"); }
+        let now = act(json!({"tool":"read","path":"кор/note.txt"})).unwrap();
+        assert_eq!(now.as_deref(), Some("color=blue\n"));
+        // Undo goes the same way.
+        act(json!({"tool":"write","path":"кор/note.txt","before":"color=blue\n","content":"color=red\n"})).unwrap();
+        assert!(act(json!({"tool":"run","command":"cat кор/note.txt; exit 3"})).unwrap().unwrap().starts_with("exit code: 3\ncolor=red"));
+        drop(lease);
+        local.stop();
+        // A folder that is not the granted one is refused before any engine starts.
+        let mut lease = local.reserve(None, &[]).unwrap();
+        lease.folder = "1:1".into();
+        assert_eq!(lease.request(100, project(true), None, None, None, None, |_| true).unwrap_err(), "ssh_folder");
+    }
+
     #[test]
     #[ignore = "contacts a real model through the bundled CLI"]
     fn live_project_build() {
