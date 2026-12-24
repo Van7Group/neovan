@@ -60,6 +60,7 @@ export function useApproval() {
     run: t("runCommand"),
     web: t("allowWeb"),
     mcp: t("allowMcp"),
+    site: t("allowSite"),
   };
   const confirm = {
     read: t("once"),
@@ -68,6 +69,7 @@ export function useApproval() {
     run: t("run"),
     web: t("once"),
     mcp: t("once"),
+    site: t("once"),
   };
   const dialog = form ? <QuestionDialog key={form.id} questions={form.questions} chat={form.chat} onReply={reply => decide(true, reply)} onStop={() => decide(false)} /> : prompt && <div className="approval-backdrop">
     <section className="approval" role="alertdialog" aria-modal="true" aria-labelledby="approval-title"
@@ -85,6 +87,7 @@ export function useApproval() {
       {prompt.kind === "run" && <p>{place(prompt.root) ? t("serverShellNote", { host: place(prompt.root)!.host }) : t("shellNote")}</p>}
       {prompt.kind === "web" && <p>{t("webNote")}</p>}
       {prompt.kind === "mcp" && <p>{t("mcpNote")}</p>}
+      {prompt.kind === "site" && <p>{t("siteNote")}</p>}
       {prompt.kind === "share" && <p>{prompt.model}, {t("privateNote")}</p>}
       <div className="preview-scroll">
         {prompt.kind === "write" && prompt.before != null
@@ -93,7 +96,7 @@ export function useApproval() {
       </div>
       <footer>
         <button className="set-btn" autoFocus onClick={() => decide(false)}>{t("stop")}</button>
-        {prompt.always && ["write", "run", "web", "mcp"].includes(prompt.kind) && <button className="set-btn"
+        {prompt.always && ["write", "run", "web", "mcp", "site"].includes(prompt.kind) && <button className="set-btn"
           title={prompt.kind === "write" ? t("autoDesc") : prompt.kind === "run" ? t("fullDesc") : undefined}
           onClick={() => { prompt.always?.(); decide(true); }}>{t(prompt.kind === "write" ? "allowEdits" : prompt.kind === "run" ? "allowEverything" : "allowInChat")}</button>}
         <button className="set-btn primary" onClick={() => decide(true)}>{confirm[prompt.kind]}</button>

@@ -50,6 +50,7 @@ import type { Outcome } from "./providerStore";
 import { GitPanel } from "../components/chat/GitPanel";
 import { loadUndo, pruneUndo, saveUndo } from "./undoStore";
 import { keepJournal, pruneJournals } from "./journalStore";
+import { keepShot, pruneShots } from "./shotStore";
 import { ending } from "./journal";
 import { forgotten, memoryText, readMemory } from "./memory";
 
@@ -557,7 +558,7 @@ function Shell() {
   useEffect(() => { if (attachedIds) void loadFiles(attachedIds.split("\n")); }, [attachedIds]);
   // Copies of deleted chats must not outlive them.
   const sessionIds = projects.flatMap(p => p.sessions.map(s => s.id)).join("\n");
-  useEffect(() => { for (const prune of [pruneUndo, pruneJournals, pruneFiles]) void prune(new Set(sessionIds.split("\n"))).catch(() => {}); }, [sessionIds]);
+  useEffect(() => { for (const prune of [pruneUndo, pruneJournals, pruneFiles, pruneShots]) void prune(new Set(sessionIds.split("\n"))).catch(() => {}); }, [sessionIds]);
 
   // Puts the files of one reply back, or the edits again if they are undone. Returns a problem to show.
   const undoReply = async (at: number): Promise<string | undefined> => {
@@ -780,7 +781,7 @@ function Shell() {
     };
     const remembered = (action: Approval) => chatGrants.current.has(grantKey(action) ?? "");
     const lasting = (action: Approval) => host && action.kind === "run" ? undefined
-      : action.kind !== "web" && action.kind !== "mcp" ? always(action)
+      : !["web", "mcp", "site"].includes(action.kind) ? always(action)
       : grantKey(action) ? () => { chatGrants.current.add(grantKey(action)!); } : undefined;
     const always = (action: Approval) => () => {
       mode = action.kind === "run" ? "autoaccept" : "edits";
@@ -824,6 +825,8 @@ function Shell() {
         : until !== undefined ? t("swapLimit", { model: nameOf(id), chosen: model.name, time: clock(until) })
         : t("swapOther", { model: nameOf(id), chosen: model.name }) });
     };
+    let shots = priorReply?.type === "assistant" ? priorReply.shots ?? [] : [];
+    const picture = (data: string) => patchReply(sid, replyAt, { shots: shots = [...shots, keepShot(sid, data)] });
     let step = 0;
     const carry = carrier(history, value => display(value));
     const request = (onText: (value: string) => void) =>
@@ -832,7 +835,7 @@ function Shell() {
         provider.limitsOf(), isStopped,
         ({ model: candidateModel, profile }) => carry((turns, onText) => (tell(candidateModel), work.note("route", t("journalProfile", { model: candidateModel, profile })), localChat(candidateModel, turns, onText, isStopped, profile, sid, root ? {
           root, mode: agent,
-          approve, touch, step: onStep, question, memory,
+          approve, touch, step: onStep, question, memory, picture,
           close: () => approval.dismiss(sid),
           refresh: () => setRevision(n => n + 1),
           done: ({ edit }) => { if (edit && log) landed(log(edit.path, edit.before, edit.after)); },
@@ -878,7 +881,7 @@ function Shell() {
       memory,
       automatic: action => held() && (automatic(mode, "Build", action, root) || remembered(action)),
       changes: files => landed([...priorChanges.filter(old => !files.some(f => f.path === old.path)), ...files]),
-      dismiss: () => approval.dismiss(sid), refresh: () => setRevision(n => n + 1), touch, step: onStep, question,
+      dismiss: () => approval.dismiss(sid), refresh: () => setRevision(n => n + 1), touch, step: onStep, question, picture,
     }) : root && !provider.local ? runAgent({
       root, history, request, display, build: agent === "Build", lang,
       rules: async () => await projectRules(path => invoke<string | null>("project_action", { root, action: { tool: "read", path } })) + "\n" + await memory(),

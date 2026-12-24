@@ -2,6 +2,7 @@ import { QuoteEditor } from "./Quotes";
 import type { Quote } from "../../app/quotes";
 import { type RefObject, useEffect, useRef, useState } from "react";
 import { ArrowUp, Check, ShieldCheck, ShieldAlert, FileText, ListPlus, Plus, Search, Square, X } from "lucide-react";
+import { Lightbox } from "./Lightbox";
 import { type AttachedFile, attachmentImages, attachmentPrompt, canReadAttachment, imageFile, isImageAttachment, readAttachments } from "../../app/attachments";
 import type { ImagePart } from "../../app/protocols";
 import { appCommand, type AppCommand, type CustomCommand, COMMANDS, complete, completion, matchFiles } from "../../app/commands";
@@ -30,22 +31,14 @@ function AttachmentThumb({ file, onZoom }: { file: File; onZoom?: (file: File) =
 }
 
 // Full-size preview of a pending photo, closed by the backdrop, the button or Escape.
-function Lightbox({ file, onClose, closeLabel }: { file: File; onClose: () => void; closeLabel: string }) {
+function FileView({ file, onClose, closeLabel }: { file: File; onClose: () => void; closeLabel: string }) {
   const [src, setSrc] = useState("");
   useEffect(() => {
     const url = URL.createObjectURL(file);
     setSrc(url);
     return () => URL.revokeObjectURL(url);
   }, [file]);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); onClose(); } };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [onClose]);
-  return <div className="lightbox" role="dialog" aria-modal="true" onClick={onClose}>
-    <button type="button" className="lightbox-close" aria-label={closeLabel} onClick={onClose}><X size={20} /></button>
-    {src && <img src={src} alt="" onClick={e => e.stopPropagation()} />}
-  </div>;
+  return <Lightbox src={src} onClose={onClose} closeLabel={closeLabel} />;
 }
 
 interface ComposerProps {
@@ -284,7 +277,7 @@ export default function Composer({
 
   return (
     <div className="composer-wrap">
-      {zoom && <Lightbox file={zoom} onClose={() => setZoom(null)} closeLabel={t("close")} />}
+      {zoom && <FileView file={zoom} onClose={() => setZoom(null)} closeLabel={t("close")} />}
       <div className="composer-col">
         {!!queued?.length && <div className="queue-row">
           <div className="queue-head">

@@ -787,6 +787,21 @@ fn context_plugin(root: &Path) -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
+// Our own tool that opens a page in Edge or Chrome and shows it to the agent and the user.
+// The engine's program also runs scripts, so nothing has to be installed.
+fn site_server(exe: &Path, dir: &Path, root: &Path) -> std::io::Result<Value> {
+    let script = dir.join("neovan-site.mjs");
+    fs::write(&script, include_str!("site.mjs"))?;
+    Ok(json!({"name":"neovan-site","command":dunce::simplified(exe),"args":[dunce::simplified(&script),dunce::simplified(root)],
+        "env":[{"name":"BUN_BE_BUN","value":"1"}]}))
+}
+
+// The picture a finished tool returned.
+fn picture(update: &Value) -> Option<&str> {
+    update["content"].as_array()?.iter().map(|c| &c["content"])
+        .find(|c| c["type"] == "image" && c["mimeType"] == "image/jpeg")?["data"].as_str()
+}
+
 // The frontend marks photo prompts with a prefix plus JSON {text, images}.
 // Strip it here and return ACP image blocks; plain prompts pass through.
 fn prompt_parts(text: String) -> Result<(String, Vec<(String, String)>), String> {
@@ -886,6 +901,10 @@ impl Engine {
             scratch
         };
         let system = PathBuf::from(env::var_os("SystemRoot").ok_or("system")?);
+        let mut servers = lease.servers.clone();
+        if let Some(folder) = project.as_ref().filter(|p| p.build && !lease.pool.explore) {
+            servers.extend(site_server(&exe, root, &folder.root));
+        }
         let mut cmd = Command::new(exe);
         cmd.arg("acp")
             .current_dir(&work)
@@ -895,7 +914,7 @@ impl Engine {
             .env("OPENCODE_DISABLE_AUTOUPDATE", "1");
         // No inherited API keys. Pass only what the Windows toolchain needs.
         let shell = system.join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-        let mut permission = permissions(project.as_ref().map(|p| p.build), lease.pool.explore, &server_names(&lease.servers));
+        let mut permission = permissions(project.as_ref().map(|p| p.build), lease.pool.explore, &server_names(&servers));
         if project.is_some() && !lease.pool.explore {
             crate::skills::permit(&mut permission, &lease.skills);
             // Older engines of servers cannot show questions, so only this one offers them.
@@ -952,7 +971,7 @@ impl Engine {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x08000000);
         }
-        Self::run(cmd, None, work, temp, secrets, profile, project, lease, emit)
+        Self::run(cmd, None, work, temp, secrets, servers, profile, project, lease, emit)
     }
 
     // The engine installed on the server, over ssh. Only free models, no keys, no MCP servers.
@@ -967,11 +986,11 @@ impl Engine {
         let permission = permissions(project.as_ref().map(|p| p.build), lease.pool.explore, &[]);
         let config = remote_config(&permission, &found, &there);
         let (cmd, first) = crate::remote::engine(place, &lease.folder, &there, &config, &permission)?;
-        Self::run(cmd, Some(first), PathBuf::from(&place.dir), temp, Vec::new(), profile, project, lease, emit)
+        Self::run(cmd, Some(first), PathBuf::from(&place.dir), temp, Vec::new(), Vec::new(), profile, project, lease, emit)
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn run(mut cmd: Command, first: Option<String>, work: PathBuf, temp: tempfile::TempDir, secrets: Vec<PathBuf>,
+    fn run(mut cmd: Command, first: Option<String>, work: PathBuf, temp: tempfile::TempDir, secrets: Vec<PathBuf>, servers: Vec<Value>,
         profile: u8, project: Option<Project>, lease: &Lease, emit: &impl Fn(Value) -> bool) -> Result<Arc<Process>, String> {
         if !lease.current() { return Err("closed".into()); }
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped())
@@ -1002,7 +1021,7 @@ impl Engine {
         let process = Arc::new(Process {
             child, input: Mutex::new(input), routes, seq: AtomicU64::new(0), pid, work, _temp: temp,
             providers: lease.keys.iter().map(|(id, _)| id.clone()).collect(), secrets: Mutex::new(secrets),
-            servers: lease.servers.clone(), skills: lease.skills.dirs.clone(),
+            servers, skills: lease.skills.dirs.clone(),
         });
         // Stop may have raced with cmd.spawn before the child was registered.
         if !lease.current() { return Err("closed".into()); }
@@ -1100,7 +1119,7 @@ impl Engine {
                 if method == "session/prompt" && msg["params"]["sessionId"].as_str() == self.session.as_deref()
                     && u["sessionUpdate"] == "tool_call_update"
                     && matches!(u["status"].as_str(), Some("completed" | "failed"))
-                    && !emit(json!({"finished":u["toolCallId"],"status":u["status"]}))
+                    && !emit(json!({"finished":u["toolCallId"],"status":u["status"],"picture":picture(u)}))
                 { return Err("closed".into()); }
                 if method == "session/prompt" && msg["params"]["sessionId"].as_str() == self.session.as_deref() {
                     if let Some(limit) = long_pause(u) { return Err(limit); }
@@ -1306,6 +1325,21 @@ mod tests {
         let pkg: Value = serde_json::from_slice(&fs::read(dir.join("package.json")).unwrap()).unwrap();
         assert_eq!(pkg["exports"]["./server"], "./index.js");
         assert_eq!(fs::read_to_string(dir.join("index.js")).unwrap(), include_str!("context.mjs"));
+    }
+    #[test]
+    fn pages_are_opened_by_our_own_tool() {
+        let temp = tempfile::tempdir().unwrap();
+        let server = site_server(Path::new("C:/engine/opencode.exe"), temp.path(), Path::new("C:/site")).unwrap();
+        assert_eq!(fs::read_to_string(server["args"][0].as_str().unwrap()).unwrap(), include_str!("site.mjs"));
+        let names = server_names(&[server]);
+        assert_eq!(permissions(Some(true), false, &names)["neovan-site_*"], "ask");
+        assert!(permissions(Some(false), false, &names).get("neovan-site_*").is_none());
+        let call = json!({"name":"neovan-site_open","kind":"other","rawInput":{"url":"index.html"}});
+        assert!(permitted(&call, &plain(true), &names) && !permitted(&call, &plain(false), &names));
+        let done = json!({"content":[{"type":"content","content":{"type":"text","text":"x"}},
+            {"type":"content","content":{"type":"image","mimeType":"image/jpeg","data":"/9j/"}}]});
+        assert_eq!(picture(&done), Some("/9j/"));
+        assert!(picture(&json!({"content":[]})).is_none() && picture(&json!({})).is_none());
     }
     #[test]
     fn server_workers_keep_to_their_files_with_exact_names() {

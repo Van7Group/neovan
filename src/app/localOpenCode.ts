@@ -56,6 +56,8 @@ interface Project {
   // Notes of the project for a new engine session.
   memory?: () => Promise<string>;
   step?: (now?: Step) => void;
+  // A picture of a page the agent opened, JPEG in base64.
+  picture?: (data: string) => void;
   // A finished tool call, with file contents when it was an edit.
   done?: (tool: { name: string; ok: boolean; edit?: { path: string; before: string; after: string } }) => void;
 }
@@ -66,7 +68,7 @@ interface Tool {
   form?: unknown;
   name?: string;
   title?: string;
-  rawInput: { command?: string; cwd?: string; path?: string; query?: string; url?: string };
+  rawInput: { command?: string; cwd?: string; path?: string; query?: string; url?: string; start?: string; steps?: unknown[] };
   content?: { type: string; path: string; oldText?: string; newText?: string }[];
   locations?: { path: string }[];
 }
@@ -80,16 +82,18 @@ function touched(tool: Tool) {
 export type EngineStage = "enginePrepare" | "engineLaunch" | "engineInit" | "engineSession" | "engineRetry";
 type Progress = { stage: EngineStage | "engineReady" };
 type OnStage = (stage?: EngineStage) => void;
-type Event = string | Progress | { permission: number; tool: Tool } | { finished: string; status: string }
+type Event = string | Progress | { permission: number; tool: Tool } | { finished: string; status: string; picture?: string | null }
   | { step: string; kind: string; name: string; target: string } | { busy: number };
 
 const oneLine = (text: string) => text.replace(/\s+/g, " ").trim().slice(0, 200);
+// The tool of the app itself that opens a page, see site.mjs.
+const SITE = "neovan-site_open";
 const webTool = (name?: string) => name === "websearch" || name === "webfetch";
 // The native side only lets through tools of servers the user added.
 const serverTool = (tool: Tool) => tool.kind === "other" && !webTool(tool.name);
 
 export function describeStep(event: { kind: string; name: string; target: string }): Step {
-  const kind: StepKind = event.name === "websearch" ? "web" : event.name === "webfetch" ? "fetch"
+  const kind: StepKind = event.name === "websearch" ? "web" : event.name === "webfetch" || event.name === SITE ? "fetch"
     : event.kind === "execute" ? "run" : event.kind === "read" || event.kind === "search" ? event.kind
     : ["edit", "move", "delete"].includes(event.kind) ? "edit" : "use";
   return { kind, text: oneLine(kind === "use" ? event.name : event.target || event.name) };
@@ -134,6 +138,12 @@ function preview(tool: Tool): Approval {
   if (webTool(tool.name)) {
     const target = input.query ?? input.url ?? "";
     return { kind: "web", label: target, text: target, native: true };
+  }
+  if (tool.name === SITE) {
+    const label = String(input.url ?? "").trim(), start = String(input.start ?? "").trim();
+    const steps = Array.isArray(input.steps) && input.steps.length ? JSON.stringify(input.steps, null, 2) : "";
+    // Starting the site's server is a command like any other.
+    return { kind: start ? "run" : "site", label, text: [start, steps].filter(Boolean).join("\n") || label, native: true };
   }
   if (serverTool(tool)) return { kind: "mcp", label: tool.name ?? label, text: JSON.stringify(input, null, 2), native: true };
   if (tool.kind === "execute") {
@@ -196,9 +206,11 @@ export async function localChat(id: string, history: ChatMessage[], display: (te
       // Scripts span many lines. Only one line is an action, the rest would show up as reply text.
       const name = oneLine(tool.kind === "execute" ? tool.rawInput.command ?? "shell"
         : tool.name === "websearch" ? "web: " + tool.rawInput.query
+        : tool.name === SITE ? "page: " + tool.rawInput.url
         : serverTool(tool) ? tool.name ?? tool.kind : tool.rawInput.path || tool.title || tool.kind);
       const change = tool.content?.find(c => c.type === "diff" && typeof c.newText === "string");
       const ok = event.status === "completed";
+      if (ok && event.picture && tool.name === SITE) project?.picture?.(event.picture);
       project?.done?.({ name, ok,
         edit: ok && change ? { path: change.path, before: change.oldText ?? "", after: change.newText! } : undefined });
       if (worker && ok) return;

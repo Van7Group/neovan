@@ -61,3 +61,14 @@ test("web and server tools ask unless access is full, and a chat grant stays nar
   }
   assert.equal(chatGrant({ kind: "run", label: "x", text: "" }), undefined);
 });
+
+test("a page asks first, and the grant covers one address or the project's own pages", () => {
+  const page = label => ({ kind: "site", label, text: label });
+  for (const mode of ["prompt", "edits"]) assert.equal(automatic(mode, "Build", page("index.html")), false);
+  assert.equal(automatic("autoaccept", "Build", page("index.html")), true);
+  assert.equal(chatGrant(page("a/index.html")), "site:files");
+  assert.equal(chatGrant(page("http://localhost:5173/a")), "site:http://localhost:5173");
+  assert.equal(chatGrant(page("localhost:5173")), "site:http://localhost:5173");
+  assert.notEqual(chatGrant(page("http://localhost:3000")), chatGrant(page("http://localhost:5173")));
+  assert.equal(chatGrant(page("https://")), undefined);
+});

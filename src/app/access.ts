@@ -30,6 +30,12 @@ export function onlyLooks(action: Approval, root = "") {
 // "Allow in this chat" covers one tool. Web access covers public addresses only.
 export function chatGrant(action: Approval): string | undefined {
   if (action.kind === "mcp") return "mcp:" + action.label;
+  if (action.kind === "site") {
+    // Pages of the project, or one address with its port.
+    const address = /^https?:/i.test(action.label) ? action.label
+      : /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?([/?#]|$)/i.test(action.label) ? "http://" + action.label : undefined;
+    try { return "site:" + (address ? new URL(address).origin : "files"); } catch { return undefined; }
+  }
   if (action.kind !== "web") return undefined;
   if (!/^https?:/i.test(action.label)) return "web";
   try {
@@ -50,7 +56,7 @@ export function automatic(mode: PermissionMode, agent: string, action: Approval,
     case "write": return full || (mode === "edits" && agent === "Build");
     case "run": return full || (agent === "Build" && !place(root) && onlyLooks(action, root));
     // A query or an address leaves this computer, and a server tool may change anything.
-    case "web": case "mcp": return full;
+    case "web": case "mcp": case "site": return full;
     default: return false;
   }
 }

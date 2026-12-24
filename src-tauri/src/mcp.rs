@@ -29,7 +29,7 @@ type Secrets = BTreeMap<String, String>;
 
 // Tools are called "name_tool", so a name has no underscore and one name is never part of another's.
 fn valid_name(name: &str) -> bool {
-    name.len() <= 30 && name.starts_with(|c: char| c.is_ascii_lowercase()) && !name.starts_with("opencode")
+    name.len() <= 30 && name.starts_with(|c: char| c.is_ascii_lowercase()) && !name.starts_with("opencode") && !name.starts_with("neovan")
         && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
@@ -306,7 +306,7 @@ mod tests {
     #[test]
     fn names_addresses_and_values_are_checked() {
         for good in ["github", "my-server", "a1"] { assert!(valid_name(good), "{good}"); }
-        for bad in ["", "1a", "My", "a_b", "opencode", "opencode-x", "a b", "a*"] { assert!(!valid_name(bad), "{bad}"); }
+        for bad in ["", "1a", "My", "a_b", "opencode", "opencode-x", "neovan-site", "a b", "a*"] { assert!(!valid_name(bad), "{bad}"); }
         for good in ["npx -y pkg", "https://example.com/mcp", "http://127.0.0.1:3000/mcp", "http://localhost/mcp"] {
             assert!(valid_target(good), "{good}");
         }

@@ -425,6 +425,28 @@ test("a multi-line command takes one line in the reply, for the lead and for age
   assert.equal((await run("failed", 1)).lines.length, 3);
 });
 
+test("a page the agent opens asks with its address, starts servers as a command and hands over the picture", async () => {
+  const asked = [], pictures = [], steps = [];
+  let output = "";
+  window.__TAURI_INTERNALS__.invoke = async (name, args) => {
+    if (name === "answer_opencode") return;
+    for (const [i, rawInput] of [{ url: "index.html" }, { url: "http://localhost:5173/", start: "npm run dev", steps: [{ click: "Buy" }] }].entries()) {
+      const tool = { name: "neovan-site_open", kind: "other", rawInput, toolCallId: "s" + i };
+      args.stream.onmessage({ step: tool.toolCallId, kind: tool.kind, name: tool.name, target: rawInput.url });
+      args.stream.onmessage({ permission: i, tool });
+      await new Promise(r => setImmediate(r));
+      args.stream.onmessage({ finished: tool.toolCallId, status: i ? "failed" : "completed", picture: "/9j/" + i });
+    }
+  };
+  await localChat(model, history, s => { output = s; }, () => false, 0, "site", { root: "D:/w", mode: "Build",
+    approve: async a => { asked.push(a); return true; }, refresh() {}, close() {}, step: s => { if (s) steps.push(s.kind + " " + s.text); }, picture: p => pictures.push(p) });
+  assert.deepEqual(asked.map(a => [a.kind, a.label]), [["site", "index.html"], ["run", "http://localhost:5173/"]]);
+  assert.ok(asked[1].text.startsWith("npm run dev\n") && asked[1].text.includes("Buy"));
+  assert.deepEqual(pictures, ["/9j/0"]);
+  assert.equal(output, "✓ page: index.html\n✗ page: http://localhost:5173/\n");
+  assert.deepEqual(steps, ["fetch index.html", "fetch http://localhost:5173/"]);
+});
+
 test("web and server tools ask with their real target, and the running step is shown", async () => {
   const asked = [], steps = [], answers = [];
   let output = "", mode = "Build";

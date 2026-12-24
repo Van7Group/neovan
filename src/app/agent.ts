@@ -26,8 +26,9 @@ type NativeAction = Exclude<Action, { tool: "edit" | "write" }>
   | { tool: "write"; path: string; before: string | null; content: string };
 
 export interface Approval {
-  // "web" is a search or a page, "mcp" a tool of a server the user added.
-  kind: "write" | "run" | "share" | "read" | "web" | "mcp";
+  // "web" is a search or a page, "mcp" a tool of a server the user added,
+  // "site" a page the agent opens in a real browser.
+  kind: "write" | "run" | "share" | "read" | "web" | "mcp" | "site";
   native?: boolean;
   source?: "file" | "command";
   label: string;

@@ -37,7 +37,9 @@ export type Block =
       // The project's check after these edits, and the name of the model when it reviewed the work of another.
       check?: import("./app/check").CheckResult; review?: string;
       // Why another model answers instead of the chosen one.
-      swap?: string }
+      swap?: string;
+      // Keys of the pictures of pages the agent opened.
+      shots?: string[] }
   | { type: "tools"; segs: Seg[] }
   | { type: "changed"; count: number }
   | { type: "note"; text: string };

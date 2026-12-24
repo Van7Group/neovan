@@ -49,6 +49,7 @@ interface Team {
   touch?: Touch;
   // What the lead does right now, for the working line.
   step?: (now?: Step) => void;
+  picture?: (data: string) => void;
   // Waits for a limit to end and shows that to the user.
   waiting?: (outcome: Outcome) => Promise<boolean>;
   memory?: () => Promise<string>;
@@ -74,7 +75,7 @@ export async function runTeam(o: Team) {
     const own = changeLog(o.root);
     let closed = false;
     return {
-      root: o.root, mode: slot && !scope ? "Explore" : "Build", scope, refresh: o.refresh, touch: o.touch, step: slot ? undefined : o.step,
+      root: o.root, mode: slot && !scope ? "Explore" : "Build", scope, refresh: o.refresh, touch: o.touch, step: slot ? undefined : o.step, picture: slot ? undefined : o.picture,
       question: slot ? undefined : o.question,
       done: (tool: { name: string; ok: boolean; edit?: { path: string; before: string; after: string } }) => {
         const edit = tool.edit;

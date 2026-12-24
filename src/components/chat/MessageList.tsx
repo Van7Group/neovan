@@ -11,6 +11,7 @@ import { Markdown } from "./Markdown";
 import { RunCard } from "./RunCard";
 import { formatElapsed } from "./elapsed";
 import { JournalView } from "./JournalView";
+import { Shots } from "./Shots";
 
 // Long pasted prompts stay readable without pushing the answer off the screen.
 function Bubble({ text, quotes, images, files }: { text: string; quotes?: Quote[]; images?: string[]; files?: string[] }) {
@@ -142,6 +143,7 @@ function MessageList({
                 {b.swap && <p className="reviewed"><Shuffle size={13} />{b.swap}</p>}
                 {b.review && <p className="reviewed"><ScanEye size={13} />{t("reviewedBy", { model: b.review })}</p>}
                 <Markdown text={b.text} />
+                {!!b.shots?.length && <Shots ids={b.shots} />}
                 {b.check && <details className={b.check.ok ? "check-result" : "check-result bad"}>
                   <summary>{b.check.ok ? <Check size={14} /> : <X size={14} />}{t(b.check.broken ? "checkBroken" : b.check.ok ? "checkPassed" : "checkBad")}<code>{b.check.command}</code></summary>
                   <pre>{b.check.output || t("checkSilent")}</pre>
