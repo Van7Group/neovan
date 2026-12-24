@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { limitSummary, profileCandidates, rotationOrder, workerStart, withCandidates, withFallback, routeLabel } from "../src/app/fallback.ts";
+import { limitedModels, modelBack, limitSummary, profileCandidates, rotationOrder, workerStart, withCandidates, withFallback, routeLabel } from "../src/app/fallback.ts";
 import { spareModels } from "../src/app/ratings.ts";
 
 const no = () => false;
@@ -47,6 +47,21 @@ test("the limit summary counts every paused route across profiles, soonest first
   assert.deepEqual(summary.routes.map(r => r.key), ["2:a", "1:b", "1:a"]);
   assert.equal(summary.next.key, "2:a");
   assert.equal(limitSummary(new Map(), now).next, undefined);
+});
+test("limits are grouped by model, and a model that answers now is not at its limit", async () => {
+  const now = Date.now(), limits = new Map([["1:a", now + 90_000], ["2:a", now + 30_000], ["1:b", now + 60_000]]);
+  assert.deepEqual(limitedModels(limits, now), [
+    { model: "a", until: now + 30_000, routes: [{ profile: 2, until: now + 30_000 }, { profile: 1, until: now + 90_000 }] },
+    { model: "b", until: now + 60_000, routes: [{ profile: 1, until: now + 60_000 }] }]);
+  assert.equal(modelBack(limits, "a", [1, 2], now), now + 30_000);
+  assert.equal(modelBack(limits, "a", [1, 2, 3], now), undefined);
+  assert.equal(modelBack(limits, "c", [1], now), undefined);
+  await withFallback(["3:a"], limits, no, async () => {
+    assert.ok(limits.get("3:a") > now);
+    assert.equal(limitSummary(limits, now).paused, 3);
+    return { name: "a", until: now + 50_000, free: true };
+  });
+  assert.equal(limitSummary(limits, now).paused, 4);
 });
 test("when every model is paused the earliest return time is reported without new requests", async () => {
   const now = Date.now(), limits = new Map([["a", now + 90_000], ["b", now + 30_000]]);

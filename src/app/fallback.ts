@@ -13,6 +13,9 @@ export function limitedUntil(outcome: Outcome, now = Date.now()): number | undef
 // profile (or another key) has its own pause and is not skipped with the first.
 export interface Candidate<T> { key: string; label: string; value: T }
 
+// Routes that answer right now. Their hold in the limits is not a limit of the provider.
+const answering = new WeakMap<Limits, Set<string>>();
+
 // Try candidates in order and skip those still paused. A limit moves to the
 // next candidate. "unavailable" means the attempt failed before any text or
 // tool ran, so replaying it on another profile cannot duplicate work and also
@@ -25,19 +28,22 @@ export async function withCandidates<T>(candidates: Candidate<T>[], limits: Limi
   let last: Outcome | undefined;
   let tried = false;
   const seen = new Set<string>();
+  if (!answering.has(limits)) answering.set(limits, new Set());
+  const active = answering.get(limits)!;
   const order = candidates.filter(c => !seen.has(c.key) && seen.add(c.key));
   for (const candidate of order) {
     if (stopped()) return "cancelled";
     if ((limits.get(candidate.key) ?? 0) > Date.now()) continue;
     const held = Date.now() + 60 * 60_000;
     limits.set(candidate.key, held);
+    active.add(candidate.key);
     let outcome: Outcome;
     try {
       outcome = await attempt(candidate.value, tried);
     } catch (error) {
       if (limits.get(candidate.key) === held) limits.delete(candidate.key);
       throw error;
-    }
+    } finally { active.delete(candidate.key); }
     tried = true;
     onAttempt?.(candidate, outcome);
     const until = limitedUntil(outcome);
@@ -71,7 +77,7 @@ export function withFallback(models: string[], limits: Limits, stopped: () => bo
 // remaining server quota itself.
 export function limitSummary(limits: Limits, now = Date.now()) {
   const routes = [...limits.entries()]
-    .filter(([, until]) => until > now)
+    .filter(([key, until]) => until > now && !answering.get(limits)?.has(key))
     .sort((a, b) => a[1] - b[1])
     .map(([key, until]) => ({ key, until }));
   return { paused: routes.length, next: routes[0], routes };
@@ -84,6 +90,22 @@ export function limitSummary(limits: Limits, now = Date.now()) {
 export function routeLabel(key: string): { profile: number | null; model: string } {
   const m = /^(\d+):(.+)$/.exec(key);
   return m ? { profile: Number(m[1]), model: m[2] } : { profile: null, model: key };
+}
+
+// The same pauses by model, as people think of them: which model, on how many accounts, until when.
+export function limitedModels(limits: Limits, now = Date.now()) {
+  const models = new Map<string, { profile: number | null; until: number }[]>();
+  for (const { key, until } of limitSummary(limits, now).routes) {
+    const { profile, model } = routeLabel(key);
+    models.set(model, [...models.get(model) ?? [], { profile, until }]);
+  }
+  return [...models].map(([model, routes]) => ({ model, routes, until: routes[0].until }));
+}
+
+// When a model comes back, if every one of these profiles has reached its limit.
+export function modelBack(limits: Limits, model: string, profiles: number[], now = Date.now()): number | undefined {
+  const found = limitedModels(limits, now).find(m => m.model === model)?.routes.filter(r => profiles.includes(r.profile!)) ?? [];
+  return found.length && found.length === new Set(profiles).size ? found[0].until : undefined;
 }
 
 export interface ProfileCandidate { model: string; profile: number }

@@ -23,7 +23,7 @@ import MessageList from "../components/chat/MessageList";
 import Composer from "../components/chat/Composer";
 import SettingsDialog, { type PageId } from "../components/settings/SettingsDialog";
 import { effortOptions } from "./provider";
-import { limitedUntil, profileCandidates, rotationOrder, withCandidates } from "./fallback";
+import { limitedUntil, profileCandidates, modelBack, rotationOrder, withCandidates } from "./fallback";
 import { DEFAULT_THEME_ID, THEMES } from "../themes/themes";
 import { useUpdates } from "./useUpdates";
 import "./workspace.css";
@@ -753,7 +753,7 @@ function Shell() {
     const isStopped = () => stoppedSessions.current.has(sid);
     const held = () => !!root && !isStopped() && grantedNow.current.includes(root);
     const onStep = (now?: Step) => {
-      work.phase(now?.kind ?? "model", now?.text);
+      work.phase(now?.kind ?? "model", now?.text, now?.id);
       setSteps(prev => {
         const old = prev[sid];
         if (old?.kind === now?.kind && old?.text === now?.text) return prev;
@@ -816,13 +816,21 @@ function Shell() {
       before: (paths: string[]) => copies.before(paths.map(path => relative(root, path))),
       after: (paths: string[]) => copies.after(paths.map(path => relative(root, path))),
     } : undefined;
+    // The chosen model stays in the message box, so the reply says when another one answers.
+    const nameOf = (id: string) => provider.models.find(m => m.id === id)?.name ?? id;
+    const tell = (id: string) => {
+      const until = modelBack(provider.limitsOf(), model.id, rotationOrder(profile, profiles));
+      patchReply(sid, replyAt, { swap: id === model.id ? undefined
+        : until !== undefined ? t("swapLimit", { model: nameOf(id), chosen: model.name, time: clock(until) })
+        : t("swapOther", { model: nameOf(id), chosen: model.name }) });
+    };
     let step = 0;
     const carry = carrier(history, value => display(value));
     const request = (onText: (value: string) => void) =>
       provider.local ? withCandidates(
         profileCandidates([model.id, ...spare], rotationOrder(profile, profiles)),
         provider.limitsOf(), isStopped,
-        ({ model: candidateModel, profile }) => carry((turns, onText) => (work.note("route", t("journalProfile", { model: candidateModel, profile })), localChat(candidateModel, turns, onText, isStopped, profile, sid, root ? {
+        ({ model: candidateModel, profile }) => carry((turns, onText) => (tell(candidateModel), work.note("route", t("journalProfile", { model: candidateModel, profile })), localChat(candidateModel, turns, onText, isStopped, profile, sid, root ? {
           root, mode: agent,
           approve, touch, step: onStep, question, memory,
           close: () => approval.dismiss(sid),

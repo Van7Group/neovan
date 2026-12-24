@@ -3,7 +3,7 @@ import { Gauge, ArrowRight } from "lucide-react";
 import type { Provider } from "../../app/useProvider";
 import { useLang } from "../../app/i18n";
 import type { Rate } from "../../app/provider";
-import { limitSummary } from "../../app/fallback";
+import { limitedModels, limitSummary } from "../../app/fallback";
 import { Activity, Breakdown } from "../ui/Activity";
 import { TokenRing } from "../ui/controls";
 
@@ -88,8 +88,8 @@ export function SessionMeters({ provider, userTokens, tokens, messages, modelNam
         {ratio !== undefined && <p>{t("ringNote")}</p>}
         {local && <Activity usage={usage}/>}
         {local && <div>{profile ? t("profileNumber",{id:profile}) : t("localTemp")}<b>{fmt(stats?.sent ?? 0)}</b></div>}
-        {local && localLimits.paused > 0 && <div>{t("pausedRoutes",{count:localLimits.paused})}
-          {localLimits.next && <b>{new Date(localLimits.next.until).toLocaleString(lang)}</b>}</div>}
+        {local && localLimits.paused > 0 && <div>{t("limitCount",{count:limitedModels(provider.limitsOf(), now).length})}
+          {localLimits.next && <b>{new Date(localLimits.next.until).toLocaleTimeString(lang,{hour:"2-digit",minute:"2-digit"})}</b>}</div>}
 
         {selected?.pause && <p>{t(selected.pause.estimated ? "localPause":"retryTime",{time:new Date(selected.pause.until).toLocaleString(lang)})}</p>}
         {!local && !requests && !tokensLeft && <p>{t(matching.length>1 ? "multiKeys" : "quotaUnavailable")}</p>}

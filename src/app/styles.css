@@ -161,7 +161,7 @@ svg { flex: none; }
 .head-icon:hover { background: var(--hover); color: var(--text); }
 .head-icon.active { color: var(--text); background: var(--hover); }
 
-.chat-scroll { flex: 1; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--scroll) transparent; }
+.chat-scroll { flex: 1; overflow: hidden auto; scrollbar-width: thin; scrollbar-color: var(--scroll) transparent; }
 .chat-scroll::-webkit-scrollbar { width: 8px; }
 .chat-scroll::-webkit-scrollbar-thumb { background: var(--scroll); border-radius: 4px; }
 .chat-col { max-width: 900px; margin: 0 auto; padding: 18px 24px 26px; }

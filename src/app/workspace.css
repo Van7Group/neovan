@@ -174,9 +174,9 @@
 .block.user {align-items:center;gap:6px}
 .user-branch {opacity:0;order:-1;flex:none}
 .block.user:hover .user-branch,.user-branch:focus-visible {opacity:1}
-.journal {flex-basis:100%;margin-top:4px;padding:10px 12px;border:1px solid var(--border);border-radius:10px;font-size:13px}
+.journal {flex-basis:100%;min-width:0;margin-top:4px;padding:10px 12px;border:1px solid var(--border);border-radius:10px;font-size:13px}
 .journal p {margin:0 0 8px;color:var(--dim)}
-.journal ol {list-style:none;margin:0;padding:0;max-height:340px;overflow:auto;scrollbar-width:thin;scrollbar-color:var(--scroll) transparent}
+.journal ol {list-style:none;margin:0;padding:0 12px 0 0;max-height:340px;overflow:auto;scrollbar-width:thin;scrollbar-color:var(--scroll) transparent}
 .journal li {display:flex;gap:10px;align-items:baseline;padding:3px 0;font-variant-numeric:tabular-nums}
 .journal time {flex:none;min-width:32px;color:var(--faint)}
 .journal li>span {flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -198,3 +198,14 @@
 
 /* Rows without a delete button keep their switch in line with the others. */
 .set-group:has(.switch + button) .set-row > .switch:last-child {margin-right:37px}
+
+/* Models at their limit */
+.model-limits details + details {border-top:1px solid var(--border)}
+.model-limits summary {display:flex;align-items:center;justify-content:space-between;gap:18px;padding:12px 16px;cursor:pointer;font-size:13.5px;list-style:none}
+.model-limits summary:hover {background:var(--hover)}
+.model-limits summary>span:last-child {flex:none;font-variant-numeric:tabular-nums}
+.model-limits b {font-weight:500}
+.model-limits small {display:block;margin-top:4px;font-size:12.5px;color:var(--dim)}
+.model-limits ul {list-style:none;margin:0;padding:0 16px 12px;font-size:12.5px;color:var(--dim)}
+.model-limits li {display:flex;justify-content:space-between;gap:18px;padding:4px 0;font-variant-numeric:tabular-nums}
+.model-limits li span {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

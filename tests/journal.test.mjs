@@ -29,14 +29,32 @@ test("nested waits return to what was going on, long texts and logs are cut", ()
   const back = log.waitUser("one");
   log.phase("edit", "b.ts");
   back();
-  for (let i = 0; i < 700; i++) { now += 10; log.phase("read", "f" + i); }
+  for (let i = 0; i < 3000; i++) { now += 10; log.phase("read", "f" + i); }
   now += 10; log.end("ok", "");
   const all = saved.at(-1);
   assert.equal(all.lines[1].text.length, 200);
   assert.ok(rows(all).some(r => r.kind === "edit"));
-  assert.ok(all.lines.length <= 502);
+  assert.ok(all.lines.length <= 2001);
   assert.equal(all.lines.at(-1).kind, "ok");
-  assert.equal(totals(all).all, 7010);
+  assert.equal(totals(all).all, 30010);
+});
+
+test("actions running at the same time get one line each", () => {
+  let now = 0;
+  const saved = [], log = recorder(all => saved.push(structuredClone(all)), () => now);
+  log.phase("fetch", "", "1");
+  log.phase("fetch", "one", "1");
+  now = 1000; log.phase("fetch", "two", "2");
+  now = 2000; log.phase("fetch", "three", "3");
+  // The third ends first, then the second: the ones still running are not new actions.
+  now = 3000; log.phase("fetch", "two", "2");
+  now = 4000; log.phase("fetch", "one", "1");
+  now = 6000; log.phase("busy");
+  now = 7000; log.phase("fetch", "one", "1");
+  now = 8000; log.phase("fetch", "one", "4");
+  now = 9000; log.end("ok", "");
+  assert.deepEqual(rows(saved.at(-1)).map(r => [r.kind, r.text, r.took]), [["model", "", 0], ["fetch", "one", 1000], ["fetch", "two", 1000],
+    ["fetch", "three", 4000], ["busy", "", 1000], ["fetch", "one", 1000], ["fetch", "one", 1000], ["ok", "", 0]]);
 });
 
 test("outcomes get a plain ending and damaged records are not shown", () => {

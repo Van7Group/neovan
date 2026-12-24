@@ -9,7 +9,7 @@ import { maskKey, type KeyRecord } from "../../app/keys";
 import {
   effortOptions, PROVIDERS, providerName, type ProviderId, available, sourceName, type Connection, type ListedModel, type Rate,
 } from "../../app/provider";
-import { limitSummary, routeLabel } from "../../app/fallback";
+import { limitedModels } from "../../app/fallback";
 import type { Provider } from "../../app/useProvider";
 import { ProviderKeys } from "./ProviderKeys";
 
@@ -442,25 +442,27 @@ export function LimitsPage({ provider, onAdd }: Props) {
   const now = useClock();
   const rows = provider.connections.filter(c => !id || c.record.id === id);
   const ready = rows.filter(c => c.models?.some(m => available(c, m, now))).length;
-  const localLimits = limitSummary(provider.limitsOf(), now);
-  // "profile:model" -> "Profile N: model" (profile 0 is the guest session).
-  const routeName = (key: string) => {
-    const { profile, model } = routeLabel(key);
-    if (profile === null) return model;
-    return (profile ? t("profileNumber", { id: profile }) : t("localTemp")) + ": " + model;
-  };
+  const limited = limitedModels(provider.limitsOf(), now);
+  const accountName = (profile: number | null) => profile === null ? "" : labels[profile]
+    || (profile >= 100 ? t("limitServer") : profile ? t("profileNumber", { id: profile }) : t("localTemp"));
+  const clock = (until: number) => new Date(until).toLocaleString(lang, { hour: "2-digit", minute: "2-digit",
+    ...(new Date(until).toDateString() !== new Date(now).toDateString() && { month: "short", day: "numeric" }) });
   return <>
     <h3>{t("limits")}</h3>
     {labelsFailed && <p className="sub">{t("profileError")}</p>}
-    {localLimits.paused > 0 && <section className="set-group pv-overview">
-      <strong>{t("allProfiles")}</strong>
-      <div>{t("pausedRoutes", { count: localLimits.paused })}</div>
-      {localLimits.next && <p className="pv-muted">{t("nextResetAll", { route: routeName(localLimits.next.key), time: time(localLimits.next.until) })}</p>}
-      {localLimits.routes.map(route => <div key={route.key} className="pv-muted">
-        {routeName(route.key)}: {t("retryTime", { time: time(route.until) })}
-      </div>)}
-      <p className="pv-muted">{t("quotaUnknown")}</p>
-    </section>}
+    {limited.length > 0 && <>
+      <h4 className="prov-title">{t("limitTitle")}</h4>
+      <div className="set-group model-limits">{limited.map(({ model, routes, until }) => {
+        const all = !!ids.length && ids.every(i => routes.some(r => r.profile === i));
+        return <details key={model}>
+          <summary><span><b>{provider.models.find(m => m.id === model)?.name ?? model}</b>
+            <small>{t(all ? "limitAll" : "limitSome", { n: routes.length, of: Math.max(ids.length, routes.length) })}</small></span>
+            <span>{t("limitBack", { time: clock(until) })}</span></summary>
+          <ul>{routes.map(r => <li key={r.profile}><span>{accountName(r.profile)}</span><time>{clock(r.until)}</time></li>)}</ul>
+        </details>;
+      })}</div>
+      <p className="sub">{t("limitHint")}</p>
+    </>}
     {!!ids.length && <section className="set-group pv-overview">
       <Activity usage={provider.usage}/>
       <section className="account-bars">

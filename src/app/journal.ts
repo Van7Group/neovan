@@ -9,7 +9,7 @@ export type LineKind = Part | "route" | "cut" | Ending;
 export interface Line { at: number; kind: LineKind; text: string }
 export interface Journal { startedAt: number; lines: Line[] }
 
-const LINES = 500, TEXT = 200;
+const LINES = 2000, TEXT = 200;
 const NOTES: LineKind[] = ["route", "cut", "ok", "stopped", "limited", "stalled", "failed"];
 
 export const ending = (outcome: Outcome): Ending => outcome === "ok" ? "ok" : outcome === "cancelled" ? "stopped"
@@ -18,18 +18,32 @@ export const ending = (outcome: Outcome): Ending => outcome === "ok" ? "ok" : ou
 export function recorder(save: (journal: Journal) => void, now = Date.now) {
   const startedAt = now();
   const journal: Journal = { startedAt, lines: [{ at: 0, kind: "model", text: "" }] };
-  let part: { kind: Part; text: string } = { kind: "model", text: "" };
+  let part: { kind: Part; text: string; id?: string } = { kind: "model", text: "" };
+  // Actions can run at the same time. Each has one line, found here by its id.
+  const lineOf = new Map<string, Line>();
+  const clean = (text: string) => text.replace(/\s+/g, " ").trim().slice(0, TEXT);
   let waiting = 0, closed = false;
   const add = (kind: LineKind, text: string, last = false) => {
     if (closed || (journal.lines.length >= LINES && !last)) return;
-    journal.lines.push({ at: now() - startedAt, kind, text: text.replace(/\s+/g, " ").trim().slice(0, TEXT) });
+    journal.lines.push({ at: now() - startedAt, kind, text: clean(text) });
     save(journal);
   };
-  const phase = (kind: Part, text = "") => {
-    if (part.kind === kind && part.text === text) return;
-    part = { kind, text };
+  const show = () => {
+    const before = journal.lines.length;
+    add(part.kind, part.text);
+    if (part.id && journal.lines.length > before) lineOf.set(part.id, journal.lines[before]);
+  };
+  const phase = (kind: Part, text = "", id?: string) => {
+    if (part.kind === kind && part.text === text && part.id === id) return;
+    const line = part.id && id ? lineOf.get(id) : undefined;
+    part = { kind, text, id };
+    if (line && !closed) {
+      // The same action again, maybe with more known about it.
+      if (text && line.text !== clean(text)) { line.text = clean(text); save(journal); }
+      return;
+    }
     // The user is still being asked. The new part is shown once they have answered.
-    if (!waiting) add(kind, text);
+    if (!waiting) show();
   };
   return {
     phase,
@@ -37,19 +51,19 @@ export function recorder(save: (journal: Journal) => void, now = Date.now) {
     waitUser(text: string) {
       waiting++;
       add("you", text);
-      return () => { if (--waiting === 0) add(part.kind, part.text); };
+      return () => { if (--waiting === 0) show(); };
     },
     end(kind: Ending, text: string) { add(kind, text, true); closed = true; },
   };
 }
 
 export function rows(journal: Journal, now = Date.now()) {
-  const timed = journal.lines.map(line => !NOTES.includes(line.kind) || isEnding(line.kind));
-  return journal.lines.map((line, i) => {
-    if (NOTES.includes(line.kind)) return { ...line, took: 0 };
-    const next = journal.lines.findIndex((_, j) => j > i && timed[j]);
-    return { ...line, took: Math.max(0, (next < 0 ? now - journal.startedAt : journal.lines[next].at) - line.at) };
-  });
+  let next = now - journal.startedAt;
+  return [...journal.lines].reverse().map(line => {
+    const took = NOTES.includes(line.kind) ? 0 : Math.max(0, next - line.at);
+    if (!NOTES.includes(line.kind) || isEnding(line.kind)) next = line.at;
+    return { ...line, took };
+  }).reverse();
 }
 const isEnding = (kind: LineKind) => ["ok", "stopped", "limited", "stalled", "failed"].includes(kind);
 

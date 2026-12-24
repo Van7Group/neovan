@@ -1,5 +1,5 @@
 import { Fragment, memo, useEffect, useRef, useState } from "react";
-import { Clock, Check, Copy, FileText, GitFork, Globe, ListChecks, NotebookPen, ScanEye, Wrench, X, Pencil, Plug, Search, Terminal } from "lucide-react";
+import { Clock, Check, Copy, FileText, GitFork, Globe, ListChecks, NotebookPen, ScanEye, Shuffle, Wrench, X, Pencil, Plug, Search, Terminal } from "lucide-react";
 import type { Step } from "../../app/localOpenCode";
 import type { Block } from "../../types";
 import { useLang } from "../../app/i18n";
@@ -139,6 +139,7 @@ function MessageList({
                     instead of one heap collected at the very end. */}
                 {!!b.changes?.length && <ChangeList changes={b.changes} live={working && i === lastReply}
                   undo={onUndo && b.undo ? { undone: !!b.undone, disabled: undoBusy, run: () => onUndo(i) } : undefined} />}
+                {b.swap && <p className="reviewed"><Shuffle size={13} />{b.swap}</p>}
                 {b.review && <p className="reviewed"><ScanEye size={13} />{t("reviewedBy", { model: b.review })}</p>}
                 <Markdown text={b.text} />
                 {b.check && <details className={b.check.ok ? "check-result" : "check-result bad"}>

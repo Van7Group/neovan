@@ -40,7 +40,7 @@ export interface Touch {
 
 // What the agent is doing right now. The words around it are up to the interface.
 export type StepKind = "read" | "search" | "edit" | "run" | "fetch" | "web" | "use" | "busy" | "limit" | "check";
-export interface Step { kind: StepKind; text: string }
+export interface Step { kind: StepKind; text: string; id?: string }
 
 interface Project {
   root: string;
@@ -181,7 +181,7 @@ export async function localChat(id: string, history: ChatMessage[], display: (te
       return;
     }
     if ("step" in event) {
-      steps.set(event.step, describeStep(event));
+      steps.set(event.step, { ...describeStep(event), id: turn + event.step });
       showStep();
       return;
     }
