@@ -1,3 +1,4 @@
+import { readAway } from "./away.ts";
 import type { Block, ProjectItem } from "../types";
 import { MAX_JOBS, type Job, type Progress } from "./orchestrator.ts";
 import { readQuotes, type Quote } from "./quotes.ts";
@@ -49,8 +50,9 @@ export function restoreWorkspace(raw: string | null): Workspace {
         const blocks: Block[] = [];
         if (Array.isArray(messages)) for (const m of messages) {
           if (!m || (m.type !== "user" && m.type !== "assistant") || typeof m.text !== "string") continue;
-          if (m.type === "assistant" && m.text) {
-            blocks.push({ ...m, ...("changes" in m && { changes: readChanges(m.changes) }), ...("check" in m && { check: readCheckResult(m.check) }) });
+          const away = m.type === "assistant" ? readAway(m.away) : undefined;
+          if (m.type === "assistant" && (m.text || away)) {
+            blocks.push({ ...m, ...("away" in m && { away }), ...("changes" in m && { changes: readChanges(m.changes) }), ...("check" in m && { check: readCheckResult(m.check) }) });
           } else if (m.type === "user") {
             const refs = readQuotes(m.quotes);
             const images = readImages(m.images);

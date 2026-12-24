@@ -11,6 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python3 tests/remote_helper.py
+      - run: python3 tests/away_helper.py
       - run: sh -n src-tauri/src/remote.sh
   desktop:
     runs-on: windows-latest

@@ -195,6 +195,12 @@ fn guidance(root: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
     (rules.into_iter().collect(), skills.into_iter().filter(|p| p.is_dir() && inside(p)).collect())
 }
 
+// What the engine of a server may do when it works without this computer.
+pub fn remote_setup(build: bool, found: &Value, there: &str) -> (Value, Value) {
+    let permission = permissions(Some(build), false, &[]);
+    (remote_config(&permission, found, there), permission)
+}
+
 fn remote_config(permission: &Value, found: &Value, there: &str) -> Value {
     json!({"permission":permission,"agent":{"title":{"disable":true}},"websearch":{"provider":"exa"},
         "instructions":found[0],"skills":found[1],"plugins":[format!("{there}/neovan-context")]})

@@ -8,7 +8,7 @@ import { formatElapsed } from "./elapsed";
 const LABEL = {
   model: "journalModel", engine: "journalEngine", you: "journalYou", route: "journalRoute", cut: "journalCut",
   read: "stepRead", search: "stepSearch", edit: "stepEdit", run: "stepRun", fetch: "stepFetch", web: "stepWeb", use: "stepUse",
-  busy: "stepBusy", limit: "stepLimit", check: "stepVerify",
+  busy: "stepBusy", limit: "stepLimit", check: "stepVerify", away: "stepAway",
   ok: "journalOk", stopped: "journalStopped", limited: "journalLimited", stalled: "journalStalled", failed: "journalFailed",
 } as const satisfies Record<LineKind, string>;
 

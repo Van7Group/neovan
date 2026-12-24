@@ -39,7 +39,7 @@ export interface Touch {
 }
 
 // What the agent is doing right now. The words around it are up to the interface.
-export type StepKind = "read" | "search" | "edit" | "run" | "fetch" | "web" | "use" | "busy" | "limit" | "check";
+export type StepKind = "read" | "search" | "edit" | "run" | "fetch" | "web" | "use" | "busy" | "limit" | "check" | "away";
 export interface Step { kind: StepKind; text: string; id?: string }
 
 interface Project {
@@ -160,6 +160,14 @@ function preview(tool: Tool): Approval {
   return { kind: "write", label, text: JSON.stringify({ input, changes }, null, 2), native: true };
 }
 
+// Everything an engine session that has seen nothing yet needs to know.
+export function wholePrompt(history: ChatMessage[], notes: string) {
+  const turns = history.filter(m => m.role !== "system");
+  return notes + (turns.length > 1
+    ? "Continue the conversation. Answer the last user message.\n" + JSON.stringify(turns.map(({ role, content }) => ({ role, content })))
+    : turns[turns.length - 1].content);
+}
+
 export async function localChat(id: string, history: ChatMessage[], display: (text: string) => void,
   stopped: () => boolean, profile = 0, chat = "", project?: Project, worker?: number, progress?: OnStage,
   slot?: number): Promise<Outcome> {
@@ -252,10 +260,7 @@ export async function localChat(id: string, history: ChatMessage[], display: (te
     const stream = new Channel<Event>();
     stream.onmessage = event => { void handle(event).catch(() => stopLocal(worker, slot)); };
     const turns = history.filter(m => m.role !== "system");
-    const textOnly = turns.map(({ role, content }) => ({ role, content }));
-    const base = notes + (!previous && turns.length > 1
-      ? "Continue the conversation. Answer the last user message.\n" + JSON.stringify(textOnly)
-      : turns[turns.length - 1].content);
+    const base = previous ? turns[turns.length - 1].content : wholePrompt(history, notes);
     // Photos travel as ACP image blocks. The native side recognises this
     // prefix, strips it, and attaches the blocks to the prompt (opencode.rs).
     // A new engine session has not seen the pictures of earlier messages.

@@ -1,7 +1,7 @@
 # File access inside one granted folder of a server. The app sends this text over ssh and
 # nothing is installed. One JSON request per line, one JSON answer per line.
 # The rules are the same as in project.rs.
-import json, os, re, select, signal, stat, subprocess, sys, tempfile, time
+import fcntl, json, os, re, select, shutil, signal, stat, subprocess, sys, tempfile, time
 
 LIMIT = 128 * 1024
 SKIPPED = {"node_modules", "target", "dist", ".venv", "venv", "__pycache__"}
@@ -338,6 +338,69 @@ def act(root, action):
     raise Refused("Unknown action")
 
 
+def alive(path):
+    # A run holds the lock of its folder for as long as it lives.
+    try:
+        with open(path + "/lock") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return False
+    except FileNotFoundError:
+        return False
+    except BlockingIOError:
+        return True
+
+
+def away(root, ask):
+    # Tasks that go on without the user's computer, see away.py. Their records stay for two weeks.
+    top = os.path.expanduser("~/.neovan/runs")
+    if not re.fullmatch("[0-9a-f-]{36}", ask["run"]):
+        raise Refused("Unknown run")
+    path, op = top + "/" + ask["run"], ask["op"]
+    if op == "away_start":
+        os.makedirs(top, mode=0o700, exist_ok=True)
+        os.chmod(top, 0o700)
+        running = 0
+        for name in os.listdir(top):
+            old = top + "/" + name
+            if alive(old):
+                running += 1
+            elif time.time() - os.lstat(old).st_mtime > 14 * 86400:
+                shutil.rmtree(old, ignore_errors=True)
+        # The answer to the first request may have been lost on the way.
+        if os.path.isdir(path):
+            return True
+        if running >= 3:
+            raise Refused("away_busy")
+        os.mkdir(path, 0o700)
+        for name, text in (("job.json", json.dumps({**ask["job"], "root": root})), ("run.py", ask["runner"]), ("events.jsonl", "")):
+            with open(os.open(path + "/" + name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as file:
+                file.write(text)
+        with open(path + "/lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            subprocess.Popen([sys.executable, "-I", path + "/run.py", path], cwd="/", stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, start_new_session=True, pass_fds=[lock.fileno()])
+        return True
+    try:
+        with open(path + "/job.json", encoding="utf-8") as file:
+            mine = json.load(file)["root"] == root
+    except FileNotFoundError:
+        mine = False
+    if not mine:
+        raise Refused("away_gone")
+    if op == "away_stop":
+        open(path + "/stop", "w").close()
+        return True
+    # Whole lines only. Asked before reading, so the last words of a run are never missed.
+    living = alive(path)
+    with open(path + "/events.jsonl", "rb") as file:
+        file.seek(ask["from"])
+        data = file.read(1 << 19)
+        if b"\n" not in data:
+            data += file.readline(1 << 22)
+    data = data[:data.rfind(b"\n") + 1]
+    return {"lines": data.decode("utf-8", "replace"), "next": ask["from"] + len(data), "alive": living}
+
+
 def said(*args):
     # A short look with a tool of the server. None when it is missing, fails or takes long.
     try:
@@ -425,6 +488,8 @@ def answer(ask):
         raise Refused("Project directory changed")
     if op == "act":
         return act(root, ask["action"])
+    if op in ("away_start", "away_read", "away_stop"):
+        return away(root, ask)
     if op == "guidance":
         return guidance(root)
     raise Refused("Unknown request")

@@ -38,6 +38,8 @@ export type Block =
       check?: import("./app/check").CheckResult; review?: string;
       // Why another model answers instead of the chosen one, and its name.
       swap?: string; by?: string;
+      // The reply is still being written on a server, see app/away.ts.
+      away?: import("./app/away").Away;
       // Keys of the pictures of pages the agent opened.
       shots?: string[] }
   | { type: "tools"; segs: Seg[] }

@@ -258,10 +258,64 @@ pub fn inside(place: &Place, path: &str) -> bool {
 // The engine of the server, and the lines it must be given first.
 pub fn engine(place: &Place, id: &str, temp: &str, config: &Value, permission: &Value) -> Result<(Command, String), String> {
     let cmd = ssh(&place.host, &format!("sh -c {}", quoted(include_str!("remote.sh"))))?;
+    Ok((cmd, first(place, id, temp, config, permission)))
+}
+
+fn first(place: &Place, id: &str, temp: &str, config: &Value, permission: &Value) -> String {
     let hook = include_str!("context.mjs").replace('\r', "");
-    let first = [temp, &place.dir, id, &config.to_string(), &permission.to_string(), crate::opencode::HOOK_PACKAGE,
-        hook.trim_end_matches('\n'), temp].join("\n") + "\n";
-    Ok((cmd, first))
+    [temp, &place.dir, id, &config.to_string(), &permission.to_string(), crate::opencode::HOOK_PACKAGE,
+        hook.trim_end_matches('\n'), temp].join("\n") + "\n"
+}
+
+// A task that goes on without this computer, see away.py. The user allowed edits and commands for it.
+#[derive(serde::Deserialize)]
+pub struct Away { models: Vec<String>, held: BTreeMap<String, f64>, prompt: String, images: Vec<Picture>, build: bool, hours: u8 }
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Picture { media_type: String, data: String }
+
+impl Away {
+    // The server has no accounts of this computer, only the free models.
+    fn valid(&self) -> bool {
+        (1..=12).contains(&self.hours) && !self.prompt.trim().is_empty() && self.prompt.len() <= 2_000_000
+            && (1..=20).contains(&self.models.len()) && self.models.iter().all(|m| m.starts_with("opencode/"))
+            && self.images.len() <= 4 && self.images.iter().all(|i| i.media_type.starts_with("image/"))
+    }
+}
+
+fn away_request(place: &Place, id: &str, run: &str, there: &str, found: &Value, task: &Away) -> Value {
+    let (config, permission) = crate::opencode::remote_setup(task.build, found, there);
+    let images: Vec<_> = task.images.iter().map(|i| json!({"mimeType":i.media_type,"data":i.data})).collect();
+    json!({"op":"away_start","root":place.dir,"id":id,"run":run,"runner":include_str!("away.py").replace('\r', ""),"job":{
+        "models":task.models,"held":task.held,"prompt":task.prompt,"images":images,"build":task.build,"hours":task.hours,
+        "script":include_str!("remote.sh").replace('\r', ""),"first":first(place, id, there, &config, &permission)}})
+}
+
+#[tauri::command]
+pub async fn away_start(folders: tauri::State<'_, Folders>, root: String, run: String, task: Away) -> Result<(), String> {
+    let place = place(Path::new(&root)).ok_or("ssh_path")?;
+    let id = folders.granted(Path::new(&root))?;
+    if !task.valid() { return Err("Invalid task".into()); }
+    tauri::async_runtime::spawn_blocking(move || {
+        let found = guidance(&place, &id)?;
+        let name: String = run.chars().filter(char::is_ascii_alphanumeric).collect();
+        ask(&place.host, &away_request(&place, &id, &run, &format!("/tmp/neovan-{name}"), &found, &task)).map(|_| ())
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn away_read(folders: tauri::State<'_, Folders>, root: String, run: String, from: u64) -> Result<Value, String> {
+    let place = place(Path::new(&root)).ok_or("ssh_path")?;
+    let request = json!({"op":"away_read","root":place.dir,"id":folders.granted(Path::new(&root))?,"run":run,"from":from});
+    tauri::async_runtime::spawn_blocking(move || ask(&place.host, &request)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn away_stop(folders: tauri::State<'_, Folders>, root: String, run: String) -> Result<(), String> {
+    let place = place(Path::new(&root)).ok_or("ssh_path")?;
+    let request = json!({"op":"away_stop","root":place.dir,"id":folders.granted(Path::new(&root))?,"run":run});
+    tauri::async_runtime::spawn_blocking(move || ask(&place.host, &request).map(|_| ())).await.map_err(|e| e.to_string())?
 }
 
 pub fn listen(child: &mut Child) -> Said { Said::listen(child) }
@@ -363,6 +417,45 @@ mod tests {
         assert_eq!(failure(Some(44), ""), "ssh_engine");
         assert_eq!(failure(Some(45), ""), "ssh_folder");
         assert_eq!(failure(Some(127), "sh: python3: not found"), "ssh_python");
+    }
+
+    // NEOVAN_SERVER_TEST=ssh://host/empty-folder. NEOVAN_AWAY_MODEL may name another free model.
+    #[test]
+    #[ignore]
+    fn live_task_without_this_computer() {
+        let place = place(Path::new(&std::env::var("NEOVAN_SERVER_TEST").unwrap())).unwrap();
+        let id = identity(&place).unwrap();
+        let run = "00000000-0000-4000-8000-".to_owned() + &format!("{:012x}", std::process::id());
+        let model = std::env::var("NEOVAN_AWAY_MODEL").unwrap_or("opencode/muse-ember-1.1-free".into());
+        let task: Away = serde_json::from_value(json!({"models":[model],"held":{},"images":[],"build":true,"hours":1,
+            "prompt":"Create the file away.txt with the word ready, then run the command: cat away.txt"})).unwrap();
+        let found = guidance(&place, &id).unwrap();
+        let there = format!("/tmp/neovan-{}", run.replace('-', ""));
+        ask(&place.host, &away_request(&place, &id, &run, &there, &found, &task)).unwrap();
+        // The connection ends, the task does not.
+        LINKS.lock().unwrap().clear();
+        let until = Instant::now() + Duration::from_secs(240);
+        loop {
+            std::thread::sleep(Duration::from_secs(3));
+            let read = ask(&place.host, &json!({"op":"away_read","root":place.dir,"id":id,"run":run,"from":0})).unwrap();
+            if read["alive"] == false { println!("{}", read["lines"].as_str().unwrap()); break; }
+            assert!(Instant::now() < until, "{read}");
+        }
+        assert_eq!(act(&place, &id, &json!({"tool":"read","path":"away.txt"})).unwrap().unwrap().trim(), "ready");
+    }
+
+    #[test]
+    fn a_task_without_this_computer_takes_free_models_and_a_time_limit() {
+        let task = |model: &str, hours: u8| serde_json::from_value::<Away>(json!({"models":[model],"held":{model:1.5},"prompt":"x",
+            "images":[{"mediaType":"image/png","data":"AA"}],"build":true,"hours":hours})).unwrap();
+        assert!(task("opencode/a-free", 3).valid());
+        assert!(!task("openai/gpt", 3).valid() && !task("opencode/a-free", 0).valid() && !task("opencode/a-free", 13).valid());
+        let place = place(Path::new("ssh://web/srv/app")).unwrap();
+        let request = away_request(&place, "1:2", "run", "/tmp/neovan-a", &json!([[], []]), &task("opencode/a-free", 3));
+        assert_eq!(request["job"]["images"][0], json!({"mimeType":"image/png","data":"AA"}));
+        let first = request["job"]["first"].as_str().unwrap();
+        assert!(first.starts_with("/tmp/neovan-a\n/srv/app\n1:2\n{") && first.ends_with("\n/tmp/neovan-a\n"));
+        assert!(repeatable(&request), "the server starts a task once");
     }
 
     #[test]

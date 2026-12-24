@@ -1,7 +1,7 @@
 import { QuoteEditor } from "./Quotes";
 import type { Quote } from "../../app/quotes";
 import { type RefObject, useEffect, useRef, useState } from "react";
-import { ArrowUp, Check, ShieldCheck, ShieldAlert, FileText, ListPlus, Plus, Search, Square, X } from "lucide-react";
+import { ArrowUp, Check, ShieldCheck, ShieldAlert, FileText, ListPlus, MoonStar, Plus, Search, Square, X } from "lucide-react";
 import { Lightbox } from "./Lightbox";
 import { type AttachedFile, attachmentImages, attachmentPrompt, canReadAttachment, imageFile, isImageAttachment, readAttachments } from "../../app/attachments";
 import type { ImagePart } from "../../app/protocols";
@@ -60,6 +60,9 @@ interface ComposerProps {
   onCommands: () => void;
   access: PermissionMode;
   onAccessChange: (mode: PermissionMode) => void;
+  // Only for a project on a server: the next message goes on there without this computer.
+  away?: number;
+  onAway?: () => void;
   provider: Provider;
   busy: boolean;
   // This chat is generating: the send button becomes Stop for it, and a
@@ -88,7 +91,7 @@ export default function Composer({
   setDraft, suggestion,
   projectOpen, listFiles, onCommand, canUndo, custom, onCommands,
   access,
-  onAccessChange,
+  onAccessChange, away, onAway,
   provider,
   busy, working, answering, limitUntil, onStop, queued, onClearQueue, onRemoveQueued,
   openProviders,
@@ -423,6 +426,10 @@ export default function Composer({
               else toggle("model");
             }} />
             {!provider.local && variants.length > 1 && <PickButton label={variant} open={menu === "variant"} onClick={() => toggle("variant")} />}
+            {onAway && !busy && <button type="button" className="pick-btn away-toggle" aria-pressed={!!away} title={t("awayHint")} onClick={onAway}>
+              <MoonStar size={14} />
+              <span>{t("away")}{away ? ", " + t("awayHours", { n: away }) : ""}</span>
+            </button>}
             {showAccess && <button type="button" className="pick-btn access-toggle" data-mode={access}
               disabled={busy} aria-expanded={menu === "access"} onKeyDown={e => { if (e.key === "Escape") setMenu(null); }} title={modes[access][1]}
               onClick={() => toggle("access")}>

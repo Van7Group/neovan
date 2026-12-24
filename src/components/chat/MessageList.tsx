@@ -1,5 +1,5 @@
 import { Fragment, memo, useEffect, useRef, useState } from "react";
-import { Clock, Check, Copy, FileText, GitFork, Globe, ListChecks, NotebookPen, ScanEye, Shuffle, Wrench, X, Pencil, Plug, Search, Terminal } from "lucide-react";
+import { Clock, Check, Copy, FileText, GitFork, Globe, ListChecks, NotebookPen, ScanEye, Shuffle, Wrench, X, Pencil, Plug, Search, Terminal, CloudOff, MoonStar } from "lucide-react";
 import type { Step } from "../../app/localOpenCode";
 import type { Block } from "../../types";
 import { useLang } from "../../app/i18n";
@@ -31,8 +31,8 @@ function Bubble({ text, quotes, images, files }: { text: string; quotes?: Quote[
     {long && <button type="button" onClick={() => setOpen(!open)}>{t(open ? "showLess" : "showAll")}</button>}</div>;
 }
 
-const stepIcon = { read: FileText, search: Search, edit: Pencil, run: Terminal, fetch: Globe, web: Globe, use: Plug, busy: Clock, limit: Clock, check: ListChecks };
-const stepName = { read: "stepRead", search: "stepSearch", edit: "stepEdit", run: "stepRun", fetch: "stepFetch", web: "stepWeb", use: "stepUse", busy: "stepBusy", limit: "stepLimit", check: "stepVerify" } as const;
+const stepIcon = { read: FileText, search: Search, edit: Pencil, run: Terminal, fetch: Globe, web: Globe, use: Plug, busy: Clock, limit: Clock, check: ListChecks, away: CloudOff };
+const stepName = { read: "stepRead", search: "stepSearch", edit: "stepEdit", run: "stepRun", fetch: "stepFetch", web: "stepWeb", use: "stepUse", busy: "stepBusy", limit: "stepLimit", check: "stepVerify", away: "stepAway" } as const;
 
 function WorkingIndicator({startedAt, step}: {startedAt:number; step?: Step}) {
   const { t } = useLang();
@@ -140,6 +140,7 @@ function MessageList({
                     instead of one heap collected at the very end. */}
                 {!!b.changes?.length && <ChangeList changes={b.changes} live={working && i === lastReply}
                   undo={onUndo && b.undo ? { undone: !!b.undone, disabled: undoBusy, run: () => onUndo(i) } : undefined} />}
+                {b.away?.on && <p className="reviewed away-on"><MoonStar size={15} />{t("awayOn")}</p>}
                 {b.swap && <p className="reviewed swapped"><Shuffle size={15} />{b.swap}</p>}
                 {b.review && <p className="reviewed"><ScanEye size={13} />{t("reviewedBy", { model: b.review })}</p>}
                 <Markdown text={b.text} />

@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { isTauri } from "./updates";
-import { type EngineStage, forgetCursor, LEAD_SLOTS, localChat, type Step, stopLocal, SUGGESTION_SLOT } from "./localOpenCode";
+import { type EngineStage, forgetCursor, LEAD_SLOTS, localChat, type Step, stopLocal, SUGGESTION_SLOT, wholePrompt } from "./localOpenCode";
 import { runTeam, waitForLimit } from "./team";
 import { decideMode } from "./automode";
 import { type AppCommand, type CustomCommand, expand as expandWith, loadCommands } from "./commands";
@@ -47,11 +47,12 @@ import { reviewPrompt } from "./review";
 import { reviewerFor } from "./ratings";
 import { applyUndo, recorder } from "./undo";
 import type { Question } from "./questions";
-import { carrier, limitStep } from "./carry";
+import { carrier, limitStep, recentImages } from "./carry";
+import { type Away, AWAY_HOURS, type AwayPart, awayReply } from "./away";
 import type { Outcome } from "./providerStore";
 import { GitPanel } from "../components/chat/GitPanel";
 import { loadUndo, pruneUndo, saveUndo } from "./undoStore";
-import { keepJournal, pruneJournals } from "./journalStore";
+import { keepJournal, pruneJournals, saveJournal } from "./journalStore";
 import { keepShot, pruneShots } from "./shotStore";
 import { ending } from "./journal";
 import { forgotten, memoryText, readMemory } from "./memory";
@@ -89,6 +90,8 @@ interface Place {
   reviewer?: NonNullable<ReturnType<typeof useProvider>["selected"]>;
   // How many repairs after a failed check led here.
   repairs?: number;
+  // Hours the task may take on its server without this computer.
+  away?: number;
 }
 
 // What can be called with a slash: commands and skills of the project, and the user's own skills.
@@ -368,7 +371,9 @@ function Shell() {
   const viewed = agentView && chatRuns.find(run => run.id === agentView.run)?.jobs[agentView.index];
   const openAgent = useCallback((run: string, index: number) => setAgentView({ run, index }), []);
   const [workingSessions, setWorkingSessions] = useState<string[]>([]);
-  const working = workingSessions.length > 0;
+  // A chat that works on a server without this computer does not hold up updates or accounts.
+  const awayRuns = Object.entries(blocksBySession).flatMap(([sid, all]) => all.flatMap(b => b.type === "assistant" && b.away ? [{ sid, away: b.away }] : []));
+  const working = workingSessions.some(sid => !awayRuns.some(a => a.sid === sid));
   const provider = useProvider(working);
   const [stages, setStages] = useState<Record<string, EngineStage>>({});
   const [starts, setStarts] = useState<Record<string, number>>({});
@@ -494,7 +499,14 @@ function Shell() {
   const [fullFor, setFullFor] = useState("");
   const fullDialog = useRef<HTMLDialogElement>(null);
   useEffect(() => { if (fullFor) fullDialog.current?.showModal(); }, [fullFor]);
-  useEffect(() => { setFullFor(""); }, [activeSessionId]);
+  useEffect(() => { setFullFor(""); setAwayAsk(false); }, [activeSessionId]);
+  // Sending one message as a task that goes on without this computer. Asked and confirmed for each one.
+  const [awayAsk, setAwayAsk] = useState(false);
+  const [awayHours, setAwayHours] = useState(3);
+  const [awayNext, setAwayNext] = useState<Record<string, number>>({});
+  const awayDialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => { if (awayAsk) awayDialog.current?.showModal(); }, [awayAsk]);
+  const setAway = (hours?: number) => setAwayNext(prev => { const next = { ...prev }; if (hours) next[activeSessionId] = hours; else delete next[activeSessionId]; return next; });
   const askAccess = (mode: PermissionMode) => {
     if (mode === "autoaccept" && access !== mode && place(root)) setFullFor(activeSessionId);
     else chooseAccess(mode);
@@ -633,8 +645,91 @@ function Shell() {
     }
   };
 
+  // Tasks that go on at a server while this computer is off.
+  const blocksNow = useRef(blocksBySession);
+  blocksNow.current = blocksBySession;
+  const awayOf = (sid: string, run?: string) => {
+    const all = blocksNow.current[sid] ?? [];
+    for (let at = all.length - 1; at >= 0; at--) {
+      const block = all[at];
+      if (block.type === "assistant" && block.away && (!run || block.away.run === run)) return { at, away: block.away };
+    }
+  };
+  const modelName = useRef((id: string) => id);
+  modelName.current = id => plainName(provider.models.find(m => m.id === id)?.name ?? id);
+  const followed = useRef(new Set<string>());
+  const release = (sid: string) => {
+    setSteps(prev => { const next = { ...prev }; delete next[sid]; return next; });
+    workingRef.current.delete(sid);
+    setWorkingSessions(prev => prev.filter(id => id !== sid));
+  };
+  // Reads what the server wrote down until the task is over, also after a restart of the app.
+  const follow = async (sid: string, { run, root, at, hours, model }: Away) => {
+    if (followed.current.has(run)) return;
+    followed.current.add(run);
+    workingRef.current.add(sid);
+    setWorkingSessions(prev => prev.includes(sid) ? prev : [...prev, sid]);
+    setStarts(prev => ({ ...prev, [sid]: at }));
+    const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+    const clock = (until: number) => new Date(until).toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit" });
+    const patch = (change: Parameters<typeof patchReply>[2]) => { const now = awayOf(sid, run); if (now) patchReply(sid, now.at, change); };
+    const reply = awayReply(root, until => t("journalLimitUntil", { time: clock(until) }));
+    const finish = (note: string) => {
+      const text = [reply.state.text.trimEnd(), note].filter(Boolean).join("\n\n");
+      patch({ text: text || t("emptyResponse"), away: undefined });
+      callUser();
+    };
+    let from = 0, halted = false;
+    try {
+      while (true) {
+        const now = awayOf(sid, run);
+        if (!now) { void invoke("away_stop", { root, run }).catch(() => {}); return; }
+        let part: AwayPart;
+        try {
+          if (now.away.stop && !halted) { await invoke("away_stop", { root, run }); halted = true; }
+          part = await invoke<AwayPart>("away_read", { root, run, from });
+        } catch (error) {
+          if (error === "away_gone") { finish(t("awayGone")); return; }
+          // After a start of the app the access to the folder is not back yet.
+          const back = serverFailure(error) ? undefined : await invoke<boolean>("restore_project", { root }).catch(() => undefined);
+          if (back === false) { setFolderError(t("awayNoFolder")); return; }
+          if (!back) setSteps(prev => ({ ...prev, [sid]: { kind: "away", text: "" } }));
+          await pause(back ? 1000 : 15_000);
+          continue;
+        }
+        from = part.next;
+        const { text, model: answers, limits, step, wait, changes, files, end, journal } = reply.add(part.lines);
+        if (part.lines) {
+          const until = limits.get(model), other = answers && answers !== model;
+          patch({ text, changes, by: other ? modelName.current(answers) : undefined, swap: !other ? undefined
+            : until && until > Date.now() ? t("swapLimit", { model: modelName.current(answers), chosen: modelName.current(model), time: clock(until) })
+            : t("swapOther", { model: modelName.current(answers), chosen: modelName.current(model) }) });
+          if (journal) void saveJournal(run, sid, journal).catch(() => {});
+          if (part.lines.includes('"finished"')) setRevision(n => n + 1);
+          if (files.length) await saveUndo({ id: run, sid, at, files }).then(() => patch({ undo: run })).catch(() => {});
+        }
+        if (!now.away.on) { const newest = awayOf(sid, run); if (newest) patch({ away: { ...newest.away, on: true } }); }
+        const shown = step ?? (wait && wait > Date.now() ? limitStep(wait, lang) : undefined);
+        setSteps(prev => { const next = { ...prev }; if (shown) next[sid] = shown; else delete next[sid]; return next; });
+        if (end || (!part.alive && !part.lines)) {
+          finish(end === "ok" ? "" : end === "stopped" ? t("stoppedReply") : end === "time" ? t("awayTime", { hours }) : end === "limit" ? t("awayLimit")
+            : serverFailure(end) ? trouble(end) : end ? t("awayFailed") : t("awayCut"));
+          return;
+        }
+        await pause(part.lines.length > 100_000 ? 0 : 2000);
+      }
+    } finally {
+      followed.current.delete(run);
+      release(sid);
+    }
+  };
+  const awayKey = awayRuns.map(a => a.away.run).join(" ");
+  useEffect(() => { for (const { sid, away } of awayRuns) void follow(sid, away); }, [awayKey, granted]);
+
   // Stop only this chat: its flag, its queued permission questions, its native pools.
   const stopSession = (sid: string) => {
+    const gone = awayOf(sid);
+    if (gone) { patchReply(sid, gone.at, { away: { ...gone.away, stop: true } }); return; }
     stoppedSessions.current.add(sid);
     approval.dismiss(sid);
     const slot = leadSlots.current.get(sid);
@@ -652,7 +747,7 @@ function Shell() {
   const here: Place = { sid: activeSessionId, projectId: activeProjectId, root, connected, access, custom };
   // `where` is the open chat, or the chat of a scheduled task that nobody looks at.
   const send = (text: string, historyText?: string, resume?: TeamRun, images?: ImagePart[], queuedQuotes?: Quote[], where = here, files?: AttachedFile[]): boolean => {
-    const { sid, projectId, root, connected, access, custom, reviewer, repairs = 0 } = where;
+    const { sid, projectId, root, connected, access, custom, reviewer, repairs = 0, away } = where;
     const expand = (text: string) => expandWith(text, custom);
     if (workingRef.current.has(sid)) {
       if (resume) return false;
@@ -669,11 +764,12 @@ function Shell() {
     // No mode picker: the request itself decides plan-only, team, or plain chat.
     const command = expand(text);
     const decided = resume ? "team" : reviewer ? "plan" : repairs ? "chat" : command?.mode ?? decideMode(text);
+    if (away && !(host && provider.local)) return false;
     const agent = decided === "plan" ? "Plan" : "Build";
-    const coordinatedRun = !!root && provider.local && decided === "team";
+    const coordinatedRun = !!root && provider.local && decided === "team" && !away;
     if (coordinatedRun && teamRunning.current > 0) { setFolderError(t("teamBusy")); return false; }
     let slot: number | undefined;
-    if (provider.local) {
+    if (provider.local && !away) {
       const used = new Set(leadSlots.current.values());
       slot = Array.from({ length: LEAD_SLOTS }, (_, i) => i + 1).find(n => !used.has(n));
       if (slot === undefined) { setFolderError(t("slotsBusy")); return false; }
@@ -742,6 +838,36 @@ function Shell() {
         }),
       { role: "user", content: withQuotes(expand(historyText ?? text)?.text ?? historyText ?? text, quotes), ...(images?.length && { images }) },
     ];
+    if (away && root) {
+      const run = crypto.randomUUID(), model = provider.selected.id;
+      const task: Away = { run, root, at: Date.now(), hours: away, model };
+      followed.current.add(run);
+      setBlocksBySession(m => ({ ...m, [sid]: [...(m[sid] ?? []),
+        { type: "user", text, ...(quotes?.length && { quotes }), ...(images?.length && { images: images.map(imageDataUrl) }),
+          ...(files?.length && { files: files.map(f => f.name), attached: keepFiles(sid, files) }) },
+        { type: "assistant", text: "", journal: run, away: task }] }));
+      const held = Object.fromEntries([...provider.limitsOf()].filter(([key, until]) => key.startsWith(profile + ":") && until > Date.now())
+        .map(([key, until]) => [key.slice(key.indexOf(":") + 1), until / 1000]));
+      void (async () => {
+        try {
+          const notes = memoryText(await readMemory(path => invoke<string | null>("project_action", { root, action: { tool: "read", path } })), agent === "Build");
+          await invoke("away_start", { root, run, task: { models: [...new Set([model, ...spare])].slice(0, 8), held, prompt: wholePrompt(history, notes),
+            images: recentImages(history), build: agent === "Build", hours: away } });
+        } catch (error) {
+          // A lost connection says nothing about the start. Reading the task will tell.
+          if (error !== "ssh") {
+            followed.current.delete(run);
+            const now = awayOf(sid, run);
+            if (now) patchReply(sid, now.at, { text: error === "away_busy" ? t("awayBusy") : trouble(error), away: undefined, journal: undefined });
+            release(sid);
+            return;
+          }
+        }
+        followed.current.delete(run);
+        void follow(sid, awayOf(sid, run)?.away ?? task);
+      })();
+      return true;
+    }
     const priorChanges = resume ? (blocksBySession[sid]?.[resume.at!] as { changes?: FileChange[] } | undefined)?.changes ?? [] : [];
     const journalId = crypto.randomUUID(), work = keepJournal(journalId, sid);
     if (resume) setLastAssistantText(sid, "");
@@ -1438,6 +1564,8 @@ function Shell() {
                   canUndo={!!root && connected && !activeProject?.sessions.some(s => workingSessions.includes(s.id))}
                   access={access}
                   onAccessChange={askAccess}
+                  away={awayNext[activeSessionId]}
+                  onAway={root && place(root) && connected && provider.local ? () => { if (awayNext[activeSessionId]) setAway(); else setAwayAsk(true); } : undefined}
                   provider={provider}
                   busy={workingSessions.includes(activeSessionId) || restoring || updates.installing}
                   working={workingSessions.includes(activeSessionId)}
@@ -1451,8 +1579,9 @@ function Shell() {
                   startImages={branchImages.current.get(activeSessionId)}
                   startFiles={branchFiles.current.get(activeSessionId)}
                   onSend={(text, historyText, images, files) => {
-                    const sent = send(text, historyText, undefined, images, undefined, undefined, files);
-                    if (sent) { branchImages.current.delete(activeSessionId); branchFiles.current.delete(activeSessionId); }
+                    const hours = root && place(root) && provider.local && !workingSessions.includes(activeSessionId) ? awayNext[activeSessionId] : undefined;
+                    const sent = send(text, historyText, undefined, images, undefined, hours ? { ...here, away: hours } : undefined, files);
+                    if (sent) { setAway(); branchImages.current.delete(activeSessionId); branchFiles.current.delete(activeSessionId); }
                     return sent;
                   }}
                 />
@@ -1501,6 +1630,19 @@ function Shell() {
         <footer>
           <button className="set-btn" autoFocus onClick={() => setFullFor("")}>{t("cancel")}</button>
           <button className="set-btn danger" onClick={() => { chooseAccess("autoaccept", fullFor); setFullFor(""); }}>{t("fullServerYes")}</button>
+        </footer>
+      </dialog>}
+      {awayAsk && root && place(root) && <dialog className="remove-project" ref={awayDialog} aria-labelledby="away-title" onCancel={() => setAwayAsk(false)}>
+        <h3 id="away-title">{t("awayTitle", { host: place(root)!.host })}</h3>
+        <p>{t("awayText")}</p>
+        <p>{t("awayRisk")}</p>
+        <div className="away-hours" role="group" aria-label={t("awayMost")}>
+          <span>{t("awayMost")}</span>
+          {AWAY_HOURS.map(n => <button key={n} type="button" className="set-btn" aria-pressed={n === awayHours} onClick={() => setAwayHours(n)}>{t("awayHours", { n })}</button>)}
+        </div>
+        <footer>
+          <button className="set-btn" autoFocus onClick={() => setAwayAsk(false)}>{t("cancel")}</button>
+          <button className="set-btn primary" onClick={() => { setAway(awayHours); setAwayAsk(false); }}>{t("awayYes")}</button>
         </footer>
       </dialog>}
       {checked?.root && <CheckDialog key={checked.id} root={checked.root} check={checked.check} onClose={() => setCheckFor("")}

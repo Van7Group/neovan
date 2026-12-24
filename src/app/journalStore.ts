@@ -3,6 +3,7 @@ import { records, type Kept } from "./store";
 
 const store = records<Kept & { journal: Journal }>("neovan-journal", "replies", 300);
 export const pruneJournals = store.prune;
+export const saveJournal = (id: string, sid: string, journal: Journal) => store.save({ id, sid, at: journal.startedAt, journal });
 export const loadJournal = async (id: string) => readJournal((await store.load(id))?.journal);
 
 // Written once a second at most, so an answer cut off by closing the app keeps its journal too.

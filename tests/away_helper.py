@@ -1,0 +1,123 @@
+# Checks src-tauri/src/away.py with an engine that only pretends. Needs Linux: python3 tests/away_helper.py
+import json, os, stat, subprocess, sys, tempfile, time, uuid
+
+source = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../src-tauri/src/")
+text = {name: open(source + name, encoding="utf-8").read().replace("\r", "") for name in ("remote.py", "away.py", "remote.sh")}
+ENGINE = r'''#!/usr/bin/env python3
+import json, os, sys, time
+if "acp" not in sys.argv: sys.exit(0)
+model = ""
+def send(m): print(json.dumps({"jsonrpc": "2.0", **m}), flush=True)
+def update(**u): send({"method": "session/update", "params": {"sessionId": "s", "update": u}})
+def use(key, kind, given, **more):
+    tool = {"toolCallId": key, "kind": kind, "title": kind, "rawInput": given, **more}
+    update(sessionUpdate="tool_call_update", status="in_progress", **tool)
+    send({"id": 900, "method": "session/request_permission", "params": {"sessionId": "s", "toolCall": tool,
+        "options": [{"kind": "allow_once", "optionId": "yes"}, {"kind": "reject_once", "optionId": "no"}]}})
+    yes = json.loads(sys.stdin.readline())["result"]["outcome"]["optionId"] == "yes"
+    if yes and kind == "edit": open(os.path.join(os.getcwd(), given["path"]), "w", newline="").write("привет\r\n")
+    update(sessionUpdate="tool_call_update", status="completed" if yes else "failed", toolCallId=key)
+    return yes
+for line in sys.stdin:
+    m = json.loads(line); method = m.get("method"); result = {}
+    if method == "session/new":
+        result = {"sessionId": "s", "configOptions": [{"id": "model", "options": [{"value": "opencode/a-free"}, {"value": "opencode/b-free"}]}]}
+    if method == "session/set_config_option" and m["params"]["configId"] == "model": model = m["params"]["value"]
+    if method == "session/prompt":
+        prompt, cwd = m["params"]["prompt"][0]["text"], os.getcwd()
+        say = lambda t: update(sessionUpdate="agent_message_chunk", content={"type": "text", "text": t})
+        if "SLOW" in prompt:
+            say("Going."); time.sleep(60)
+        if model == "opencode/a-free":
+            say("Started.")
+            send({"id": m["id"], "error": {"code": -32603, "message": "x", "data": {"status": 429, "retryAfterMs": 60000}}}); continue
+        assert "cut off" in prompt and "Started." in prompt or "declined" in prompt
+        if "declined" not in prompt:
+            for path in ("/etc/neovan-test", cwd + "/../outside.txt"):
+                assert not use("bad", "edit", {"path": path}, content=[{"type": "diff", "path": path, "newText": "x"}])
+            send({"id": m["id"], "result": {"stopReason": "cancelled"}}); continue
+        new = cwd + "/new.txt"
+        open(cwd + "/old.txt", "w").write("a\r\n")
+        assert use("e", "edit", {"path": "new.txt"}, content=[{"type": "diff", "path": new, "oldText": None, "newText": "x"}])
+        assert use("e2", "edit", {"path": "old.txt"}, locations=[{"path": "old.txt"}])
+        assert use("r", "execute", {"command": "ls"})
+        say("Done."); result = {"stopReason": "end_turn"}
+    send({"id": m["id"], "result": result})
+'''
+with tempfile.TemporaryDirectory() as temp:
+    temp = os.path.realpath(temp)
+    root, tools = temp + "/project", temp + "/bin"
+    os.mkdir(root), os.mkdir(tools)
+    with open(tools + "/opencode", "w") as file: file.write(ENGINE)
+    os.chmod(tools + "/opencode", 0o755)
+    env = {**os.environ, "HOME": temp, "PATH": tools + ":" + os.environ["PATH"]}
+
+    def link():
+        boot = "import sys,json;exec(json.loads(sys.stdin.buffer.readline()))"
+        helper = subprocess.Popen([sys.executable, "-I", "-c", boot], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
+        helper.stdin.write((json.dumps(text["remote.py"]) + "\n").encode())
+        def ask(**request):
+            helper.stdin.write((json.dumps(request) + "\n").encode()); helper.stdin.flush()
+            return json.loads(helper.stdout.readline())
+        return helper, ask
+
+    helper, ask = link()
+    ident = ask(op="identity", root=root)["ok"]
+
+    def start(prompt, **more):
+        run, there = str(uuid.uuid4()), "/tmp/neovan-" + uuid.uuid4().hex
+        first = "\n".join([there, root, ident, "{}", "{}", "{}", "hook", there]) + "\n"
+        job = {"models": ["opencode/a-free", "opencode/b-free"], "prompt": prompt, "images": [], "build": True, "hours": 1, "script": text["remote.sh"], "first": first, **more}
+        request = dict(op="away_start", root=root, id=ident, run=run, runner=text["away.py"], job=job)
+        assert ask(**request) == {"ok": True}
+        # Asking twice does not start it twice.
+        assert ask(**request) == {"ok": True}
+        return run, there
+
+    def follow(run, seconds):
+        at, found, until = 0, [], time.monotonic() + seconds
+        while True:
+            part = ask(op="away_read", root=root, id=ident, run=run, **{"from": at})["ok"]
+            at = part["next"]
+            found += [json.loads(line) for line in part["lines"].splitlines()]
+            if not part["alive"]: return found
+            assert time.monotonic() < until, found
+            time.sleep(0.2)
+
+    # It goes on after the connection is gone.
+    run, there = start("Do it")
+    helper.stdin.close(); helper.wait(5)
+    helper, ask = link()
+    found = follow(run, 40)
+    assert found[-1]["end"] == "ok", found
+    assert [e["model"] for e in found if "model" in e] == ["opencode/a-free", "opencode/b-free"]
+    assert next(e for e in found if "cut" in e)["cut"] == "limit"
+    assert "".join(e.get("text", "") for e in found).split() == ["Started.", "Done."]
+    done = [e for e in found if "finished" in e]
+    assert [e["ok"] for e in done] == [False, False, True, True, True] and all("name" not in e for e in done[:2])
+    assert done[2]["files"] == [{"path": "new.txt", "before": None, "after": "привет\r\n"}]
+    assert done[3]["files"][0]["after"] == "привет\r\n" and done[3]["files"][0]["before"] and done[4]["name"] == "ls"
+    folder = temp + "/.neovan/runs/" + run
+    assert stat.S_IMODE(os.stat(folder).st_mode) == 0o700 and stat.S_IMODE(os.stat(folder + "/job.json").st_mode) == 0o600
+    assert not os.path.exists(there)
+
+    # Stop ends the engine too.
+    run, there = start("SLOW")
+    time.sleep(3)
+    assert ask(op="away_read", root=root, id=ident, run=run, **{"from": 0})["ok"]["alive"]
+    ask(op="away_stop", root=root, id=ident, run=run)
+    found = follow(run, 20)
+    assert found[-1]["end"] == "stopped" and any(e.get("text") == "Going." for e in found), found
+    assert not os.path.exists(there)
+    assert subprocess.run(["pgrep", "-f", tools + "/opencode"], stdout=subprocess.DEVNULL).returncode == 1
+
+    # Time is limited, runs of other folders and made up names are refused.
+    run, _ = start("SLOW", hours=0.0003)
+    assert follow(run, 20)[-1]["end"] == "time"
+    os.mkdir(temp + "/other")
+    other = ask(op="identity", root=temp + "/other")["ok"]
+    assert ask(op="away_read", root=temp + "/other", id=other, run=run, **{"from": 0})["error"] == "away_gone"
+    for bad in ("../x", "", str(uuid.uuid4())):
+        assert "error" in ask(op="away_stop", root=root, id=ident, run=bad)
+    helper.stdin.close(); helper.wait(5)
+print("ok")

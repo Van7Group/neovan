@@ -239,3 +239,12 @@
 .composer-row .pick-btn.instead { color:var(--warn); font-weight:600; background:color-mix(in srgb, var(--warn) 14%, transparent); }
 .pick-btn.instead .chev { color:inherit; }
 .pick-btn .pick-note { color:var(--warn); flex:none; }
+
+/* A task that goes on at the server without this computer */
+.reviewed.away-on { font-size:14px; line-height:1.45; }
+.away-toggle { flex:none; font-size:12px; margin-left:auto; }
+.away-toggle ~ .access-toggle { margin-left:0 !important; }
+.away-toggle[aria-pressed="true"] { color:var(--warn); font-weight:600; background:color-mix(in srgb, var(--warn) 14%, transparent); }
+.away-hours { display:flex; flex-wrap:wrap; align-items:center; gap:8px; font-size:13px; }
+.away-hours .set-btn[aria-pressed="true"] { border-color:var(--warn); color:var(--warn); }
+@media (max-width: 820px) { .away-toggle[aria-pressed="false"] span { display:none; } }

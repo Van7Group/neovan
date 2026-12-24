@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "test": "node --experimental-strip-types --test tests/protocols.test.ts tests/provider.test.mjs tests/providerError.test.mjs tests/localOpenCode.test.mjs tests/updates.test.mjs tests/sessions.test.ts tests/agent.test.ts tests/access.test.mjs tests/profileUsage.test.mjs tests/orchestrator.test.mjs tests/ratings.test.mjs tests/ui-copy.test.mjs tests/diff.test.mjs tests/providers.test.mjs tests/fallback.test.mjs tests/undo.test.mjs tests/commands.test.mjs tests/version.test.mjs tests/remote.test.mjs tests/schedule.test.mjs tests/skills.test.mjs tests/questions.test.mjs tests/git.test.mjs tests/carry.test.mjs tests/journal.test.mjs tests/memory.test.mjs tests/branch.test.mjs tests/check.test.mjs tests/review.test.mjs tests/site.test.mjs tests/health.test.mjs",
+    "test": "node --experimental-strip-types --test tests/protocols.test.ts tests/provider.test.mjs tests/providerError.test.mjs tests/localOpenCode.test.mjs tests/updates.test.mjs tests/sessions.test.ts tests/agent.test.ts tests/access.test.mjs tests/profileUsage.test.mjs tests/orchestrator.test.mjs tests/ratings.test.mjs tests/ui-copy.test.mjs tests/diff.test.mjs tests/providers.test.mjs tests/fallback.test.mjs tests/undo.test.mjs tests/commands.test.mjs tests/version.test.mjs tests/remote.test.mjs tests/schedule.test.mjs tests/skills.test.mjs tests/questions.test.mjs tests/git.test.mjs tests/carry.test.mjs tests/journal.test.mjs tests/memory.test.mjs tests/branch.test.mjs tests/check.test.mjs tests/review.test.mjs tests/site.test.mjs tests/health.test.mjs tests/away.test.mjs",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "tauri": "tauri"
