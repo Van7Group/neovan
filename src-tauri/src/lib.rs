@@ -6,6 +6,7 @@ mod ratings;
 mod profiles;
 mod providers;
 mod mcp;
+mod skills;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -20,6 +21,7 @@ pub fn run() {
             ratings::aa_leaderboard, ratings::aa_configured, ratings::aa_page, ratings::aa_key,
             providers::provider_ids, providers::provider_counts, providers::provider_key, providers::provider_advance_key,
             mcp::mcp_list, mcp::mcp_save, mcp::mcp_change, mcp::mcp_check,
+            skills::skills_list, skills::skills_add, skills::skills_change,
             opencode::stop_opencode, opencode::answer_opencode
         ])
         .plugin(tauri_plugin_updater::Builder::new().build())

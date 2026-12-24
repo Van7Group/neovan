@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useState, type MouseEvent as ReactMouseEvent } from "react";
-import { Archive, ArchiveRestore, ChevronRight, Pin, PinOff, Eraser, FolderOpen, MessageSquare, Palette, PencilLine, Plus, Search, Server, Settings as SettingsIcon, SquarePen, Trash2, X } from "lucide-react";
+import { Archive, ArchiveRestore, ChevronRight, Clock, Pin, PinOff, Eraser, FolderOpen, MessageSquare, Palette, PencilLine, Plus, Search, Server, Settings as SettingsIcon, SquarePen, Trash2, X } from "lucide-react";
 import type { ProjectIcon, ProjectItem } from "../../types";
 import { ProjectIconMenu, ProjectTile } from "../ui/controls";
 import { useLang } from "../../app/i18n";
@@ -21,6 +21,7 @@ interface SidebarProps {
   onNewSession: () => void;
   onOpenSession: (project: ProjectItem, sessionId: string) => void;
   onOpenSettings: () => void;
+  onOpenTasks: () => void;
   onProjectStyleChange: (projectId: string, icon: ProjectIcon, color: string) => void;
   onNewSessionInProject: (projectId: string) => void;
   onRemoveProject: (id: string) => void;
@@ -47,6 +48,7 @@ export default function Sidebar({
   onNewSession,
   onOpenSession,
   onOpenSettings,
+  onOpenTasks,
   onProjectStyleChange,
   onNewSessionInProject,
   onRemoveProject,
@@ -182,6 +184,10 @@ export default function Sidebar({
             {t("searchSessions")}
           </button>
         )}
+        <button type="button" onClick={onOpenTasks}>
+          <Clock size={16} />
+          {t("tasksNav")}
+        </button>
         <button type="button" onClick={onOpenSettings}>
           <SettingsIcon size={16} />
           {t("settings")}

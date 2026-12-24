@@ -14,7 +14,7 @@ const INIT = "Study this project and create AGENTS.md in its root, or improve th
   "Check every command and path against the project files.";
 
 // A command the project keeps in a file, in the format OpenCode and Claude Code share.
-export type CustomCommand = { name: string; description: string; body: string };
+export type CustomCommand = { name: string; description: string; body: string; skill?: "project" | "own" };
 export const COMMAND_FOLDERS = [".opencode/command", ".opencode/commands", ".claude/commands"];
 
 export function readCommand(file: string, text: string): CustomCommand | undefined {

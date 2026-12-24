@@ -26,6 +26,8 @@ import { limitedUntil, profileCandidates, rotationOrder, withCandidates } from "
 import { DEFAULT_THEME_ID, THEMES } from "../themes/themes";
 import { useUpdates } from "./useUpdates";
 import "./workspace.css";
+import { loadSkills, merged, personalCommands, type PersonalSkill } from "./skills";
+import { afterRun, due, oldChats, readTasks, taskAccess, type Task, TASKS_KEY } from "./schedule";
 import { removeProject, recordRun, removeQueued, restoreWorkspace, saveWorkspace, chatSearchText, SESSION_KEY, type TeamRun } from "./sessions";
 import { useProvider } from "./useProvider";
 import { withQuotes, type Quote } from "./quotes";
@@ -57,6 +59,35 @@ function cleanSuggestion(raw: string): string {
     .trim()
     .slice(0, 160)
     .trim();
+}
+
+// The chat a message goes to, with everything that depends on its project.
+interface Place {
+  sid: string;
+  projectId: string;
+  root?: string;
+  connected: boolean;
+  access: PermissionMode;
+  custom: CustomCommand[];
+}
+
+// What can be called with a slash: commands and skills of the project, and the user's own skills.
+async function loadCustom(root?: string): Promise<CustomCommand[]> {
+  // Every look at a server is a login of its own, so there they go one after another.
+  let last: Promise<unknown> = Promise.resolve();
+  const read = (action: { tool: "list" | "read"; path: string }) => {
+    const look = () => invoke<string | null>("project_action", { root, action });
+    if (!place(root)) return look();
+    const next = last.then(look, look);
+    last = next;
+    return next;
+  };
+  const [commands, skills, own] = await Promise.all([
+    root ? loadCommands(read).catch(() => []) : [],
+    root ? loadSkills(read).catch(() => []) : [],
+    isTauri() ? invoke<PersonalSkill[]>("skills_list").then(personalCommands).catch(() => []) : [],
+  ]);
+  return merged(commands, skills, own);
 }
 
 interface PaletteCommand {
@@ -435,7 +466,7 @@ function Shell() {
   const chooseAccess = (mode: PermissionMode, sid = activeSessionId) => {
     setProjects(ps => ps.map(p => !p.sessions.some(s => s.id === sid) ? p : { ...p,
       sessions: p.sessions.map(s => s.id !== sid ? s : { ...s,
-        permission: mode === "prompt" ? undefined : {scope: permissionScope, mode} })
+        permission: mode === "prompt" ? undefined : {scope: JSON.stringify([p.root, provider.local]), mode} })
     }));
   };
   // Full access on a server reaches everything there, so it is confirmed for every chat.
@@ -589,8 +620,11 @@ function Shell() {
   // "resume" continues the last run of this chat under the same request and reply.
   // A message sent while this chat is working waits in its queue and goes out
   // when the current reply ends (see the dequeue effect below).
-  const send = (text: string, historyText?: string, resume?: TeamRun, images?: ImagePart[], queuedQuotes?: Quote[]): boolean => {
-    const sid = activeSessionId;
+  const here: Place = { sid: activeSessionId, projectId: activeProjectId, root, connected, access, custom };
+  // `where` is the open chat, or the chat of a scheduled task that nobody looks at.
+  const send = (text: string, historyText?: string, resume?: TeamRun, images?: ImagePart[], queuedQuotes?: Quote[], where = here): boolean => {
+    const { sid, projectId, root, connected, access, custom } = where;
+    const expand = (text: string) => expandWith(text, custom);
     if (workingRef.current.has(sid)) {
       if (resume) return false;
       setQueued(prev => ({ ...prev, [sid]: [...(prev[sid] ?? []),
@@ -600,7 +634,7 @@ function Shell() {
     }
     if (updates.installing || !provider.selected?.ready) return false;
     if (restoring) return false;
-    if (root && !connected) { void (place(root) ? reconnect(activeProjectId, root) : pickFolder(activeProjectId)); return false; }
+    if (root && !connected) { void (place(root) ? reconnect(projectId, root) : pickFolder(projectId)); return false; }
     const host = place(root)?.host;
     if (host && provider.local && !freeModel(provider.selected.id)) { setFolderError(t("serverFreeOnly")); return false; }
     // No mode picker: the request itself decides plan-only, team, or plain chat.
@@ -618,7 +652,7 @@ function Shell() {
     stoppedSessions.current.delete(sid);
     clearSuggestion(sid);
     provider.store.stopChat(sid + ":suggestion");
-    if (!activeProjectId) createProject(t("chats"), sid);
+    if (!projectId) createProject(t("chats"), sid);
     // Name a new chat after its first request.
     const requestTitle = (command?.title ?? text).trim() || quoteDrafts[sid]?.find(q => q.comment.trim())?.comment.trim() || "";
     const title = requestTitle.split("\n")[0].replace(/^[#*\s]+/, "").slice(0, 60);
@@ -812,10 +846,84 @@ function Shell() {
       leadSlots.current.delete(sid);
       if (coordinated) { teamRunning.current = Math.max(0, teamRunning.current - 1); teamSessions.current.delete(sid); }
       if (!isStopped() && !queuedRef.current[sid]?.length) callUser();
-      if (suggestAfter && !isStopped()) suggestNext(sid, model, history, textSoFar);
+      if (suggestAfter && !isStopped() && where === here) suggestNext(sid, model, history, textSoFar);
     });
     return true;
   };
+
+  // Tasks on a schedule. Each run is a new chat in the background.
+  const [tasks, setTasks] = useState(() => readTasks(localStorage.getItem(TASKS_KEY)));
+  useEffect(() => {
+    try { localStorage.setItem(TASKS_KEY, JSON.stringify(tasks)); } catch { setSaveFailed(true); }
+  }, [tasks]);
+  const sendNow = useRef(send);
+  sendNow.current = send;
+  const starting = useRef(false);
+  const unreachable = useRef(new Map<string, number>());
+  // Without `slot` the user started it by hand. Resolves to a problem to show.
+  const startTask = async (task: Task, slot?: number): Promise<string | undefined> => {
+    // One place stays free, so a task never keeps the user from writing.
+    const places = LEAD_SLOTS - (slot === undefined ? 0 : 1);
+    if (starting.current || updates.installing || !provider.selected?.ready || teamRunning.current > 0 ||
+        (provider.local && leadSlots.current.size >= places) || task.runs.some(run => run.sid && workingRef.current.has(run.sid))) return t("taskBusy");
+    const project = projects.find(p => p.id === task.projectId);
+    if (!project) return t("taskNoProject");
+    const { root } = project;
+    const record = (run: { sid?: string; problem?: string }) =>
+      setTasks(all => all.map(old => old.id === task.id ? afterRun(old, { at: Date.now(), ...run }, slot) : old));
+    const fail = (problem: string) => { record({ problem }); return problem; };
+    starting.current = true;
+    try {
+      if (place(root) && provider.local && !freeModel(provider.selected.id)) return fail(t("serverFreeOnly"));
+      if (root) {
+        try {
+          if (!await invoke<boolean>("restore_project", { root })) return fail(t("taskNoFolder"));
+        } catch (e) {
+          // After sleep the network may still be on its way, so a planned run gets a second try.
+          const first = unreachable.current.get(task.id);
+          if (slot !== undefined && first === undefined) { unreachable.current.set(task.id, Date.now()); return trouble(e); }
+          return fail(trouble(e));
+        }
+        grantedNow.current = [...grantedNow.current.filter(path => path !== root), root];
+        setGranted(paths => paths.includes(root) ? paths : [...paths, root]);
+      }
+      const custom = await loadCustom(root);
+      unreachable.current.delete(task.id);
+      const sid = crypto.randomUUID(), access = taskAccess(task.access, root);
+      if (!sendNow.current(task.prompt, undefined, undefined, undefined, undefined,
+        { sid, projectId: task.projectId, root, connected: !!root, access, custom })) return t("taskBusy");
+      setProjects(ps => ps.map(p => p.id === task.projectId ? { ...p, sessions: [...p.sessions, { id: sid, title: task.title, letter: "T",
+        ...(access !== "prompt" && { permission: { scope: JSON.stringify([root, provider.local]), mode: access } }) }] } : p));
+      record({ sid });
+    } finally { starting.current = false; }
+  };
+  const checkTasks = () => {
+    const now = Date.now();
+    for (const task of tasks) {
+      const slot = due(task, now), failed = unreachable.current.get(task.id);
+      if (slot === undefined || (failed !== undefined && now - failed < 120_000) || !projects.some(p => p.id === task.projectId)) continue;
+      void startTask(task, slot);
+    }
+  };
+  const checkNow = useRef(checkTasks);
+  checkNow.current = checkTasks;
+  useEffect(() => {
+    const timer = setInterval(() => checkNow.current(), 15_000);
+    return () => clearInterval(timer);
+  }, []);
+  // Forget the chats of old runs, unless one is open, busy or was continued.
+  useEffect(() => {
+    const known = new Set(projects.flatMap(p => p.sessions.map(s => s.id)));
+    const old = new Set(tasks.flatMap(task => oldChats(task, sid =>
+      !known.has(sid) || sid === activeSessionId || workingRef.current.has(sid) || drafts[sid] ? Infinity : blocksBySession[sid]?.length ?? 0)));
+    if (!old.size) return;
+    forgetCursor(scope => old.has(String(scope[2])));
+    setRuns(prev => prev.filter(run => !old.has(run.sid)));
+    setBlocksBySession(prev => Object.fromEntries(Object.entries(prev).filter(([sid]) => !old.has(sid))));
+    setProjects(ps => ps.map(p => ({ ...p, sessions: p.sessions.filter(s => !old.has(s.id)) }))
+      .filter(p => p.root || p.sessions.length)
+      .map(p => p.sessions.length ? p : { ...p, sessions: [{ id: crypto.randomUUID(), title: t("newSession"), letter: "N" }] }));
+  }, [tasks]);
 
   const resumeRun = (id: string) => {
     const run = runs.find(r => r.id === id);
@@ -843,11 +951,18 @@ function Shell() {
     (await invoke<string | null>("project_action", { root, action: { tool: "files" } }) ?? "").split("\n").filter(Boolean), [root]);
 
   // Read again whenever the list opens, so an edited file works at once.
+  const customFor = useRef<string | undefined>(undefined);
   const refreshCommands = useCallback(() => {
-    if (!root || !connected) return setCustom([]);
-    void loadCommands(action => invoke<string | null>("project_action", { root, action })).then(setCustom, () => setCustom([]));
+    const from = connected ? root : undefined;
+    void loadCustom(from).then(found => { if (customFor.current === from) setCustom(found); });
   }, [root, connected]);
-  useEffect(refreshCommands, [refreshCommands]);
+  useEffect(() => {
+    customFor.current = connected ? root : undefined;
+    setCustom([]);
+    refreshCommands();
+  }, [refreshCommands]);
+
+  const refreshOpen = useCallback(() => { if (!place(root)) refreshCommands(); }, [root, refreshCommands]);
 
   const runCommand = (name: AppCommand) => {
     if (name === "new") return newSession();
@@ -1059,6 +1174,7 @@ function Shell() {
         onNewSession={newSession}
         onOpenSession={openSession}
         onOpenSettings={() => setSettingsPage("general")}
+        onOpenTasks={() => setSettingsPage("tasks")}
         onProjectStyleChange={changeProjectStyle}
         onNewSessionInProject={newSessionInProject}
         onAssignFolder={isTauri() ? pickFolder : undefined}
@@ -1141,7 +1257,7 @@ function Shell() {
                   projectOpen={!!root}
                   listFiles={root && connected ? listFiles : undefined}
                   onCommand={runCommand}
-                  custom={custom} onCommands={refreshCommands}
+                  custom={custom} onCommands={refreshOpen}
                   canUndo={!!root && connected && !activeProject?.sessions.some(s => workingSessions.includes(s.id))}
                   access={access}
                   onAccessChange={askAccess}
@@ -1227,6 +1343,12 @@ function Shell() {
           onMotionChange={setMotion}
           sidebarOn={sideOpen}
           onSidebarChange={setSideOpen}
+          skills={{ onChange: refreshCommands,
+            project: activeProject && root ? { name: activeProject.name, skills: custom.filter(c => c.skill === "project") } : undefined }}
+          tasks={{ tasks, working: workingSessions, onRun: startTask,
+            onSave: task => setTasks(all => all.some(old => old.id === task.id) ? all.map(old => old.id === task.id ? { ...task, runs: old.runs } : old) : [...all, task]),
+            onDelete: id => setTasks(all => all.filter(task => task.id !== id)),
+            onOpen: (project, sid) => { openSession(project, sid); setSettingsPage(null); } }}
           onClose={() => setSettingsPage(null)}
         />
       )}

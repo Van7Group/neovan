@@ -678,3 +678,10 @@ details[open] > summary > .lucide-chevron-right, .archive-row[aria-expanded=true
 .working-step { display: inline-flex; align-items: center; gap: 6px; min-width: 0; margin-left: 10px; color: var(--dim); } .working-step svg { flex: none; }
 .working-step code { min-width: 0; max-width: 46ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
 .mcp-form { display: grid; gap: 12px; margin-top: 14px; } .mcp-form label { display: grid; gap: 6px; font-size: 13px; } .mcp-form .key-input { width: 100%; } .mcp-form textarea { resize: vertical; padding-block: 8px; height: auto; } .mcp-actions { display: flex; gap: 8px; } .mcp-form > p { margin: 0; } .mcp-form + .set-note, .mcp-add + .set-note { margin: 12px 0 0; }
+.mcp-form select, .mcp-form input[type="time"], .mcp-form input[type="datetime-local"] { width: 100%; }
+.task-when { display: flex; flex-wrap: wrap; gap: 12px; } .task-when label { flex: 1 1 150px; }
+.task + .task { border-top: 1px solid var(--border); }
+.task-runs { padding: 0 16px 12px; font-size: 12.5px; color: var(--dim); } .task-runs summary { cursor: pointer; }
+.task-runs div { display: flex; gap: 14px; padding-top: 8px; overflow-wrap: anywhere; }
+.skill-origin { margin-left: 10px; font-size: 12px; font-weight: 400; color: var(--dim); }
+.skill-project { margin: 26px 0 10px; font-size: 13.5px; font-weight: 600; }

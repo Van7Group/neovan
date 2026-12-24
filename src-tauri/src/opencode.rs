@@ -123,13 +123,23 @@ fn in_remote_scope(path: &str, dir: &str, root: &Path, scope: &[PathBuf]) -> boo
     }))
 }
 
+fn edit_paths(tool: &Value) -> Vec<&str> {
+    ["locations", "content"].iter().flat_map(|field| tool[*field].as_array().into_iter().flatten())
+        .filter_map(|item| item["path"].as_str()).collect()
+}
+
+// Folders of skills outside the project are open for reading only.
+fn edits_skill(tool: &Value, root: &Path, dirs: &[PathBuf]) -> bool {
+    matches!(tool["kind"].as_str(), Some("edit" | "move" | "delete")) && edit_paths(tool).iter().any(|path| {
+        let mut probe = root.join(path);
+        while !probe.exists() && probe.pop() {}
+        let real = key(&dunce::canonicalize(&probe).unwrap_or(probe));
+        !real.starts_with(&key(root)) && dirs.iter().any(|dir| real.starts_with(&key(dir)))
+    })
+}
+
 fn edit_paths_in_scope(tool: &Value, root: &Path, scope: &[PathBuf]) -> bool {
-    let mut paths: Vec<&str> = Vec::new();
-    for field in ["locations", "content"] {
-        for item in tool[field].as_array().into_iter().flatten() {
-            if let Some(path) = item["path"].as_str() { paths.push(path); }
-        }
-    }
+    let paths = edit_paths(tool);
     let place = crate::remote::place(root);
     !paths.is_empty() && paths.iter().all(|p| match &place {
         Some(place) => in_remote_scope(p, &place.dir, root, scope) && crate::remote::inside(place, p),
@@ -334,6 +344,8 @@ struct Lease {
     keys: Vec<(String, String)>,
     // MCP servers the user added, as the engine takes them.
     servers: Vec<Value>,
+    // The user's own skills, for the lead of a project on this computer.
+    skills: crate::skills::Allowed,
     // What a server folder was when the user gave access to it.
     folder: String,
 }
@@ -416,7 +428,7 @@ impl Local {
             claims[me] = keys;
             (Arc::clone(&self.2), me)
         });
-        Ok(Lease { pool: Arc::clone(pool), epoch, claim, keys: Vec::new(), servers: Vec::new(), folder: String::new() })
+        Ok(Lease { pool: Arc::clone(pool), epoch, claim, keys: Vec::new(), servers: Vec::new(), skills: Default::default(), folder: String::new() })
     }
 
     pub fn stop(&self) {
@@ -547,6 +559,7 @@ pub async fn local_opencode(
         // Keys and MCP servers of this computer never go to a server.
         if !remote { lease.keys = crate::providers::keys(&app); }
         if !remote && !lease.pool.explore && project.as_ref().is_some_and(|p| p.build) { lease.servers = crate::mcp::servers(&app); }
+        if !remote && !lease.pool.explore && project.is_some() { lease.skills = crate::skills::allowed(&app); }
         let lease = lease;
         lease.request(profile, project, model, prompt, parent, turn, |chunk| {
             if !lease.current() { return false; }
@@ -597,6 +610,8 @@ struct Process {
     providers: Vec<String>,
     // MCP servers go to the engine over its input: files and the environment are visible to agents.
     servers: Vec<Value>,
+    // Folders of the user's own skills the agent may read.
+    skills: Vec<PathBuf>,
     // Key files exist only until OpenCode has read them, before any agent can run.
     secrets: Mutex<Vec<PathBuf>>,
     _temp: tempfile::TempDir,
@@ -861,7 +876,8 @@ impl Engine {
             .env("OPENCODE_DISABLE_AUTOUPDATE", "1");
         // No inherited API keys. Pass only what the Windows toolchain needs.
         let shell = system.join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-        let permission = permissions(project.as_ref().map(|p| p.build), lease.pool.explore, &server_names(&lease.servers));
+        let mut permission = permissions(project.as_ref().map(|p| p.build), lease.pool.explore, &server_names(&lease.servers));
+        if project.is_some() && !lease.pool.explore { crate::skills::permit(&mut permission, &lease.skills); }
         // NeoVan names chats itself. OpenCode would ask a paid model of the provider for a title.
         let (provider, secrets) = provider_config(root, &lease.keys).map_err(|_| "temp")?;
         let mut config = json!({"permission":permission,"shell":shell,"provider":provider,
@@ -869,7 +885,8 @@ impl Engine {
             // Works without a key. The engine picks no search service by itself.
             "websearch":{"provider":"exa"}});
         if let Some(folder) = &project {
-            let (rules, skills) = guidance(&folder.root);
+            let (rules, mut skills) = guidance(&folder.root);
+            skills.extend(lease.skills.folders.iter().cloned());
             config["instructions"] = json!(rules);
             config["skills"] = json!(skills);
             if let Ok(plugin) = context_plugin(root) {
@@ -962,7 +979,7 @@ impl Engine {
         let process = Arc::new(Process {
             child, input: Mutex::new(input), routes, seq: AtomicU64::new(0), pid, work, _temp: temp,
             providers: lease.keys.iter().map(|(id, _)| id.clone()).collect(), secrets: Mutex::new(secrets),
-            servers: lease.servers.clone(),
+            servers: lease.servers.clone(), skills: lease.skills.dirs.clone(),
         });
         // Stop may have raced with cmd.spawn before the child was registered.
         if !lease.current() { return Err("closed".into()); }
@@ -1065,7 +1082,8 @@ impl Engine {
                 let started = Instant::now();
                 let ours = method == "session/prompt"
                     && params["sessionId"].as_str() == self.session.as_deref();
-                let fits = ours && self.project.as_ref().is_some_and(|p| permitted(tool, p, &server_names(&self.process.servers)));
+                let fits = ours && self.project.as_ref().is_some_and(|p| permitted(tool, p, &server_names(&self.process.servers))
+                    && !edits_skill(tool, &p.root, &self.process.skills));
                 let allowed = fits && once.is_some() && emit(json!({"ask":tool}));
                 deadline += started.elapsed();
                 if ours {
@@ -1523,6 +1541,27 @@ mod tests {
         assert_eq!(guidance(&root), (vec![root.join("CLAUDE.md")], vec![root.join(".claude").join("skills")]));
         fs::write(root.join("AGENTS.md"), "x").unwrap();
         assert_eq!(guidance(&root).0, [root.join("AGENTS.md")]);
+    }
+
+    #[test]
+    fn files_of_a_skill_are_never_edited() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(dir.path()).unwrap();
+        let (root, skill) = (base.join("project"), base.join("skills").join("one"));
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&skill).unwrap();
+        let edit = |path: &str| json!({"kind":"edit","locations":[{"path":path}]});
+        let full = |path: PathBuf| path.to_string_lossy().into_owned();
+        let dirs = [skill.clone()];
+        for path in [full(skill.join("SKILL.md")), full(skill.join("new").join("a.md")), "../skills/one/a.md".into()] {
+            assert!(edits_skill(&edit(&path), &root, &dirs), "{path}");
+        }
+        for path in [full(root.join("a.md")), "new/a.md".into(), full(base.join("skills").join("other.md"))] {
+            assert!(!edits_skill(&edit(&path), &root, &dirs), "{path}");
+        }
+        // A skill opened as the project itself is edited as usual, and reading is always fine.
+        assert!(!edits_skill(&edit("SKILL.md"), &skill, &dirs));
+        assert!(!edits_skill(&json!({"kind":"read","locations":[{"path":full(skill.join("SKILL.md"))}]}), &root, &dirs));
     }
 
     #[test]

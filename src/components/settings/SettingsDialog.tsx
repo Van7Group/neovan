@@ -2,23 +2,26 @@ import { ProjectForm } from "../layout/Sidebar";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   Check, Monitor, Moon, Sun, Search,
-  Cpu,
+  Clock, Cpu,
   ChartColumn,
   FolderGit2,
   Info,
   Keyboard,
   Palette,
-  Plug, Blocks,
+  Plug, Blocks, Sparkles,
   SlidersHorizontal, Trash2,
   X,
   type LucideIcon,
 } from "lucide-react";
 import { useLang, type Lang } from "../../app/i18n";
 import { THEMES } from "../../themes/themes";
+import type { CustomCommand } from "../../app/commands";
 import type { ProjectItem } from "../../types";
 import { APP_VERSION, type UpdateCheck } from "../../app/updates";
 import type { Provider } from "../../app/useProvider";
 import { McpPage } from "./McpPage";
+import { SkillsPage } from "./SkillsPage";
+import { TasksPage, type TasksPageProps } from "./TasksPage";
 import { KeysPage, ModelsPage, LimitsPage } from "./ProviderPages";
 
 export type PageId =
@@ -29,6 +32,8 @@ export type PageId =
   | "limits"
   | "models"
   | "mcp"
+  | "skills"
+  | "tasks"
   | "projects"
   | "about";
 
@@ -78,6 +83,8 @@ interface SettingsDialogProps {
   onMotionChange: (v: boolean) => void;
   sidebarOn: boolean;
   onSidebarChange: (v: boolean) => void;
+  skills: { project?: { name: string; skills: CustomCommand[] }; onChange: () => void };
+  tasks: Omit<TasksPageProps, "projects">;
   onClose: () => void;
 }
 
@@ -100,6 +107,8 @@ export default function SettingsDialog({
   onMotionChange,
   sidebarOn,
   onSidebarChange,
+  skills,
+  tasks,
   onClose,
 }: SettingsDialogProps) {
   const { t, lang, setLang } = useLang();
@@ -143,6 +152,8 @@ export default function SettingsDialog({
         { id: "limits", label: t("limits"), icon: ChartColumn },
         { id: "models", label: t("modelsPage"), icon: Cpu },
         { id: "mcp", label: t("mcpPage"), icon: Blocks },
+        { id: "skills", label: t("skillsPage"), icon: Sparkles },
+        { id: "tasks", label: t("tasksNav"), icon: Clock },
         { id: "projects", label: t("projectsPage"), icon: FolderGit2 },
       ],
     },
@@ -340,6 +351,9 @@ export default function SettingsDialog({
               )}
 
               {page === "mcp" && <McpPage busy={provider.working} />}
+
+              {page === "skills" && <SkillsPage {...skills} busy={provider.working} />}
+              {page === "tasks" && <TasksPage {...tasks} projects={projects} />}
 
               {page === "projects" && (
                 <>

@@ -189,7 +189,7 @@ pub(crate) fn allowed(name: &str) -> bool {
         && !n.starts_with(".env") && !n.ends_with(".pem") && !n.ends_with(".key")
 }
 
-fn linked(meta: &fs::Metadata) -> bool {
+pub(crate) fn linked(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
