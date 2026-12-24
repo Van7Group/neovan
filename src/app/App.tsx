@@ -33,6 +33,8 @@ import type { ChatMessage } from "./protocols";
 import type { Block, ProjectIcon, ProjectItem } from "../types";
 import { LanguageProvider, newTitles, useLang } from "./i18n";
 import { changeLog, type FileChange, relative } from "./diff";
+import { freeModel, hostProfile, place, serverFailure, serverProblem } from "./remote";
+import { ServerDialog } from "../components/project/ServerDialog";
 import { applyUndo, recorder } from "./undo";
 import { loadUndo, pruneUndo, saveUndo } from "./undoStore";
 
@@ -234,7 +236,22 @@ function Shell() {
     setGranted(paths => paths.filter(path => path !== root));
     if (isTauri()) void invoke("forget_project", { root }).catch(e => setFolderError(String(e)));
   };
-  const pickFolder = async (target?: string) => {
+  const trouble = (e: unknown) => { const known = serverProblem(e); return known ? t(known) : String(e); };
+  // Choosing a folder on a server. The target is the project that gets it, if there is one.
+  const [server, setServer] = useState<{ target?: string; start?: string }>();
+  const reconnect = async (target: string, root: string) => {
+    if (picking.current) return;
+    picking.current = true;
+    setFolderError("");
+    try {
+      if (await invoke<boolean>("restore_project", { root })) {
+        setGranted(paths => paths.includes(root) ? paths : [...paths, root]);
+        setRevision(n => n + 1);
+      } else setServer({ target, start: root });
+    } catch (e) { setFolderError(trouble(e)); }
+    finally { picking.current = false; }
+  };
+  const pickFolder = async (target?: string, picked?: string) => {
     if (picking.current) return;
     const busyProject = target ? projects.find(p => p.id === target) : undefined;
     if (busyProject?.sessions.some(s => workingRef.current.has(s.id))) {
@@ -245,7 +262,7 @@ function Shell() {
     picking.current = true;
     setFolderError("");
     try {
-      const root = await invoke<string | null>("pick_project");
+      const root = picked ?? await invoke<string | null>("pick_project");
       if (!root) return;
       const project = projects.find(p => p.root === root);
       if (target) {
@@ -273,7 +290,7 @@ function Shell() {
       setGranted(paths => paths.includes(root) ? paths : [...paths, root]);
       setPanelOpen(true);
       setRevision(n => n + 1);
-    } catch (e) { setSettingsPage(null); setFolderError(String(e)); }
+    } catch (e) { setSettingsPage(null); setFolderError(trouble(e)); }
     finally { picking.current = false; }
   };
   const setDraft = (value: string) => {
@@ -404,7 +421,7 @@ function Shell() {
     void invoke<boolean>("restore_project", {root}).then(ok => {
       if (active && ok === true) setGranted(paths => paths.includes(root) ? paths : [...paths,root]);
     }).catch(e => {
-      if (active) setFolderError(String(e));
+      if (active) setFolderError(trouble(e));
     }).finally(() => {
       if (active) setCheckedRoot(root);
     });
@@ -420,6 +437,15 @@ function Shell() {
       sessions: p.sessions.map(s => s.id !== sid ? s : { ...s,
         permission: mode === "prompt" ? undefined : {scope: permissionScope, mode} })
     }));
+  };
+  // Full access on a server reaches everything there, so it is confirmed for every chat.
+  const [fullFor, setFullFor] = useState("");
+  const fullDialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => { if (fullFor) fullDialog.current?.showModal(); }, [fullFor]);
+  useEffect(() => { setFullFor(""); }, [activeSessionId]);
+  const askAccess = (mode: PermissionMode) => {
+    if (mode === "autoaccept" && access !== mode && place(root)) setFullFor(activeSessionId);
+    else chooseAccess(mode);
   };
   // A run keeps the access it started with, even while another chat is open.
   const grantedNow = useRef(granted);
@@ -574,7 +600,9 @@ function Shell() {
     }
     if (updates.installing || !provider.selected?.ready) return false;
     if (restoring) return false;
-    if (root && !connected) { void pickFolder(activeProjectId); return false; }
+    if (root && !connected) { void (place(root) ? reconnect(activeProjectId, root) : pickFolder(activeProjectId)); return false; }
+    const host = place(root)?.host;
+    if (host && provider.local && !freeModel(provider.selected.id)) { setFolderError(t("serverFreeOnly")); return false; }
     // No mode picker: the request itself decides plan-only, team, or plain chat.
     const command = expand(text);
     const decided = resume ? "team" : command?.mode ?? decideMode(text);
@@ -611,6 +639,14 @@ function Shell() {
       lead: provider.teamChoice.lead ? teamCrew.lead : provider.selected ?? teamCrew.lead,
       worker: teamCrew.worker,
     } : undefined;
+    if (host && crew && provider.selected) {
+      if (!freeModel(crew.lead.id)) crew.lead = provider.selected;
+      if (!freeModel(crew.worker.id)) crew.worker = provider.selected;
+    }
+    // Accounts stay on this computer. A server has one address with limits of its own.
+    const profile = host ? hostProfile(host) : provider.profile;
+    const profiles = host ? [profile] : provider.profiles;
+    const spare = host ? provider.spare.filter(freeModel) : provider.spare;
     const quotes = resume ? undefined : queuedQuotes ?? quoteDrafts[sid];
     const earlier = resume ? (blocksBySession[sid] ?? []).slice(0, resume.at! - 1) : blocksBySession[sid] ?? [];
     const history: ChatMessage[] = [
@@ -658,7 +694,8 @@ function Shell() {
       return key && sid + " " + key;
     };
     const remembered = (action: Approval) => chatGrants.current.has(grantKey(action) ?? "");
-    const lasting = (action: Approval) => action.kind !== "web" && action.kind !== "mcp" ? always(action)
+    const lasting = (action: Approval) => host && action.kind === "run" ? undefined
+      : action.kind !== "web" && action.kind !== "mcp" ? always(action)
       : grantKey(action) ? () => { chatGrants.current.add(grantKey(action)!); } : undefined;
     const always = (action: Approval) => () => {
       mode = action.kind === "run" ? "autoaccept" : "edits";
@@ -680,7 +717,7 @@ function Shell() {
       files => {
         if (!files.length) return;
         void saveUndo({ id: undoId, sid, at: Date.now(), files }).then(() => patchReply(sid, replyAt, { undo: undoId, undone: false })).catch(() => {});
-      }) : undefined;
+      }, !!host) : undefined;
     const touch = root && copies ? {
       before: (paths: string[]) => copies.before(paths.map(path => relative(root, path))),
       after: (paths: string[]) => copies.after(paths.map(path => relative(root, path))),
@@ -688,7 +725,7 @@ function Shell() {
     let step = 0;
     const request = (onText: (value: string) => void) =>
       provider.local ? withCandidates(
-        profileCandidates([model.id, ...provider.spare], rotationOrder(provider.profile, provider.profiles)),
+        profileCandidates([model.id, ...spare], rotationOrder(profile, profiles)),
         provider.limitsOf(), isStopped,
         ({ model: candidateModel, profile }) => localChat(candidateModel, history, onText, isStopped, profile, sid, root ? {
           root, mode: agent,
@@ -719,7 +756,7 @@ function Shell() {
     if (coordinated) { teamRunning.current++; teamSessions.current.add(sid); }
     const run = coordinated ? resume ? { id: resume.id, sid, at: resume.at, startedAt: resume.startedAt, title: resume.title } : { id: crypto.randomUUID(), sid, at: (blocksBySession[sid]?.length ?? 0) + 1, startedAt: Date.now(), title: requestTitle.slice(0, 100) } : null;
     const task = coordinated ? runTeam({
-      root, model: model.id, workerModel: crew?.worker.id ?? model.id, spare: provider.spare, limits: provider.limitsOf(), resume: resume?.jobs, profile: provider.profile, profiles: provider.profiles, history, display,
+      root, model: model.id, workerModel: crew?.worker.id ?? model.id, spare, limits: provider.limitsOf(), resume: resume?.jobs, profile, profiles, history, display,
       slot, record: (attemptProfile, attemptModel, outcome) => provider.recordLocal(attemptModel, outcome, attemptProfile),
       stopped: isStopped,
       progress: state => { if (run) setRuns(prev => recordRun(prev, { ...run, ...state })); },
@@ -728,7 +765,7 @@ function Shell() {
       changes: files => setChanges(sid, [...priorChanges.filter(old => !files.some(f => f.path === old.path)), ...files]),
       dismiss: () => approval.dismiss(sid), refresh: () => setRevision(n => n + 1), touch, step: onStep,
     }) : root && !provider.local ? runAgent({
-      history, request, display, build: agent === "Build", lang,
+      root, history, request, display, build: agent === "Build", lang,
       rules: () => projectRules(path => invoke<string | null>("project_action", { root, action: { tool: "read", path } })),
       stopped: isStopped,
       wait: outcome => waitForLimit(outcome, isStopped),
@@ -759,6 +796,7 @@ function Shell() {
           }) + (crew ? " " + t("teamLimit") : "")
           : provider.local && result === 429 ? t("profileRateLimit") + (crew ? " " + t("teamLimit") : "")
           : result === "engineTimeout" || result === "engineDisconnected" ? t(result) + " " + t("checkBeforeRetry")
+          : serverFailure(result) ? trouble(result)
           : result === "unavailable" && provider.local ? t("localReplyError")
           : result === "localError" ? t("localReplyError")
           : result === 403 ? t("deniedModel")
@@ -980,7 +1018,7 @@ function Shell() {
       }
       if ((!e.ctrlKey && !e.metaKey) || e.isComposing || e.defaultPrevented) return;
       const k = e.key.toLowerCase();
-      if (removal.current?.open || settingsPage || approval.pending.current) return;
+      if (document.querySelector("dialog[open]") || settingsPage || approval.pending.current) return;
       if (k === "p" || e.code === "KeyP") {
         e.preventDefault();
         setPaletteOpen((v) => !v);
@@ -1016,6 +1054,7 @@ function Shell() {
         onArchive={archiveSession}
         onPin={id => setProjects(ps => ps.map(p => p.id === id ? {...p, pinned: !p.pinned} : p))}
         onPickFolder={isTauri() ? () => pickFolder() : undefined}
+        onPickServer={isTauri() ? () => { setSettingsPage(null); setServer({}); } : undefined}
         onCreateProject={createProject}
         onNewSession={newSession}
         onOpenSession={openSession}
@@ -1055,8 +1094,8 @@ function Shell() {
               {root && <div className="folder-status">
                 <span className="project-path" title={root}>{root}</span>
                 {restoring && <small role="status">{t("checking")}</small>}
-                {!connected && !restoring && <button className="set-btn" onClick={() => pickFolder(activeProjectId)}>
-                  {t("reopenFolder")}
+                {!connected && !restoring && <button className="set-btn" onClick={() => place(root) ? reconnect(activeProjectId, root) : pickFolder(activeProjectId)}>
+                  {t(place(root) ? "reconnect" : "reopenFolder")}
                 </button>}
                 {connected && <button className="set-btn" onClick={() => setPanelOpen(v => !v)}>
                   {t("filesLabel")}
@@ -1105,7 +1144,7 @@ function Shell() {
                   custom={custom} onCommands={refreshCommands}
                   canUndo={!!root && connected && !activeProject?.sessions.some(s => workingSessions.includes(s.id))}
                   access={access}
-                  onAccessChange={chooseAccess}
+                  onAccessChange={askAccess}
                   provider={provider}
                   busy={workingSessions.includes(activeSessionId) || restoring || updates.installing}
                   working={workingSessions.includes(activeSessionId)}
@@ -1131,7 +1170,7 @@ function Shell() {
                 </div>
                 {lastChanges && <ChangeList changes={lastChanges} />}
                 {root && connected && <FileBrowser key={root} root={root} revision={revision} changes={lastChanges} />}
-                {!connected && !restoring && isTauri() && <button className="set-btn panel-folder" onClick={() => pickFolder(activeProjectId || undefined)}>
+                {!connected && !restoring && isTauri() && !place(root) && <button className="set-btn panel-folder" onClick={() => pickFolder(activeProjectId || undefined)}>
                   {activeProject && !root ? t("assignFolder") : t("openFolder")}
                 </button>}
               </aside>
@@ -1148,6 +1187,17 @@ function Shell() {
         <footer>
           <button className="set-btn" autoFocus onClick={() => setRemoveId("")}>{t("cancel")}</button>
           {!blocked && <button className="set-btn danger" onClick={confirmRemoval}>{t("removeProject")}</button>}
+        </footer>
+      </dialog>}
+      {server && <ServerDialog start={server.start} onClose={() => setServer(undefined)}
+        onPick={picked => { setServer(undefined); void pickFolder(server.target, picked); }} />}
+      {fullFor && root && place(root) && <dialog className="remove-project" ref={fullDialog} aria-labelledby="full-title"
+        onCancel={() => setFullFor("")}>
+        <h3 id="full-title">{t("fullServerTitle", { host: place(root)!.host })}</h3>
+        <p>{t("fullServerText")}</p>
+        <footer>
+          <button className="set-btn" autoFocus onClick={() => setFullFor("")}>{t("cancel")}</button>
+          <button className="set-btn danger" onClick={() => { chooseAccess("autoaccept", fullFor); setFullFor(""); }}>{t("fullServerYes")}</button>
         </footer>
       </dialog>}
       {approval.dialog}

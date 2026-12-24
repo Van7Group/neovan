@@ -1,6 +1,7 @@
 import type { ChatMessage } from "./protocols";
 import type { Outcome } from "./providerStore";
 import type { Lang } from "./i18n";
+import { place } from "./remote.ts";
 
 // Service messages the agent shows the user, in every interface language, so uk
 // and ro users do not fall back to English (the dictionary cannot reach here).
@@ -34,6 +35,7 @@ export interface Approval {
   before?: string | null;
 }
 interface Options {
+  root?: string;
   history: ChatMessage[];
   build: boolean;
   lang: Lang;
@@ -56,7 +58,7 @@ export async function projectRules(read: (path: string) => Promise<string | null
   return "";
 }
 
-function instruction(build: boolean) {
+export function tools(build: boolean, root?: string) {
   return [
     "You have tools for the current project. Use them for project tasks. Never invent results.",
     "To call a tool reply ONLY with a single JSON object, without markdown. Use relative paths.",
@@ -65,7 +67,7 @@ function instruction(build: boolean) {
     build ? [
       'Create or replace a UTF-8 file: {"tool":"write","path":"file.txt","content":"full text"}',
       'Replace one unique substring: {"tool":"edit","path":"file.txt","find":"exact text","replace":"new text"}',
-      'Run a noninteractive Windows PowerShell command: {"tool":"run","command":"git status"}',
+      `Run a noninteractive ${place(root) ? "Linux shell" : "Windows PowerShell"} command: {"tool":"run","command":"git status"}`,
       "Read existing files before changing them. Each change and command requires user approval.",
     ].join("\n") : "Read only. You may list, read and search files only.",
     "If a tool fails, read the error and try another way. Keep working until the task is finished.",
@@ -93,7 +95,7 @@ function parseAction(text: string): Action | null {
 }
 
 export async function runAgent(o: Options): Promise<Outcome> {
-  o.history[0].content += "\n" + instruction(o.build) + (o.rules ? await o.rules() : "");
+  o.history[0].content += "\n" + tools(o.build, o.root) + (o.rules ? await o.rules() : "");
   const log: string[] = [];
   const show = (text: string) => o.display([...log, text].join("\n"));
   const stop = () => {
@@ -133,7 +135,7 @@ export async function runAgent(o: Options): Promise<Outcome> {
       return "ok";
     }
     nudged = false;
-    const label = action.tool === "run" ? "PowerShell"
+    const label = action.tool === "run" ? place(o.root) ? "Shell" : "PowerShell"
       : action.tool === "search" ? "search: " + action.query : action.tool + ": " + action.path;
     show(label + "…");
     let output: string;

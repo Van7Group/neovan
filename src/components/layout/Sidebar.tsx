@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useState, type MouseEvent as ReactMouseEvent } from "react";
-import { Archive, ArchiveRestore, ChevronRight, Pin, PinOff, Eraser, FolderOpen, MessageSquare, Palette, PencilLine, Plus, Search, Settings as SettingsIcon, SquarePen, Trash2, X } from "lucide-react";
+import { Archive, ArchiveRestore, ChevronRight, Pin, PinOff, Eraser, FolderOpen, MessageSquare, Palette, PencilLine, Plus, Search, Server, Settings as SettingsIcon, SquarePen, Trash2, X } from "lucide-react";
 import type { ProjectIcon, ProjectItem } from "../../types";
 import { ProjectIconMenu, ProjectTile } from "../ui/controls";
 import { useLang } from "../../app/i18n";
@@ -16,6 +16,7 @@ interface SidebarProps {
   onAssignFolder?: (id: string) => void;
   onPin: (id: string) => void;
   onPickFolder?: () => void;
+  onPickServer?: () => void;
   onCreateProject: (name: string) => void;
   onNewSession: () => void;
   onOpenSession: (project: ProjectItem, sessionId: string) => void;
@@ -41,7 +42,7 @@ export default function Sidebar({
   projects,
   activeSessionId,
   runs, agentView, onOpenAgent, onArchive,
-  onPin, onAssignFolder, onPickFolder,
+  onPin, onAssignFolder, onPickFolder, onPickServer,
   onCreateProject,
   onNewSession,
   onOpenSession,
@@ -155,6 +156,9 @@ export default function Sidebar({
         </button>
         {onPickFolder && <button type="button" className="open-folder" onClick={onPickFolder}>
           <FolderOpen size={16} />{t("openFolder")}
+        </button>}
+        {onPickServer && <button type="button" onClick={onPickServer}>
+          <Server size={16} />{t("openServer")}
         </button>}
         {searchOpen ? (
           <div className="side-search">

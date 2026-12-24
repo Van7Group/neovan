@@ -16,7 +16,9 @@ type Act = (action: UndoAction) => Promise<string | null>;
 export type UndoResult = { ok: true } | { ok: false; conflicts?: string[]; error?: string };
 
 export function recorder(read: (path: string) => Promise<string | null>,
-  saved: Snapshot[] | Promise<Snapshot[]> = [], changed?: (files: Snapshot[]) => void) {
+  saved: Snapshot[] | Promise<Snapshot[]> = [], changed?: (files: Snapshot[]) => void, exact = false) {
+  // Windows treats A.txt and a.txt as one file, a server does not.
+  const id = (path: string) => exact ? path : path.toLowerCase();
   const files = new Map<string, Snapshot>();
   // Approved edits whose end was not seen yet (Stop can cut them off).
   const open = new Map<string, string>();
@@ -26,12 +28,12 @@ export function recorder(read: (path: string) => Promise<string | null>,
   const list = () => [...files.values()].filter(f => f.blocked || f.before !== f.after).map(f => ({ ...f }));
   // One disk operation at a time, in the order the edits happened.
   let queue: Promise<void> = Promise.resolve(saved)
-    .then(all => { for (const f of all) files.set(f.path.toLowerCase(), { ...f }); }).catch(() => {});
+    .then(all => { for (const f of all) files.set(id(f.path), { ...f }); }).catch(() => {});
   const run = (job: () => Promise<void>) => queue = queue.then(job).catch(() => {});
   const finish = async (paths: string[]) => {
     for (const path of paths) {
-      const file = files.get(path.toLowerCase());
-      open.delete(path.toLowerCase());
+      const file = files.get(id(path));
+      open.delete(id(path));
       if (!file) continue;
       const text = await look(path);
       if (text === undefined) file.blocked = true; else file.after = text;
@@ -42,7 +44,7 @@ export function recorder(read: (path: string) => Promise<string | null>,
     files: list,
     before: (paths: string[]) => run(async () => {
       for (const path of paths) {
-        const key = path.toLowerCase(), old = files.get(key), text = await look(path);
+        const key = id(path), old = files.get(key), text = await look(path);
         if (!old) files.set(key, { path, before: text ?? null, after: text ?? null, ...(text === undefined && { blocked: true }) });
         else if (text === undefined || text !== old.after) old.blocked = true;
         open.set(key, path);

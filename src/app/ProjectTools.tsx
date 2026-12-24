@@ -4,6 +4,7 @@ import { Search, ArrowLeft, FileText, Folder, RefreshCw } from "lucide-react";
 import type { Approval } from "./agent";
 import { useLang } from "./i18n";
 import { diffFile, type FileChange } from "./diff";
+import { place, serverProblem } from "./remote";
 import { Counts, DiffView } from "../components/chat/Changes";
 
 type Queued = { resolve: (allow: boolean) => void; owner?: string;
@@ -70,7 +71,7 @@ export function useApproval() {
       <div className="project-path">{prompt.root}</div>
       <strong>{prompt.label}</strong>
       {prompt.native && <p>{prompt.model}. {t("nativeNote")}</p>}
-      {prompt.kind === "run" && <p>{t("shellNote")}</p>}
+      {prompt.kind === "run" && <p>{place(prompt.root) ? t("serverShellNote", { host: place(prompt.root)!.host }) : t("shellNote")}</p>}
       {prompt.kind === "web" && <p>{t("webNote")}</p>}
       {prompt.kind === "mcp" && <p>{t("mcpNote")}</p>}
       {prompt.kind === "share" && <p>{prompt.model}, {t("privateNote")}</p>}
@@ -107,7 +108,7 @@ export const FileBrowser = memo(function FileBrowser({ root, revision, changes =
     const action = { tool: file ? "read" : "list", path: path + file || "." };
     invoke<string | null>("project_action", { root, action })
       .then(text => { if (active) setContent(text ?? ""); })
-      .catch(e => { if (active) setError(String(e)); });
+      .catch(e => { const known = serverProblem(e); if (active) setError(known ? t(known) : String(e)); });
     return () => { active = false; };
   }, [root, path, file, refresh, revision]);
   const sorted = useMemo(() => {

@@ -1,4 +1,5 @@
 import type { Approval } from "./agent";
+import { place } from "./remote.ts";
 
 // OpenCode TUI permission modes (packages/tui/src/context/permission.tsx, fcee50d)
 // plus a middle option for project edits with manual shell approval.
@@ -42,11 +43,12 @@ export function chatGrant(action: Approval): string | undefined {
 // The user chose the project folder, so ordinary reads inside it need no dialog, as in OpenCode.
 export function automatic(mode: PermissionMode, agent: string, action: Approval, root?: string) {
   const full = mode === "autoaccept" && agent === "Build";
+  // On a server every command asks: it runs as the ssh user, next to other projects.
   switch (action.kind) {
     case "read": return full || !sensitive(action);
     case "share": return full || (action.source === "file" && !sensitive(action));
     case "write": return full || (mode === "edits" && agent === "Build");
-    case "run": return full || (agent === "Build" && onlyLooks(action, root));
+    case "run": return full || (agent === "Build" && !place(root) && onlyLooks(action, root));
     // A query or an address leaves this computer, and a server tool may change anything.
     case "web": case "mcp": return full;
     default: return false;

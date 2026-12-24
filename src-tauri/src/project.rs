@@ -1,4 +1,5 @@
-use serde::Deserialize;
+use crate::remote;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     fs,
@@ -18,6 +19,7 @@ pub struct Folders {
 }
 
 fn identity(root: &Path) -> Result<String, String> {
+    if let Some(place) = remote::place(root) { return remote::identity(&place); }
     if !root.is_absolute() || root.parent().is_none() || !root.is_dir()
         || dunce::canonicalize(root).ok().as_deref() != Some(root)
         || linked(&fs::symlink_metadata(root).map_err(|e| e.to_string())?)
@@ -87,18 +89,36 @@ impl Folders {
     }
 
     fn restore(&self, file: &Path, root: &Path) -> Result<bool, String> {
+        let read = || -> Result<Option<String>, String> { Ok(load(file)?.remove(root)) };
+        let saved = {
+            let _lock = self.storage.lock().map_err(|_| "busy")?;
+            let Some(saved) = read()? else { return Ok(false) };
+            saved
+        };
+        // Asking a server takes time and must not hold up other folders.
+        match identity(root) {
+            Ok(now) if now == saved => {}
+            // An unreachable server is not a lost folder.
+            Err(error) if remote::place(root).is_some() && error != remote::CHANGED => return Err(error),
+            _ => return Ok(false),
+        }
         let _lock = self.storage.lock().map_err(|_| "busy")?;
-        let Some(saved) = load(file)?.remove(root) else { return Ok(false) };
-        if identity(root).ok().as_ref() != Some(&saved) { return Ok(false); }
+        if read()?.as_ref() != Some(&saved) { return Ok(false); }
         self.active.lock().map_err(|_| "busy")?.insert(root.to_owned(), saved);
         Ok(true)
     }
 
-    pub fn granted(&self, path: &Path) -> Result<(), String> {
+    // Returns what the folder was when access was given. For a server folder the server itself
+    // compares it with every request, so this does not wait for the network.
+    pub fn granted(&self, path: &Path) -> Result<String, String> {
         let saved = self.active.lock().map_err(|_| "busy")?.get(path).cloned()
             .ok_or("Reopen this folder to grant access")?;
-        if identity(path)? != saved { return Err("Project directory changed".into()); }
-        Ok(())
+        if remote::place(path).is_none() && identity(path)? != saved { return Err(remote::CHANGED.into()); }
+        Ok(saved)
+    }
+
+    pub fn grant(&self, app: &tauri::AppHandle, root: &Path, id: String) -> Result<(), String> {
+        self.update(&database(app)?, root, Some(id))
     }
 }
 
@@ -130,7 +150,7 @@ pub async fn pick_project(app: tauri::AppHandle, folders: tauri::State<'_, Folde
     Ok(Some(name))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(tag = "tool", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Action {
     List { path: String },
@@ -149,9 +169,11 @@ pub async fn project_action(
     folders: tauri::State<'_, Folders>, root: String, action: Action,
 ) -> Result<Option<String>, String> {
     let root = PathBuf::from(root);
-    folders.granted(&root)?;
-    tauri::async_runtime::spawn_blocking(move || perform(&root, action).map_err(|e| e.to_string()))
-        .await.map_err(|e| e.to_string())?
+    let id = folders.granted(&root)?;
+    tauri::async_runtime::spawn_blocking(move || match remote::place(&root) {
+        Some(place) => remote::act(&place, &id, &action),
+        None => perform(&root, action).map_err(|e| e.to_string()),
+    }).await.map_err(|e| e.to_string())?
 }
 
 const LIMIT: usize = 128 * 1024;
@@ -418,6 +440,22 @@ mod tests {
         assert!(!Folders::default().restore(&file, &root).unwrap());
         fs::write(&file, "invalid").unwrap();
         assert!(Folders::default().restore(&file, &root).is_err());
+    }
+
+    #[test]
+    fn a_server_folder_needs_a_grant_and_is_never_taken_for_a_local_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("folders.json");
+        let root = Path::new("ssh://no-such-server-in-settings/srv/a");
+        let folders = Folders::default();
+        assert!(folders.granted(root).is_err());
+        folders.update(&file, root, Some("1:2".into())).unwrap();
+        assert_eq!(folders.granted(root).unwrap(), "1:2");
+        assert_eq!(Folders::default().restore(&file, root).unwrap_err(), "ssh_host", "unreachable is not lost");
+        assert!(perform(root, Action::List { path: ".".into() }).is_err());
+        let sent = serde_json::to_value(Action::Write { path: "a".into(), before: None, content: "b".into() }).unwrap();
+        assert_eq!(sent, serde_json::json!({"tool":"write","path":"a","before":null,"content":"b"}));
+        assert_eq!(serde_json::to_value(Action::Files {}).unwrap(), serde_json::json!({"tool":"files"}));
     }
 
     #[test]

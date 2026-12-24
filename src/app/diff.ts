@@ -1,3 +1,5 @@
+import { place } from "./remote.ts";
+
 // Compact line diffs for display. Files are compared before and after a whole turn.
 export type FileChange = { path: string; added: number; removed: number; lines: string[]; cut?: boolean };
 
@@ -52,6 +54,8 @@ export function diffFile(path: string, before: string, after: string): FileChang
 }
 
 export function relative(root: string, path: string) {
+  const server = place(root);
+  if (server) return path.startsWith(server.dir + "/") ? path.slice(server.dir.length + 1) : path;
   const clean = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "");
   const base = clean(root) + "/", full = clean(path);
   return full.toLowerCase().startsWith(base.toLowerCase()) ? full.slice(base.length) : full;
@@ -61,7 +65,7 @@ export function relative(root: string, path: string) {
 export function changeLog(root: string) {
   const files = new Map<string, { path: string; before: string; after: string }>();
   return (path: string, before: string, after: string): FileChange[] => {
-    const name = relative(root, path), key = name.toLowerCase();
+    const name = relative(root, path), key = place(root) ? name : name.toLowerCase();
     files.set(key, { path: name, before: files.get(key)?.before ?? before, after });
     return [...files.values()].slice(0, 50).map(f => diffFile(f.path, f.before, f.after)).filter(c => c.added || c.removed);
   };

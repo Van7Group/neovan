@@ -3,6 +3,7 @@ import type { ChatMessage } from "./protocols";
 import type { Outcome } from "./providerStore";
 import type { chatModels } from "./provider";
 import type { Approval } from "./agent";
+import { serverFailure } from "./remote.ts";
 
 // An explicit disconnect wins. Never substitute an account for a missing saved one.
 export function startupProfile(ids: number[], saved: number, preference: string | null, direct: boolean) {
@@ -239,6 +240,8 @@ export async function localChat(id: string, history: ChatMessage[], display: (te
     return "ok";
   } catch (error) {
     if (stopped() || error === "denied") return "cancelled";
+    // The server could not be used at all. Another model or profile would fail the same way.
+    if (serverFailure(error)) return error;
     // Nothing reached the user and no approved tool ran yet: this exact prompt
     // has not started anywhere, so another profile may safely take it over.
     const progressed = !!text || tools.size > 0 || approved > 0;

@@ -112,6 +112,17 @@ fn in_scope(path: &str, root: &Path, scope: &[PathBuf]) -> bool {
     dunce::canonicalize(probe).is_ok_and(|real| key(&real).starts_with(&key(root)))
 }
 
+// The same for a server folder. Its names differ by case, and only the server knows its links.
+fn in_remote_scope(path: &str, dir: &str, root: &Path, scope: &[PathBuf]) -> bool {
+    let Some(rel) = path.strip_prefix(dir).and_then(|r| r.strip_prefix('/')) else { return false };
+    let parts: Vec<&str> = rel.split('/').collect();
+    if parts.iter().any(|p| matches!(*p, "" | "." | "..")) { return false; }
+    scope.iter().any(|entry| entry.strip_prefix(root).is_ok_and(|entry| {
+        let entry: Vec<_> = entry.components().map(|c| c.as_os_str().to_string_lossy()).collect();
+        !entry.is_empty() && entry.len() <= parts.len() && entry.iter().zip(&parts).all(|(a, b)| a == b)
+    }))
+}
+
 fn edit_paths_in_scope(tool: &Value, root: &Path, scope: &[PathBuf]) -> bool {
     let mut paths: Vec<&str> = Vec::new();
     for field in ["locations", "content"] {
@@ -119,7 +130,11 @@ fn edit_paths_in_scope(tool: &Value, root: &Path, scope: &[PathBuf]) -> bool {
             if let Some(path) = item["path"].as_str() { paths.push(path); }
         }
     }
-    !paths.is_empty() && paths.iter().all(|p| in_scope(p, root, scope))
+    let place = crate::remote::place(root);
+    !paths.is_empty() && paths.iter().all(|p| match &place {
+        Some(place) => in_remote_scope(p, &place.dir, root, scope) && crate::remote::inside(place, p),
+        None => in_scope(p, root, scope),
+    })
 }
 
 // "server_tool" belongs to a server the user added. Server names have no underscore.
@@ -165,6 +180,11 @@ fn guidance(root: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
         else { Some(root.join("CLAUDE.md")).filter(|p| p.is_file() && inside(p)).or(Some(agents).filter(|p| fs::symlink_metadata(p).is_err())) };
     let skills = [".claude", ".agents", ".opencode"].map(|dir| root.join(dir).join("skills"));
     (rules.into_iter().collect(), skills.into_iter().filter(|p| p.is_dir() && inside(p)).collect())
+}
+
+fn remote_config(permission: &Value, found: &Value, there: &str) -> Value {
+    json!({"permission":permission,"agent":{"title":{"disable":true}},"websearch":{"provider":"exa"},
+        "instructions":found[0],"skills":found[1],"plugins":[format!("{there}/neovan-context")]})
 }
 
 // Tools the engine may offer. `build` is None without a project. OpenCode ends the whole
@@ -314,6 +334,8 @@ struct Lease {
     keys: Vec<(String, String)>,
     // MCP servers the user added, as the engine takes them.
     servers: Vec<Value>,
+    // What a server folder was when the user gave access to it.
+    folder: String,
 }
 
 impl Drop for Lease {
@@ -394,7 +416,7 @@ impl Local {
             claims[me] = keys;
             (Arc::clone(&self.2), me)
         });
-        Ok(Lease { pool: Arc::clone(pool), epoch, claim, keys: Vec::new(), servers: Vec::new() })
+        Ok(Lease { pool: Arc::clone(pool), epoch, claim, keys: Vec::new(), servers: Vec::new(), folder: String::new() })
     }
 
     pub fn stop(&self) {
@@ -511,16 +533,20 @@ pub async fn local_opencode(
     stream: tauri::ipc::Channel<Value>,
     app: tauri::AppHandle,
 ) -> Result<Value, String> {
+    let mut folder = String::new();
     let project = if let Some(root) = root {
-        folders.granted(&root)?;
+        folder = folders.granted(&root)?;
         let scope = scope.map(|items| scope_paths(&root, &items)).transpose()?;
         Some(Project { root, build: build == Some(true), scope })
     } else if scope.is_some() { return Err("scope".into()) } else { None };
     let claimed = project.as_ref().and_then(|p| p.scope.as_deref()).unwrap_or(&[]);
     let mut lease = state.reserve_in(worker, slot, claimed)?;
+    lease.folder = folder;
+    let remote = project.as_ref().is_some_and(|p| crate::remote::place(&p.root).is_some());
     tauri::async_runtime::spawn_blocking(move || {
-        lease.keys = crate::providers::keys(&app);
-        if !lease.pool.explore && project.as_ref().is_some_and(|p| p.build) { lease.servers = crate::mcp::servers(&app); }
+        // Keys and MCP servers of this computer never go to a server.
+        if !remote { lease.keys = crate::providers::keys(&app); }
+        if !remote && !lease.pool.explore && project.as_ref().is_some_and(|p| p.build) { lease.servers = crate::mcp::servers(&app); }
         let lease = lease;
         lease.request(profile, project, model, prompt, parent, turn, |chunk| {
             if !lease.current() { return false; }
@@ -719,13 +745,14 @@ impl Drop for Engine {
     }
 }
 
+pub const HOOK_PACKAGE: &str = r#"{"name":"neovan-context","version":"1.0.0","type":"module","main":"./index.js","exports":{".":"./index.js","./server":"./index.js"}}"#;
+
 // Load only our bundled hook, from this engine's private temporary directory.
 fn context_plugin(root: &Path) -> std::io::Result<PathBuf> {
     let dir = root.join("neovan-context");
     fs::create_dir(&dir)?;
     fs::write(dir.join("index.js"), include_str!("context.mjs"))?;
-    fs::write(dir.join("package.json"),
-        r#"{"name":"neovan-context","version":"1.0.0","type":"module","main":"./index.js","exports":{".":"./index.js","./server":"./index.js"}}"#)?;
+    fs::write(dir.join("package.json"), HOOK_PACKAGE)?;
     Ok(dir)
 }
 
@@ -809,6 +836,9 @@ impl Engine {
     }
 
     fn launch(profile: u8, project: Option<Project>, lease: &Lease, emit: &impl Fn(Value) -> bool) -> Result<Arc<Process>, String> {
+        if let Some(place) = project.as_ref().and_then(|p| crate::remote::place(&p.root)) {
+            return Self::launch_remote(&place, profile, project, lease, emit);
+        }
         let exe = crate::engine::executable()?;
         if !lease.current() { return Err("closed".into()); }
         emit(json!({"stage":"engineLaunch"}));
@@ -828,11 +858,7 @@ impl Engine {
             .env_clear()
             .env("SystemRoot", &system)
             .env("PATH", system.join("System32"))
-            .env("OPENCODE_DISABLE_AUTOUPDATE", "1")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            // Live tests show the engine's own diagnostics; the app discards them.
-            .stderr(if cfg!(test) { Stdio::inherit() } else { Stdio::null() });
+            .env("OPENCODE_DISABLE_AUTOUPDATE", "1");
         // No inherited API keys. Pass only what the Windows toolchain needs.
         let shell = system.join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
         let permission = permissions(project.as_ref().map(|p| p.build), lease.pool.explore, &server_names(&lease.servers));
@@ -886,8 +912,33 @@ impl Engine {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x08000000);
         }
+        Self::run(cmd, None, work, temp, secrets, profile, project, lease, emit)
+    }
+
+    // The engine installed on the server, over ssh. Only free models, no keys, no MCP servers.
+    fn launch_remote(place: &crate::remote::Place, profile: u8, project: Option<Project>, lease: &Lease, emit: &impl Fn(Value) -> bool) -> Result<Arc<Process>, String> {
         if !lease.current() { return Err("closed".into()); }
+        emit(json!({"stage":"engineLaunch"}));
+        let found = crate::remote::guidance(place, &lease.folder)
+            .map_err(|e| if e.starts_with("ssh") { e } else { "ssh_folder".into() })?;
+        // Its random name also names the private directory on the server.
+        let temp = tempfile::Builder::new().prefix("neovan-").rand_bytes(24).tempdir().map_err(|_| "temp")?;
+        let there = format!("/tmp/{}", temp.path().file_name().and_then(|n| n.to_str()).ok_or("temp")?);
+        let permission = permissions(project.as_ref().map(|p| p.build), lease.pool.explore, &[]);
+        let config = remote_config(&permission, &found, &there);
+        let (cmd, first) = crate::remote::engine(place, &lease.folder, &there, &config, &permission)?;
+        Self::run(cmd, Some(first), PathBuf::from(&place.dir), temp, Vec::new(), profile, project, lease, emit)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run(mut cmd: Command, first: Option<String>, work: PathBuf, temp: tempfile::TempDir, secrets: Vec<PathBuf>,
+        profile: u8, project: Option<Project>, lease: &Lease, emit: &impl Fn(Value) -> bool) -> Result<Arc<Process>, String> {
+        if !lease.current() { return Err("closed".into()); }
+        cmd.stdin(Stdio::piped()).stdout(Stdio::piped())
+            // Live tests show the engine's own diagnostics; the app discards them.
+            .stderr(if first.is_some() { Stdio::piped() } else if cfg!(test) { Stdio::inherit() } else { Stdio::null() });
         let mut child = cmd.spawn().map_err(|_| "launch")?;
+        let said = first.is_some().then(|| crate::remote::listen(&mut child));
         let input = child.stdin.take().ok_or("pipe")?;
         let output = child.stdout.take().ok_or("pipe")?;
         let pid = child.id();
@@ -916,12 +967,23 @@ impl Engine {
         // Stop may have raced with cmd.spawn before the child was registered.
         if !lease.current() { return Err("closed".into()); }
         emit(json!({"stage":"engineInit"}));
-        Self::attach(Arc::clone(&process), profile, project).call(
-            "initialize",
-            json!({"protocolVersion":1,"clientCapabilities":{}}),
-            |_| true,
-        )?;
-        Ok(process)
+        let start = || -> Result<(), String> {
+            if let Some(first) = &first {
+                process.input.lock().map_err(|_| "pipe")?.write_all(first.as_bytes()).map_err(|_| "pipe")?;
+            }
+            Self::attach(Arc::clone(&process), profile, project).call(
+                "initialize",
+                json!({"protocolVersion":1,"clientCapabilities":{}}),
+                |_| true,
+            ).map(|_| ())
+        };
+        match (start(), said) {
+            // The exit code and the words of ssh tell why the server did not answer.
+            (Err(error), Some(said)) if matches!(error.as_str(), "pipe" | "exited") && lease.current() =>
+                Err(process.child.lock().map(|mut c| said.why(&mut c)).unwrap_or(error)),
+            (Err(error), _) => Err(error),
+            _ => Ok(process),
+        }
     }
 
     fn call(
@@ -1170,6 +1232,27 @@ mod tests {
         assert_eq!(pkg["exports"]["./server"], "./index.js");
         assert_eq!(fs::read_to_string(dir.join("index.js")).unwrap(), include_str!("context.mjs"));
     }
+    #[test]
+    fn server_workers_keep_to_their_files_with_exact_names() {
+        let root = Path::new("ssh://web/srv/app");
+        let scope = scope_paths(root, &["src/api".into(), "README.md".into()]).unwrap();
+        let fits = |path: &str| in_remote_scope(path, "/srv/app", root, &scope);
+        assert!(fits("/srv/app/src/api/a.ts") && fits("/srv/app/README.md"));
+        for bad in ["/srv/app/src/apix/a.ts", "/srv/app/src/API/a.ts", "/srv/app/readme.md", "/srv/app/src/api/../x",
+            "/srv/app2/src/api/a", "/srv/app", "src/api/a.ts", "/srv/app//src/api/a"] {
+            assert!(!fits(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_server_engine_gets_rules_and_skills_but_no_keys() {
+        let config = remote_config(&permissions(Some(true), false, &[]), &json!([["/srv/app/AGENTS.md"], []]), "/tmp/neovan-x");
+        assert_eq!(config["instructions"], json!(["/srv/app/AGENTS.md"]));
+        assert_eq!(config["plugins"], json!(["/tmp/neovan-x/neovan-context"]));
+        assert!(config.get("provider").is_none() && config.get("shell").is_none());
+        assert!(!config.to_string().contains('\n'));
+    }
+
     #[test]
     fn worker_slots_are_bounded_and_stop_cancels_queued_calls() {
         let local = Local::default();
