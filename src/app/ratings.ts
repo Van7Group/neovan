@@ -45,9 +45,11 @@ export function scoreFor(model: Model, scores: Record<string, number>) {
   if (key && Object.hasOwn(scores, key) && Number.isFinite(scores[key])) return scores[key];
 }
 
+const NOT_CHAT = /whisper|tts|guard|embed|image|audio|live|orpheus/i;
+
 // Models to move to when one reaches its limit: free only, rated ones first, then one per provider.
 export function spareModels(models: (Model & { ready: number; free?: boolean })[], scores = baseline, count = 5): string[] {
-  const usable = models.filter(m => m.ready && m.free === true && !/whisper|tts|guard|embed|image|audio|live|orpheus/i.test(m.id));
+  const usable = models.filter(m => m.ready && m.free === true && !NOT_CHAT.test(m.id));
   const rated = usable.map(m => ({ id: m.id, score: scoreFor(m, scores) }));
   const provider = (id: string) => id.split("/")[0];
   const known = rated.filter(m => m.score !== undefined).sort((a, b) => b.score! - a.score!).map(m => m.id);
@@ -57,6 +59,14 @@ export function spareModels(models: (Model & { ready: number; free?: boolean })[
   const first = [...known.filter((id, i) => known.findIndex(x => provider(x) === provider(id)) === i), ...others];
   const rest = [...known, ...rated.filter(m => m.score === undefined).map(m => m.id)].filter(id => !first.includes(id));
   return [...first, ...rest].slice(0, count);
+}
+
+// A model that did not do the work itself: another family first, then the best rated. Never a paid one.
+export function reviewerFor<T extends Model & { ready: number; value?: string; free?: boolean }>(models: T[], author: T, scores = baseline): T | undefined {
+  const family = (id: string) => id.split("/").at(-1)!.split(/[-.:]/)[0].toLowerCase();
+  const other = (m: T) => Number(family(m.id) !== family(author.id));
+  return models.filter(m => m.ready && m.free !== false && m.id !== author.id && !NOT_CHAT.test(m.id))
+    .sort((a, b) => other(b) - other(a) || (scoreFor(b, scores) ?? -1) - (scoreFor(a, scores) ?? -1))[0];
 }
 
 export type TeamChoice = { lead?: string; worker?: string };

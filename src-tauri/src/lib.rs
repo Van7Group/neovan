@@ -15,7 +15,7 @@ pub fn run() {
         .manage(opencode::Local::default())
         .manage(project::Folders::default())
         .invoke_handler(tauri::generate_handler![
-            project::pick_project, project::restore_project, project::forget_project, project::project_action,
+            project::pick_project, project::restore_project, project::forget_project, project::project_action, project::stop_check,
             remote::remote_hosts, remote::remote_folders, remote::pick_remote,
             profiles::opencode_profiles, profiles::profile_names, profiles::create_profile,
             profiles::rename_profile, profiles::login_profile, profiles::profile_emails, opencode::local_opencode,

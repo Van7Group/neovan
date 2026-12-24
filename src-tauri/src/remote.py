@@ -1,7 +1,7 @@
 # File access inside one granted folder of a server. The app sends this text over ssh and
 # nothing is installed. One JSON request per line, one JSON answer per line.
 # The rules are the same as in project.rs.
-import json, os, signal, stat, subprocess, sys, tempfile, time
+import json, os, select, signal, stat, subprocess, sys, tempfile, time
 
 LIMIT = 128 * 1024
 SKIPPED = {"node_modules", "target", "dist", ".venv", "venv", "__pycache__"}
@@ -163,19 +163,26 @@ def remove(root, path, before):
     return "Removed"
 
 
-def run(root, command):
+# `check` is the long run of the project's tests: the end of its output counts, and it
+# ends when the app hangs up.
+def run(root, command, check=False):
     if not command.strip() or len(command) > 8192 or "\0" in command:
         raise Refused("Invalid command")
     shell = "/bin/bash" if os.path.exists("/bin/bash") else "/bin/sh"
     with tempfile.TemporaryFile() as log:
         child = subprocess.Popen([shell, "-c", command], cwd=root, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
-        until = time.monotonic() + 90
+        until = time.monotonic() + (600 if check else 90)
+        size = 67108864 if check else 4194304
         while child.poll() is None:
-            if time.monotonic() > until or os.fstat(log.fileno()).st_size > 4194304:
+            gone = check and select.select([sys.stdin], [], [], 0)[0]
+            if gone or time.monotonic() > until or os.fstat(log.fileno()).st_size > size:
                 os.killpg(child.pid, signal.SIGKILL)
                 child.wait()
                 raise Refused("Command exceeded time or output limit")
             time.sleep(0.05)
+        if check:
+            log.seek(max(0, os.fstat(log.fileno()).st_size - 12000))
+            return "exit code: %d\n%s" % (child.returncode, log.read(12000).decode("utf-8", "replace"))
         log.seek(0)
         data = log.read(32769)
     return "exit code: %d\n%s%s" % (child.returncode, data[:32768].decode("utf-8", "replace"), "\n[truncated]" if len(data) > 32768 else "")
@@ -320,6 +327,8 @@ def act(root, action):
         return remove(root, action["path"], action["before"])
     if tool == "run":
         return run(root, action["command"])
+    if tool == "check":
+        return run(root, action["command"], True)
     if tool == "changes":
         return changes(root)
     if tool == "original":

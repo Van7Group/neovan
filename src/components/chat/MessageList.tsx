@@ -1,5 +1,5 @@
 import { Fragment, memo, useEffect, useRef, useState } from "react";
-import { Clock, Check, Copy, FileText, GitFork, Globe, NotebookPen, Pencil, Plug, Search, Terminal } from "lucide-react";
+import { Clock, Check, Copy, FileText, GitFork, Globe, ListChecks, NotebookPen, ScanEye, Wrench, X, Pencil, Plug, Search, Terminal } from "lucide-react";
 import type { Step } from "../../app/localOpenCode";
 import type { Block } from "../../types";
 import { useLang } from "../../app/i18n";
@@ -28,8 +28,8 @@ function Bubble({ text, quotes, images }: { text: string; quotes?: Quote[]; imag
     {long && <button type="button" onClick={() => setOpen(!open)}>{t(open ? "showLess" : "showAll")}</button>}</div>;
 }
 
-const stepIcon = { read: FileText, search: Search, edit: Pencil, run: Terminal, fetch: Globe, web: Globe, use: Plug, busy: Clock, limit: Clock };
-const stepName = { read: "stepRead", search: "stepSearch", edit: "stepEdit", run: "stepRun", fetch: "stepFetch", web: "stepWeb", use: "stepUse", busy: "stepBusy", limit: "stepLimit" } as const;
+const stepIcon = { read: FileText, search: Search, edit: Pencil, run: Terminal, fetch: Globe, web: Globe, use: Plug, busy: Clock, limit: Clock, check: ListChecks };
+const stepName = { read: "stepRead", search: "stepSearch", edit: "stepEdit", run: "stepRun", fetch: "stepFetch", web: "stepWeb", use: "stepUse", busy: "stepBusy", limit: "stepLimit", check: "stepVerify" } as const;
 
 function WorkingIndicator({startedAt, step}: {startedAt:number; step?: Step}) {
   const { t } = useLang();
@@ -59,7 +59,7 @@ function MessageList({
   autoScroll,
   onUndo,
   undoBusy = false,
-  onBranch, onNotes,
+  onBranch, onNotes, onCheckSetup, onReview, reviewer, onFix,
 }: {
   blocks: Block[];
   runs?: TeamRun[];
@@ -78,6 +78,13 @@ function MessageList({
   onBranch?: (index: number) => void;
   // Asks the agent to write down the work in the notes of the project.
   onNotes?: () => void;
+  // Offered under edits while the project has no check of its own.
+  onCheckSetup?: () => void;
+  // Another model looks at a reply. "reviewer" is its name.
+  onReview?: (index: number) => void;
+  reviewer?: string;
+  // Hands what the check or the other model found to the agent.
+  onFix?: (index: number) => void;
 }) {
   const { t } = useLang();
   // Runs saved by older versions do not know their reply.
@@ -130,7 +137,12 @@ function MessageList({
                     instead of one heap collected at the very end. */}
                 {!!b.changes?.length && <ChangeList changes={b.changes} live={working && i === lastReply}
                   undo={onUndo && b.undo ? { undone: !!b.undone, disabled: undoBusy, run: () => onUndo(i) } : undefined} />}
+                {b.review && <p className="reviewed"><ScanEye size={13} />{t("reviewedBy", { model: b.review })}</p>}
                 <Markdown text={b.text} />
+                {b.check && <details className={b.check.ok ? "check-result" : "check-result bad"}>
+                  <summary>{b.check.ok ? <Check size={14} /> : <X size={14} />}{t(b.check.broken ? "checkBroken" : b.check.ok ? "checkPassed" : "checkBad")}<code>{b.check.command}</code></summary>
+                  <pre>{b.check.output || t("checkSilent")}</pre>
+                </details>}
                 <div className="reply-actions">
                 {b.text && <button type="button" className="reply-copy"
                   onClick={() => void copyBlock(i, b.text)}>
@@ -139,6 +151,12 @@ function MessageList({
                 </button>}
                 {onBranch && b.text && !(working && i === lastReply) && <button type="button" className="reply-copy" title={t("branchHint")}
                   onClick={() => onBranch(i)}><GitFork size={13} />{t("branch")}</button>}
+                {onFix && !working && i === blocks.length - 1 && (b.review || (b.check && !b.check.ok && !b.check.broken)) && <button type="button" className="reply-copy"
+                  onClick={() => onFix(i)}><Wrench size={13} />{t("fixFound")}</button>}
+                {onReview && reviewer && b.text && !b.review && !working && i === blocks.length - 1 && <button type="button" className="reply-copy" title={t("reviewHint", { model: reviewer })}
+                  onClick={() => onReview(i)}><ScanEye size={13} />{t("reviewAsk")}</button>}
+                {onCheckSetup && !!b.changes?.length && !working && i === blocks.length - 1 && <button type="button" className="reply-copy" title={t("checkText")}
+                  onClick={onCheckSetup}><ListChecks size={13} />{t("checkTitle")}</button>}
                 {b.stale && onNotes && !working && i === blocks.length - 1 && <button type="button" className="reply-copy" title={t("notesHint")}
                   onClick={onNotes}><NotebookPen size={13} />{t("notesUpdate")}</button>}
                 {b.journal && <JournalView id={b.journal} live={working && i === lastReply} />}

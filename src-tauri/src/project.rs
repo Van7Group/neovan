@@ -162,6 +162,8 @@ pub enum Action {
     // Undo of a file the agent created. Only the exact expected content is removed.
     Remove { path: String, before: String },
     Run { command: String },
+    // The check of the project the user chose. `id` lets `stop_check` end it.
+    Check { command: String, id: String },
     // Git, for the panel of changes only. The agent uses its own commands.
     Changes {},
     Original { path: String },
@@ -175,9 +177,28 @@ pub async fn project_action(
     let root = PathBuf::from(root);
     let id = folders.granted(&root)?;
     tauri::async_runtime::spawn_blocking(move || match remote::place(&root) {
-        Some(place) => remote::act(&place, &id, &action),
+        Some(place) => match &action {
+            Action::Check { id: check, .. } => remote::check(&place, &id, &action, || halted(check)),
+            _ => remote::act(&place, &id, &action),
+        },
         None => perform(&root, action).map_err(|e| e.to_string()),
     }).await.map_err(|e| e.to_string())?
+}
+
+// Checks to end. A check looks here while it runs.
+static HALTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn halted(id: &str) -> bool {
+    HALTED.lock().is_ok_and(|all| all.iter().any(|one| one == id))
+}
+
+#[tauri::command]
+pub fn stop_check(id: String) {
+    if let Ok(mut all) = HALTED.lock() {
+        // Each id is used once, so old ones may go.
+        if all.len() >= 50 { all.remove(0); }
+        all.push(id);
+    }
 }
 
 const LIMIT: usize = 128 * 1024;
@@ -350,6 +371,7 @@ fn perform(root: &Path, action: Action) -> io::Result<Option<String>> {
         Action::Search { path, query } => search(root, resolve(root, &path, false)?, &query)?,
         Action::Files {} => files(root),
         Action::Run { command } => run(root, &command)?,
+        Action::Check { command, id } => check(root, &command, || halted(&id))?,
         Action::Changes {} => return crate::git::changes(root),
         Action::Original { path } => return crate::git::original(root, &path),
         Action::Commit { message, paths } => crate::git::commit(root, &message, &paths)?,
@@ -358,11 +380,16 @@ fn perform(root: &Path, action: Action) -> io::Result<Option<String>> {
 }
 
 // Waits for a program that writes into `log`, and ends it with its children when it takes too much.
-pub(crate) fn finish(mut child: std::process::Child, log: &fs::File, time: Duration, size: u64) -> io::Result<std::process::ExitStatus> {
+pub(crate) fn finish(child: std::process::Child, log: &fs::File, time: Duration, size: u64) -> io::Result<std::process::ExitStatus> {
+    finish_unless(child, log, time, size, || false)
+}
+
+fn finish_unless(mut child: std::process::Child, log: &fs::File, time: Duration, size: u64, stopped: impl Fn() -> bool) -> io::Result<std::process::ExitStatus> {
     let started = Instant::now();
     loop {
         if let Some(status) = child.try_wait()? { return Ok(status); }
-        if started.elapsed() > time || log.metadata()?.len() > size {
+        let stop = stopped();
+        if stop || started.elapsed() > time || log.metadata()?.len() > size {
             #[cfg(windows)]
             {
                 use std::os::windows::process::CommandExt;
@@ -373,18 +400,18 @@ pub(crate) fn finish(mut child: std::process::Child, log: &fs::File, time: Durat
             }
             let _ = child.kill();
             let _ = child.wait();
-            return Err(io::Error::other("Command exceeded time or output limit"));
+            return Err(io::Error::other(if stop { "Stopped" } else { "Command exceeded time or output limit" }));
         }
         std::thread::sleep(Duration::from_millis(30));
     }
 }
 
 // A user-approved shell has the user's OS privileges. cwd is not a sandbox.
-fn run(root: &Path, command: &str) -> io::Result<String> {
+fn start(root: &Path, command: &str) -> io::Result<(std::process::Child, fs::File)> {
     if command.len() > 8192 || command.trim().is_empty() || command.contains('\0') {
         return Err(io::Error::other("Invalid command"));
     }
-    let mut log = tempfile::tempfile()?;
+    let log = tempfile::tempfile()?;
     #[cfg(windows)]
     let mut shell = {
         use std::os::windows::process::CommandExt;
@@ -402,6 +429,22 @@ fn run(root: &Path, command: &str) -> io::Result<String> {
     };
     let child = shell.current_dir(root).stdin(Stdio::null())
         .stdout(log.try_clone()?).stderr(log.try_clone()?).spawn()?;
+    Ok((child, log))
+}
+
+// The end of the output counts here: that is where tests say what failed.
+fn check(root: &Path, command: &str, stopped: impl Fn() -> bool) -> io::Result<String> {
+    let (child, mut log) = start(root, command)?;
+    let status = finish_unless(child, &log, Duration::from_secs(600), 67_108_864, stopped)?;
+    let size = log.metadata()?.len();
+    log.seek(io::SeekFrom::Start(size.saturating_sub(12_000)))?;
+    let mut data = Vec::new();
+    log.take(12_000).read_to_end(&mut data)?;
+    Ok(format!("{status}\n{}", String::from_utf8_lossy(&data)))
+}
+
+fn run(root: &Path, command: &str) -> io::Result<String> {
+    let (child, mut log) = start(root, command)?;
     let status = finish(child, &log, Duration::from_secs(90), 4_194_304)?;
     log.rewind()?;
     let mut data = Vec::new();
@@ -468,6 +511,21 @@ mod tests {
         let sent = serde_json::to_value(Action::Write { path: "a".into(), before: None, content: "b".into() }).unwrap();
         assert_eq!(sent, serde_json::json!({"tool":"write","path":"a","before":null,"content":"b"}));
         assert_eq!(serde_json::to_value(Action::Files {}).unwrap(), serde_json::json!({"tool":"files"}));
+    }
+
+    #[test]
+    fn a_check_keeps_the_end_of_its_output_and_can_be_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        let (long, slow) = ("1..9000; exit 2", "Start-Sleep 60");
+        #[cfg(not(windows))]
+        let (long, slow) = ("seq 9000; exit 2", "sleep 60");
+        let said = check(dir.path(), long, || false).unwrap();
+        assert!(said.lines().next().unwrap().ends_with(": 2") && said.trim_end().ends_with("9000") && said.len() < 12_100, "{said}");
+        let started = Instant::now();
+        stop_check("one".into());
+        assert_eq!(check(dir.path(), slow, || halted("one")).unwrap_err().to_string(), "Stopped");
+        assert!(started.elapsed() < Duration::from_secs(20) && !halted("two"));
     }
 
     #[test]

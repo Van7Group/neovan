@@ -37,6 +37,11 @@ import { LanguageProvider, newTitles, useLang } from "./i18n";
 import { changeLog, type FileChange, relative } from "./diff";
 import { freeModel, hostProfile, place, serverFailure, serverProblem } from "./remote";
 import { ServerDialog } from "../components/project/ServerDialog";
+import { CheckDialog } from "../components/project/CheckDialog";
+import { REPAIRS, repairPrompt } from "./check";
+import { runCheck } from "./checkRun";
+import { reviewPrompt } from "./review";
+import { reviewerFor } from "./ratings";
 import { applyUndo, recorder } from "./undo";
 import type { Question } from "./questions";
 import { carrier, limitStep } from "./carry";
@@ -76,6 +81,10 @@ interface Place {
   connected: boolean;
   access: PermissionMode;
   custom: CustomCommand[];
+  // Set when another model checks the last reply. It only reads.
+  reviewer?: NonNullable<ReturnType<typeof useProvider>["selected"]>;
+  // How many repairs after a failed check led here.
+  repairs?: number;
 }
 
 // What can be called with a slash: commands and skills of the project, and the user's own skills.
@@ -631,7 +640,7 @@ function Shell() {
   const here: Place = { sid: activeSessionId, projectId: activeProjectId, root, connected, access, custom };
   // `where` is the open chat, or the chat of a scheduled task that nobody looks at.
   const send = (text: string, historyText?: string, resume?: TeamRun, images?: ImagePart[], queuedQuotes?: Quote[], where = here): boolean => {
-    const { sid, projectId, root, connected, access, custom } = where;
+    const { sid, projectId, root, connected, access, custom, reviewer, repairs = 0 } = where;
     const expand = (text: string) => expandWith(text, custom);
     if (workingRef.current.has(sid)) {
       if (resume) return false;
@@ -647,7 +656,7 @@ function Shell() {
     if (host && provider.local && !freeModel(provider.selected.id)) { setFolderError(t("serverFreeOnly")); return false; }
     // No mode picker: the request itself decides plan-only, team, or plain chat.
     const command = expand(text);
-    const decided = resume ? "team" : command?.mode ?? decideMode(text);
+    const decided = resume ? "team" : reviewer ? "plan" : repairs ? "chat" : command?.mode ?? decideMode(text);
     const agent = decided === "plan" ? "Plan" : "Build";
     const coordinatedRun = !!root && provider.local && decided === "team";
     if (coordinatedRun && teamRunning.current > 0) { setFolderError(t("teamBusy")); return false; }
@@ -658,6 +667,8 @@ function Shell() {
       if (slot === undefined) { setFolderError(t("slotsBusy")); return false; }
     }
     stoppedSessions.current.delete(sid);
+    // The engine session of the author has not seen the review. The next message starts from the history.
+    if (reviewer) forgetCursor(scope => scope[2] === sid);
     clearSuggestion(sid);
     provider.store.stopChat(sid + ":suggestion");
     if (!projectId) createProject(t("chats"), sid);
@@ -691,7 +702,7 @@ function Shell() {
     // Accounts stay on this computer. A server has one address with limits of its own.
     const profile = host ? hostProfile(host) : provider.profile;
     const profiles = host ? [profile] : provider.profiles;
-    const spare = host ? provider.spare.filter(freeModel) : provider.spare;
+    const spare = (host ? provider.spare.filter(freeModel) : provider.spare).filter(id => !reviewer || id !== provider.selected?.id);
     const quotes = resume ? undefined : queuedQuotes ?? quoteDrafts[sid];
     const earlier = resume ? (blocksBySession[sid] ?? []).slice(0, resume.at! - 1) : blocksBySession[sid] ?? [];
     const history: ChatMessage[] = [
@@ -706,7 +717,7 @@ function Shell() {
         .map((b) => {
           const past = b.type === "user" ? b.images?.map(toImagePart).filter((image): image is ImagePart => !!image) : undefined;
           return { role: b.type, content: b.type === "user" ? withQuotes(expand(b.text)?.text ?? b.text, b.quotes)
-            : b.text + (b.undone ? "\n\n[The user undid the file edits of this reply. Read the files again before relying on them.]" : ""),
+            : (b.review ? "[Another model checked the work above and wrote:]\n" : "") + b.text + (b.undone ? "\n\n[The user undid the file edits of this reply. Read the files again before relying on them.]" : ""),
             ...(past?.length && { images: past }) };
         }),
       { role: "user", content: withQuotes(expand(historyText ?? text)?.text ?? historyText ?? text, quotes), ...(images?.length && { images }) },
@@ -719,13 +730,13 @@ function Shell() {
       [sid]: [
         ...(m[sid] ?? []),
         { type: "user", text, ...(quotes?.length && { quotes }), ...(images?.length && { images: images.map(imageDataUrl) }) },
-        { type: "assistant", text: "", journal: journalId },
+        { type: "assistant", text: "", journal: journalId, ...(reviewer && { review: reviewer.name }) },
       ],
     }));
     if (resume) patchReply(sid, resume.at!, { journal: journalId, stale: false });
 
     let textSoFar = "";
-    const model = crew?.lead ?? provider.selected;
+    const model = reviewer ?? crew?.lead ?? provider.selected;
     let mode: PermissionMode = access;
     const isStopped = () => stoppedSessions.current.has(sid);
     const held = () => !!root && !isStopped() && grantedNow.current.includes(root);
@@ -867,12 +878,32 @@ function Shell() {
     let suggestAfter = false;
     // An edit cut off by Stop still gets its copy before the chat is free again.
     if (!provider.local) work.note("route", model.name);
-    void task.finally(() => copies?.settle()).then(result => {
+    let repairing = false;
+    // The project's own check. A failure goes back to the agent, a few times at most.
+    const checkWork = async () => {
+      const rule = projectsNow.current.find(p => p.id === projectId)?.check;
+      if (!rule?.on || !root || !held()) return;
+      // On a server every command asks, unless the user opened this chat fully.
+      if (host && !await approve({ kind: "run", label: root, text: rule.command, native: true })) return;
+      if (!held()) return;
+      onStep({ kind: "check", text: rule.command });
+      const check = await runCheck(root, rule.command, isStopped);
+      onStep(undefined);
+      setRevision(n => n + 1);
+      if (!check) return;
+      patchReply(sid, replyAt, { check });
+      if (check.ok || check.broken || repairs >= REPAIRS || !held()) return;
+      repairing = true;
+      setRepairs(all => [...all, { text: t("checkRepair", { command: rule.command, n: repairs + 1, of: REPAIRS }), prompt: repairPrompt(check),
+        where: { ...where, access: mode, repairs: repairs + 1 } }]);
+    };
+    void task.finally(() => copies?.settle()).then(async result => {
+      if (result === "ok" && edited && !isStopped()) await checkWork().catch(() => {});
       work.end(isStopped() ? "stopped" : ending(result), "");
       if (edited && notes && result === "ok") void Promise.all([notes, readNotes()])
         .then(([before, after]) => { if (forgotten(before, after)) patchReply(sid, replyAt, { stale: true }); });
       if (result === "ok") {
-        suggestAfter = !isStopped();
+        suggestAfter = !isStopped() && !repairing;
         if (!textSoFar) setLastAssistantText(sid, t("emptyResponse"));
       } else if (result === "interrupted") {
         setLastAssistantText(sid, [textSoFar, t("interruptedReply")].filter(Boolean).join("\n\n"));
@@ -901,10 +932,38 @@ function Shell() {
       setWorkingSessions(prev => prev.filter(id => id !== sid));
       leadSlots.current.delete(sid);
       if (coordinated) { teamRunning.current = Math.max(0, teamRunning.current - 1); teamSessions.current.delete(sid); }
-      if (!isStopped() && !queuedRef.current[sid]?.length) callUser();
+      if (!isStopped() && !repairing && !queuedRef.current[sid]?.length) callUser();
       if (suggestAfter && !isStopped() && where === here) suggestNext(sid, model, history, textSoFar);
     });
     return true;
+  };
+
+  // Repairs wait until their chat has ended the reply that failed the check.
+  const projectsNow = useRef(projects);
+  projectsNow.current = projects;
+  const [repairs, setRepairs] = useState<{ text: string; prompt: string; where: Place }[]>([]);
+  useEffect(() => {
+    const ready = repairs.filter(r => !workingSessions.includes(r.where.sid));
+    if (!ready.length) return;
+    setRepairs(all => all.filter(r => !ready.includes(r)));
+    for (const { text, prompt, where } of ready) {
+      if (projects.some(p => p.sessions.some(s => s.id === where.sid))) sendNow.current(text, prompt, undefined, undefined, [], where);
+    }
+  }, [repairs, workingSessions]);
+  const [checkFor, setCheckFor] = useState("");
+  const checked = projects.find(p => p.id === checkFor);
+
+  const reviewer = provider.selected && reviewerFor(place(root) && provider.local ? provider.models.filter(m => freeModel(m.id)) : provider.models, provider.selected, provider.ratings.scores);
+  const reviewReply = (at: number) => {
+    const all = blocksBySession[activeSessionId] ?? [], reply = all[at], asked = all.slice(0, at).filter(b => b.type === "user").pop();
+    if (reply?.type !== "assistant" || !reviewer) return;
+    send(t("reviewRequest"), reviewPrompt(asked?.type === "user" ? asked.text : "", reply), undefined, undefined, [], { ...here, reviewer });
+  };
+  const fixFound = (at: number) => {
+    const reply = blocksBySession[activeSessionId]?.[at];
+    if (reply?.type !== "assistant") return;
+    if (reply.review) send(t("reviewFix"), undefined, undefined, undefined, []);
+    else if (reply.check) send(t("checkFix", { command: reply.check.command }), repairPrompt(reply.check), undefined, undefined, [], { ...here, repairs: 1 });
   };
 
   // Tasks on a schedule. Each run is a new chat in the background.
@@ -991,7 +1050,7 @@ function Shell() {
   // An item leaves the queue only when send actually starts it.
   const queuedHead = queued[activeSessionId]?.[0];
   useEffect(() => {
-    if (!queuedHead || workingSessions.includes(activeSessionId) || restoring || !provider.selected?.ready) return;
+    if (!queuedHead || workingSessions.includes(activeSessionId) || workingRef.current.has(activeSessionId) || restoring || !provider.selected?.ready) return;
     if (send(queuedHead.text, queuedHead.historyText, undefined, queuedHead.images, queuedHead.quotes)) {
       setQueued(prev => {
         const [first, ...rest] = prev[activeSessionId] ?? [];
@@ -1250,7 +1309,7 @@ function Shell() {
         onProjectStyleChange={changeProjectStyle}
         onNewSessionInProject={newSessionInProject}
         onAssignFolder={isTauri() ? pickFolder : undefined}
-        onRemoveProject={setRemoveId} onRenameProject={renameProject}
+        onRemoveProject={setRemoveId} onRenameProject={renameProject} onCheckProject={isTauri() ? setCheckFor : undefined}
         onRenameSession={renameSessionById}
         onClearSession={clearSessionById}
         onDeleteSession={deleteSessionById}
@@ -1309,6 +1368,9 @@ function Shell() {
                   onUndo={connected ? undoReply : undefined}
                   onBranch={activeProject ? branchChat : undefined}
                   onNotes={connected ? () => { send(t("notesRequest")); } : undefined}
+                  onCheckSetup={connected && activeProject && !activeProject.check ? () => setCheckFor(activeProject.id) : undefined}
+                  onReview={connected ? reviewReply : undefined} reviewer={reviewer?.name}
+                  onFix={connected ? fixFound : undefined}
                   undoBusy={!!activeProject?.sessions.some(s => workingSessions.includes(s.id))}
                   startedAt={starts[activeSessionId] ?? 0} autoScroll={autoScroll} />
               </Activity>
@@ -1399,6 +1461,8 @@ function Shell() {
           <button className="set-btn danger" onClick={() => { chooseAccess("autoaccept", fullFor); setFullFor(""); }}>{t("fullServerYes")}</button>
         </footer>
       </dialog>}
+      {checked?.root && <CheckDialog key={checked.id} root={checked.root} check={checked.check} onClose={() => setCheckFor("")}
+        onSave={check => { setProjects(ps => ps.map(p => p.id === checked.id ? { ...p, check } : p)); setCheckFor(""); }} />}
       {approval.dialog}
       {settingsPage && (
         <SettingsDialog

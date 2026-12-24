@@ -3,6 +3,7 @@ import { MAX_JOBS, type Job, type Progress } from "./orchestrator.ts";
 import { readQuotes, type Quote } from "./quotes.ts";
 import { readChanges } from "./diff.ts";
 import { readImages } from "./attachments.ts";
+import { readCheck, readCheckResult } from "./check.ts";
 
 export const SESSION_KEY = "neovan-sessions-v1";
 
@@ -49,7 +50,7 @@ export function restoreWorkspace(raw: string | null): Workspace {
         if (Array.isArray(messages)) for (const m of messages) {
           if (!m || (m.type !== "user" && m.type !== "assistant") || typeof m.text !== "string") continue;
           if (m.type === "assistant" && m.text) {
-            blocks.push("changes" in m ? { ...m, changes: readChanges(m.changes) } : m);
+            blocks.push({ ...m, ...("changes" in m && { changes: readChanges(m.changes) }), ...("check" in m && { check: readCheckResult(m.check) }) });
           } else if (m.type === "user") {
             const refs = readQuotes(m.quotes);
             const images = readImages(m.images);
@@ -63,7 +64,7 @@ export function restoreWorkspace(raw: string | null): Workspace {
         seen.add(s.id);
       }
       // The palette used to offer two nearly identical blues.
-      if (sessions.length) projects.push({ ...p, dot: p.dot === "#5c8de0" ? "#4f83cc" : p.dot, sessions });
+      if (sessions.length) projects.push({ ...p, ...("check" in p && { check: readCheck(p.check) }), dot: p.dot === "#5c8de0" ? "#4f83cc" : p.dot, sessions });
     }
     if (!projects.length) return empty;
     const active = projects.find(p => p.id === saved.activeProjectId) ?? projects[0];
@@ -202,7 +203,7 @@ export function branchAt(blocks: Block[], index: number): { blocks: Block[]; dra
   const from = blocks[index];
   if (from?.type !== "user" && from?.type !== "assistant") return;
   const kept = blocks.slice(0, from.type === "user" ? index : index + 1).map((b): Block =>
-    b.type === "assistant" ? { type: "assistant", text: b.text, ...(b.changes && { changes: b.changes }) } : b);
+    b.type === "assistant" ? { type: "assistant", text: b.text, ...(b.changes && { changes: b.changes }), ...(b.check && { check: b.check }), ...(b.review && { review: b.review }) } : b);
   return from.type === "assistant" ? { blocks: kept, draft: "" }
     : { blocks: kept, draft: from.text, ...(from.quotes && { quotes: from.quotes }), ...(from.images && { images: from.images }) };
 }

@@ -182,14 +182,34 @@ impl Link {
             Err(mpsc::RecvTimeoutError::Timeout) => return Err("ssh".into()),
             Err(mpsc::RecvTimeoutError::Disconnected) => return Err(self.said.why(&mut self.child)),
         };
-        let mut reply: Value = serde_json::from_str(&line).map_err(|_| "ssh")?;
-        if let Some(value) = reply.get_mut("ok") { return Ok(Ok(value.take())); }
-        Ok(Err(reply["error"].as_str().unwrap_or("File error").chars().take(300).collect()))
+        read(&line)
     }
 }
 
 type Slot = Arc<Mutex<Option<Link>>>;
 static LINKS: Mutex<BTreeMap<String, Slot>> = Mutex::new(BTreeMap::new());
+
+// Long work of the user's own command, on its own connection. Dropping the connection ends it there.
+pub fn check(place: &Place, id: &str, action: &impl serde::Serialize, stopped: impl Fn() -> bool) -> Result<Option<String>, String> {
+    let mut link = Link::open(&place.host)?;
+    if !link.put(&json!({"op":"act","root":place.dir,"id":id,"action":action})) { return Err(link.said.why(&mut link.child)); }
+    let until = Instant::now() + Duration::from_secs(630);
+    loop {
+        if stopped() { return Err("Stopped".into()); }
+        match link.output.recv_timeout(Duration::from_millis(200)) {
+            Ok(line) => return Ok(read(&line)??.as_str().map(str::to_owned)),
+            Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() < until => {}
+            Err(mpsc::RecvTimeoutError::Timeout) => return Err("ssh".into()),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(link.said.why(&mut link.child)),
+        }
+    }
+}
+
+fn read(line: &str) -> Result<Result<Value, String>, String> {
+    let mut reply: Value = serde_json::from_str(line).map_err(|_| "ssh")?;
+    if let Some(value) = reply.get_mut("ok") { return Ok(Ok(value.take())); }
+    Ok(Err(reply["error"].as_str().unwrap_or("File error").chars().take(300).collect()))
+}
 
 // Only a request that changes nothing may be sent twice.
 fn repeatable(request: &Value) -> bool {
@@ -290,6 +310,24 @@ pub async fn pick_remote(app: tauri::AppHandle, host: String, path: String, lang
 mod tests {
     use super::*;
 
+    // NEOVAN_SERVER_TEST=ssh://host/empty-folder, see live_server_project.
+    #[test]
+    #[ignore]
+    fn live_server_check() {
+        let place = place(std::path::Path::new(&std::env::var("NEOVAN_SERVER_TEST").unwrap())).unwrap();
+        let id = identity(&place).unwrap();
+        let ask = |command: &str| json!({"tool":"check","command":command,"id":"x"});
+        let said = check(&place, &id, &ask("seq 9000; exit 2"), || false).unwrap().unwrap();
+        assert!(said.starts_with("exit code: 2\n") && said.ends_with("9000\n"), "{said}");
+        assert_eq!(check(&place, "1:1", &ask("true"), || false).unwrap_err(), "Project directory changed");
+        let started = Instant::now();
+        let stopped = check(&place, &id, &ask("sleep 8; touch late"), || started.elapsed() > Duration::from_secs(4));
+        assert_eq!(stopped.unwrap_err(), "Stopped");
+        std::thread::sleep(Duration::from_secs(9));
+        let late = act(&place, &id, &json!({"tool":"read","path":"late"})).unwrap();
+        assert!(late.is_none(), "the command must end with the connection");
+    }
+
     #[test]
     fn a_server_folder_is_a_host_and_a_plain_absolute_path() {
         let ok = place(Path::new("ssh://web-1/srv/projects/мой сайт")).unwrap();
@@ -325,6 +363,6 @@ mod tests {
     fn only_requests_that_change_nothing_are_repeated() {
         let act = |tool: &str| json!({"op":"act","action":{"tool":tool}});
         assert!(repeatable(&json!({"op":"identity"})) && repeatable(&act("read")));
-        for tool in ["write", "remove", "run"] { assert!(!repeatable(&act(tool)), "{tool}"); }
+        for tool in ["write", "remove", "run", "check"] { assert!(!repeatable(&act(tool)), "{tool}"); }
     }
 }

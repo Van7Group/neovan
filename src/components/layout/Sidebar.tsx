@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useState, type MouseEvent as ReactMouseEvent } from "react";
-import { Archive, ArchiveRestore, ChevronRight, Clock, Pin, PinOff, Eraser, FolderOpen, MessageSquare, Palette, PencilLine, Plus, Search, Server, Settings as SettingsIcon, SquarePen, Trash2, X } from "lucide-react";
+import { Archive, ArchiveRestore, ChevronRight, Clock, Pin, PinOff, Eraser, FolderOpen, MessageSquare, Palette, ListChecks, PencilLine, Plus, Search, Server, Settings as SettingsIcon, SquarePen, Trash2, X } from "lucide-react";
 import type { ProjectIcon, ProjectItem } from "../../types";
 import { ProjectIconMenu, ProjectTile } from "../ui/controls";
 import { useLang } from "../../app/i18n";
@@ -25,6 +25,7 @@ interface SidebarProps {
   onProjectStyleChange: (projectId: string, icon: ProjectIcon, color: string) => void;
   onNewSessionInProject: (projectId: string) => void;
   onRemoveProject: (id: string) => void;
+  onCheckProject?: (id: string) => void;
   onRenameProject: (projectId: string, name: string) => void;
   onRenameSession: (projectId: string, sessionId: string, title: string) => void;
   onClearSession: (sessionId: string) => void;
@@ -51,7 +52,7 @@ export default function Sidebar({
   onOpenTasks,
   onProjectStyleChange,
   onNewSessionInProject,
-  onRemoveProject,
+  onRemoveProject, onCheckProject,
   onRenameProject,
   onRenameSession,
   onClearSession,
@@ -326,6 +327,10 @@ export default function Sidebar({
                 {onAssignFolder && <button type="button" onClick={() => { closeCtx(); onAssignFolder(ctxMenu.pid); }}>
                   <FolderOpen size={15} />
                   {t(projects.find(p => p.id === ctxMenu.pid)?.root ? "changeFolder" : "assignFolder")}
+                </button>}
+                {onCheckProject && projects.find(p => p.id === ctxMenu.pid)?.root && <button type="button" onClick={() => { closeCtx(); onCheckProject(ctxMenu.pid); }}>
+                  <ListChecks size={14} />
+                  {t("checkTitle")}
                 </button>}
                 <button type="button" onClick={() => { setRenamingProject(ctxMenu.pid); closeCtx(); }}>
                   <PencilLine size={14} />

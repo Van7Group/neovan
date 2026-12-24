@@ -1,5 +1,5 @@
 # Checks src-tauri/src/remote.py the way the app talks to it. Needs Linux: python3 tests/remote_helper.py
-import json, os, subprocess, sys, tempfile
+import json, os, subprocess, sys, tempfile, time
 
 source = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../src-tauri/src/remote.py"), encoding="utf-8").read()
 BOOT = "import sys,json;exec(json.loads(sys.stdin.buffer.readline()))"
@@ -70,6 +70,8 @@ with tempfile.TemporaryDirectory() as temp:
     out = ok("run", command="cat src/test.txt; pwd; exit 3")
     assert out.startswith("exit code: 3\n") and "Привет" in out and root in out, out
     assert "error" in act("run", command=" ")
+    out = ok("check", command="seq 9000; exit 2")
+    assert out.startswith("exit code: 2\n") and out.endswith("8999\n9000\n") and len(out) < 12100, len(out)
 
     # Git: the project is a part of a repository whose own programs must not start.
     assert ok("changes") is None
@@ -125,6 +127,16 @@ with tempfile.TemporaryDirectory() as temp:
     os.mkdir(root)
     assert "error" in act("list", path=".")
     assert "error" in ask(op="guidance", root=root, id=ident)
-helper.stdin.close()
+# A check stops, with everything it started, when the app hangs up.
+with tempfile.TemporaryDirectory() as temp:
+    root = os.path.realpath(temp)
+    ident = ask(op="identity", root=root)["ok"]
+    helper.stdin.write(json.dumps({"op": "act", "root": root, "id": ident, "action": {"tool": "check", "command": "sleep 2; touch late", "id": "x"}}).encode() + b"\n")
+    helper.stdin.flush()
+    time.sleep(0.5)
+    helper.stdin.close()
+    assert helper.wait(5) == 0
+    time.sleep(2.2)
+    assert not os.path.exists(root + "/late")
 assert helper.wait(5) == 0
 print("ok")

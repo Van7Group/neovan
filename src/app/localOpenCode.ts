@@ -39,7 +39,7 @@ export interface Touch {
 }
 
 // What the agent is doing right now. The words around it are up to the interface.
-export type StepKind = "read" | "search" | "edit" | "run" | "fetch" | "web" | "use" | "busy" | "limit";
+export type StepKind = "read" | "search" | "edit" | "run" | "fetch" | "web" | "use" | "busy" | "limit" | "check";
 export interface Step { kind: StepKind; text: string }
 
 interface Project {

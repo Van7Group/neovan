@@ -16,6 +16,8 @@ export type ProjectIcon =
 export interface ProjectItem {
   pinned?: boolean;
   root?: string;
+  // Run by the app after the agent changed files here.
+  check?: import("./app/check").Check;
   id: string;
   name: string;
   dot: string;
@@ -31,7 +33,9 @@ export type Block =
       // Key of the saved file copies, and whether these edits are undone right now.
       undo?: string; undone?: boolean;
       // Key of the saved journal, and whether files changed while the notes of the project did not.
-      journal?: string; stale?: boolean }
+      journal?: string; stale?: boolean;
+      // The project's check after these edits, and the name of the model when it reviewed the work of another.
+      check?: import("./app/check").CheckResult; review?: string }
   | { type: "tools"; segs: Seg[] }
   | { type: "changed"; count: number }
   | { type: "note"; text: string };
