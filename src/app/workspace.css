@@ -62,15 +62,21 @@
 .breakdown li:nth-child(2) i,.distribution i:nth-child(2){background:#59ac91}
 .breakdown li:nth-child(3) i,.distribution i:nth-child(3){background:var(--danger)}
 .breakdown li:nth-child(4) i,.distribution i:nth-child(4){background:#d59d45}
-.account-bars {margin-top:18px;border-top:1px solid var(--border);padding-top:6px}
-.account-bars>div {display:grid;grid-template-columns:minmax(96px,1fr) 2fr 3ch auto;gap:12px;align-items:center;padding:9px 0;font-size:13px;font-variant-numeric:tabular-nums}
+.account-bars {display:grid;grid-template-columns:minmax(96px,1fr) 2fr auto auto;column-gap:12px;margin-top:18px;border-top:1px solid var(--border);padding-top:6px}
+.account-bars>div {grid-column:1/-1;display:grid;grid-template-columns:subgrid;align-items:center;padding:9px 0;font-size:13px;font-variant-numeric:tabular-nums}
+.account-bars b {text-align:right}
 .account-bars span {display:flex;align-items:center;gap:6px}
 .account-bars small,.local-list small {color:var(--dim);font-size:12px}
 .account-bars progress {appearance:none;width:100%;height:7px}
 .account-bars progress::-webkit-progress-bar {background:var(--border);border-radius:6px;overflow:hidden}
 .account-bars progress::-webkit-progress-value {background:var(--info);border-radius:6px}
-.local-list {margin-top:14px}
-.local-list button {padding:12px 16px;width:100%;display:flex;text-align:left;align-items:center;justify-content:space-between;overflow-wrap:anywhere}
+/* One grid for the whole list, so every row keeps the same columns. The last one holds the check mark and the padding. */
+.local-list {margin-top:14px;display:grid;grid-template-columns:minmax(0,1fr) auto auto 32px;column-gap:18px}
+.local-list button {grid-column:1/-1;display:grid;grid-template-columns:subgrid;padding:12px 16px;text-align:left;align-items:center;overflow-wrap:anywhere}
+.local-list button>span:first-child {min-width:0}
+.local-list button>small {margin-top:0}
+.local-list button>.free-tag {margin-left:0;justify-self:start}
+.local-list button>small:nth-child(3) {text-align:right;font-variant-numeric:tabular-nums}
 .local-list small {display:block;margin-top:4px}
 .local-list button+button {border-top:1px solid var(--border)}
 .local-list button:hover,.local-list button[aria-pressed=true] {background:var(--hover)}
@@ -83,7 +89,7 @@
 .file-entry span {text-align:left}
 .proj-head>.lucide-pin {flex:none;color:var(--dim);margin-right:6px}
 
-.account-bars>div {grid-template-columns:minmax(96px,2fr) 2fr 3ch auto}
+.account-bars {grid-template-columns:minmax(96px,2fr) 2fr auto auto}
 .account-bars span {min-width:0}
 .account-bars span span {display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .account-bars svg {flex:none}
@@ -107,7 +113,7 @@
 .free-tag { display:inline-block; margin-left:8px; padding:1px 8px; border-radius:20px; font-size:11.5px; font-weight:500; color:var(--success); background:color-mix(in srgb,var(--success) 13%,transparent); white-space:nowrap }
 .prov-form { flex:1 0 100%; display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding-top:4px }
 .prov-form .key-input { flex:1 1 200px; min-width:0 } .prov-form a.set-btn { display:inline-flex; gap:6px; align-items:center; text-decoration:none } .prov-form p { flex:1 0 100%; margin:0; color:var(--danger); font-size:13px }
-.source-switch.model-filter { margin:8px } .model-filter button { padding:5px 10px; font-size:12.5px }
+.source-switch.model-filter { margin:8px } .settings-scroll .source-switch.model-filter { margin:14px 0 0 } .model-filter button { padding:5px 10px; font-size:12.5px }
 .drop-menu .model-filter { flex-wrap:nowrap } .drop-menu .model-filter button { width:auto; white-space:nowrap }
 .set-btn.danger { color:var(--danger) }
 
@@ -163,14 +169,15 @@
 .question label small {display:block;color:var(--dim);margin-top:2px}
 
 /* Actions under a message and the work log */
-.reply-actions {display:flex;flex-wrap:wrap;gap:4px}
+.reply-actions {display:flex;flex-wrap:wrap;gap:4px;margin-left:-6px}
+.reply-actions>.journal {margin-left:6px}
 .user-branch {opacity:0;margin-left:auto}
 .block.user:hover .user-branch,.user-branch:focus-visible {opacity:1}
 .journal {flex-basis:100%;margin-top:4px;padding:10px 12px;border:1px solid var(--border);border-radius:10px;font-size:13px}
 .journal p {margin:0 0 8px;color:var(--dim)}
 .journal ol {list-style:none;margin:0;padding:0;max-height:340px;overflow:auto;scrollbar-width:thin;scrollbar-color:var(--scroll) transparent}
 .journal li {display:flex;gap:10px;align-items:baseline;padding:3px 0;font-variant-numeric:tabular-nums}
-.journal time {flex:none;width:52px;color:var(--faint);text-align:right}
+.journal time {flex:none;min-width:32px;color:var(--faint)}
 .journal li>span {flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .journal li code {margin-left:8px;color:var(--dim)}
 .journal li b {flex:none;font-weight:500;color:var(--dim)}
@@ -187,3 +194,6 @@
 .check-result.bad summary svg {color:var(--danger)}
 .check-result code {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .reviewed {display:flex;align-items:center;gap:7px;margin:0 0 8px;color:var(--dim);font-size:13px}
+
+/* Rows without a delete button keep their switch in line with the others. */
+.set-group:has(.switch + button) .set-row > .switch:last-child {margin-right:37px}

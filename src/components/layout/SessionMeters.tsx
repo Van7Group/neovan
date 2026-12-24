@@ -87,7 +87,7 @@ export function SessionMeters({ provider, userTokens, tokens, messages, modelNam
         {tokensLeft && <div>{t("leftTokens")}<b>{rateText(tokensLeft)}</b></div>}
         {ratio !== undefined && <p>{t("ringNote")}</p>}
         {local && <Activity usage={usage}/>}
-        {local && <div>{profile ? t("profileNumber",{id:profile}) : t("localTemp")}<b>{stats?.sent ?? 0}</b></div>}
+        {local && <div>{profile ? t("profileNumber",{id:profile}) : t("localTemp")}<b>{fmt(stats?.sent ?? 0)}</b></div>}
         {local && localLimits.paused > 0 && <div>{t("pausedRoutes",{count:localLimits.paused})}
           {localLimits.next && <b>{new Date(localLimits.next.until).toLocaleString(lang)}</b>}</div>}
 

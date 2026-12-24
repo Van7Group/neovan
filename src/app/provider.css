@@ -4,8 +4,13 @@
 .pick-btn span, .model-menu button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer-row > .pick-btn:not(.model-pick) { flex: none; }
 .model-menu { width: min(390px, 100%); }
-.model-results { max-height: min(36vh, 320px); overflow-y: auto; scrollbar-width: thin; }
+/* Only the results scroll, the search and the last button always stay in view. */
+.drop-menu.model-menu:has(.model-results) { display: flex; flex-direction: column; overflow: hidden; }
+.model-menu > :not(.model-results) { flex: none; }
+.model-results { min-height: 0; overflow-y: auto; scrollbar-width: thin; }
 .model-menu button small { margin-left: auto; color: var(--dim); white-space: nowrap; }
+/* Room for the check mark, so the labels stay in one line. */
+.model-results button:not(:has(svg)) small { margin-right: 22px; }
 .model-menu button:disabled { color: var(--faint); cursor: default; }
 .model-menu button.model-manage { color: var(--text); border-top: 1px solid var(--border2); }
 .pv-search { display: flex; align-items: center; gap: 8px; padding: 10px; color: var(--dim); border-bottom: 1px solid var(--border2); }

@@ -423,7 +423,7 @@ function Remaining({ rate, label, now }: { rate?: Rate; label: string; now: numb
 }
 
 export function LimitsPage({ provider, onAdd }: Props) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const [labels, setLabels] = useState<Record<number,string>>({});
   const [accounts, setAccounts] = useState<number[]>([]);
   const [labelsFailed, setLabelsFailed] = useState(false);
@@ -469,7 +469,7 @@ export function LimitsPage({ provider, onAdd }: Props) {
           return <div key={i}><span title={labels[i]}><span>{labels[i] || (i ? t("profileNumber",{id:i}) : t("localTemp"))}</span>
             {provider.local && provider.profile === i && <Check size={13}/>}</span>
             <progress value={row?.sent ?? 0} max={largest}/>
-            <b>{row?.sent ?? 0}</b><small>HTTP 429: {row?.limited ?? 0}</small></div>;
+            <b>{(row?.sent ?? 0).toLocaleString(lang)}</b><small>HTTP 429: {(row?.limited ?? 0).toLocaleString(lang)}</small></div>;
         })}
       </section>
     </section>}
