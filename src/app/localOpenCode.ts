@@ -205,7 +205,8 @@ export async function localChat(id: string, history: ChatMessage[], display: (te
       if (answer) {
         approved++;
         const said = summary(questions ?? [], answer);
-        if (said) display(text += (text && !text.endsWith("\n") ? "\n\n" : "") + said);
+        const gap = text && !text.endsWith("\n") ? "\n\n" : "";
+        if (gap + said) display(text += gap + said);
       }
       await invoke("answer_opencode", { id: permission, allow: !!answer, answer: answer ?? null, ...(worker ? { worker } : slot ? { slot } : {}) });
       return;

@@ -141,6 +141,7 @@
 .git-row span small {margin-left:7px;color:var(--faint)}
 .git-state {flex:none;color:var(--dim)}
 .git-state.new {color:var(--success)}
+.git-state.secret {color:var(--danger)}
 .git-state.deleted,.git-state.conflict {color:var(--danger)}
 .git-file .diff {margin:2px 0 10px;border-radius:8px}
 .diff>div>button,.diff>div>i {display:inline-block;width:38px;padding-right:6px;font:inherit;font-style:normal;text-align:right;color:var(--faint);user-select:none}
@@ -150,7 +151,9 @@
 .git-commit footer {display:flex;align-items:center;justify-content:space-between;color:var(--dim)}
 
 /* Questions of the agent */
-.question {width:min(560px,90vw)}
+.approval.question {width:min(560px,90vw)}
+.question fieldset>.key-input {width:100%}
+.question footer button:first-child {margin-right:auto}
 .question-list {overflow:auto;display:grid;gap:18px}
 .question fieldset {border:0;padding:0;margin:0;min-width:0;display:grid;gap:6px}
 .question legend {font-weight:600;margin-bottom:8px;padding:0}

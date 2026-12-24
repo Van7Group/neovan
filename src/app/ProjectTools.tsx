@@ -69,7 +69,7 @@ export function useApproval() {
     web: t("once"),
     mcp: t("once"),
   };
-  const dialog = form ? <QuestionDialog key={form.id} questions={form.questions} chat={form.chat} onReply={reply => decide(true, reply)} /> : prompt && <div className="approval-backdrop">
+  const dialog = form ? <QuestionDialog key={form.id} questions={form.questions} chat={form.chat} onReply={reply => decide(true, reply)} onStop={() => decide(false)} /> : prompt && <div className="approval-backdrop">
     <section className="approval" role="alertdialog" aria-modal="true" aria-labelledby="approval-title"
       onKeyDown={e => { if (e.key === "Escape") decide(false);
         if (e.key === "Tab") {

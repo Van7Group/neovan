@@ -447,6 +447,7 @@ test("a question of the agent waits for the user and the answer stays in the cha
       if (name === "answer_opencode") { answers.push(args); done(); return true; }
       if (name !== "local_opencode") return null;
       const wait = new Promise(r => { done = r; });
+      args.stream.onmessage("Let me ask.");
       args.stream.onmessage({ permission: 7, tool: { toolCallId: "c", kind: "question", rawInput: {}, form } });
       await wait;
       if (!answers[0].allow) throw "denied";
@@ -456,9 +457,11 @@ test("a question of the agent waits for the user and the answer stays in the cha
       root: "C:\\demo", mode: "Plan", approve: async () => false, close() {}, refresh() {}, question }, undefined, undefined, 2);
     return { outcome, shown, answers };
   };
-  assert.deepEqual(await run(async questions => ({ [questions[0].id]: "Red" })), { outcome: "ok", shown: "**Which color?** Red\n\nPainted.",
+  assert.deepEqual(await run(async questions => ({ [questions[0].id]: "Red" })), { outcome: "ok", shown: "Let me ask.\n\n**Which color?** Red\n\nPainted.",
     answers: [{ id: 7, allow: true, answer: { q0: "Red" }, slot: 2 }] });
-  assert.deepEqual((await run(async () => ({}))).answers[0].answer, {});
+  const skipped = await run(async () => ({}));
+  assert.deepEqual(skipped.answers[0].answer, {});
+  assert.equal(skipped.shown, "Let me ask.\n\nPainted.");
   const stopped = await run(async () => undefined);
   assert.equal(stopped.outcome, "cancelled");
   assert.equal(stopped.answers[0].allow, false);

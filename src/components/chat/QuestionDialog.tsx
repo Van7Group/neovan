@@ -3,7 +3,7 @@ import { useLang } from "../../app/i18n";
 import { type Picked, type Question, reply, type Reply } from "../../app/questions";
 
 // An empty reply means the user skipped the questions and the agent goes on by itself.
-export function QuestionDialog({ questions, chat, onReply }: { questions: Question[]; chat: string; onReply: (reply: Reply) => void }) {
+export function QuestionDialog({ questions, chat, onReply, onStop }: { questions: Question[]; chat: string; onReply: (reply: Reply) => void; onStop: () => void }) {
   const { t } = useLang();
   const [picked, setPicked] = useState<Picked>({});
   const change = (id: string, next: Partial<Picked[string]>) =>
@@ -33,6 +33,7 @@ export function QuestionDialog({ questions, chat, onReply }: { questions: Questi
           value={picked[q.id]?.own ?? ""} onChange={e => change(q.id, { own: e.target.value })} />}
       </fieldset>)}</div>
       <footer>
+        <button type="button" className="set-btn" onClick={onStop}>{t("stop")}</button>
         <button type="button" className="set-btn" onClick={() => onReply({})}>{t("questionSkip")}</button>
         <button className="set-btn primary" disabled={!Object.keys(answers).length}>{t("questionSend")}</button>
       </footer>

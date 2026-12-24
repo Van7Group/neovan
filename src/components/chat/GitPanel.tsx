@@ -101,7 +101,7 @@ export function GitPanel({ root, revision, onNote }: { root: string; revision: n
               <button type="button" aria-expanded={!!open[file.path]} title={file.path}
                 onClick={() => setOpen(prev => ({ ...prev, [file.path]: !prev[file.path] }))}>
                 <ChevronRight size={13} /><span>{name}<small>{folder}</small></span>
-                <small className={"git-state " + file.state}>{t(file.secret ? "gitSecret" : STATES[file.state])}</small>
+                <small className={"git-state " + (file.secret ? "secret" : file.state)}>{t(file.secret ? "gitSecret" : STATES[file.state])}</small>
               </button>
             </div>
             {open[file.path] && <FileDiff root={root} file={file} stamp={stamp} onNote={onNote} />}
