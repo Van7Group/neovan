@@ -17,7 +17,9 @@ test("a called skill sends its text, its folder and the request", () => {
   const command = skillCommand(readSkill("release", "Look at tags."), ".claude/skills/release");
   const sent = expand("/release for July", [command]).text;
   assert.match(sent, /"release"[\s\S]*\.claude\/skills\/release[\s\S]*Look at tags\.\n\nfor July$/);
-  assert.match(expand("/fix 12", [skillCommand(readSkill("fix", "Fix issue $1."), "x")]).text, /Fix issue 12\.$/);
+  assert.match(expand("/fix 12", [skillCommand(readSkill("fix", "Fix issue $ARGUMENTS."), "x")]).text, /Fix issue 12\.$/);
+  // Code samples in a skill stay as they are.
+  assert.match(expand("/sum", [skillCommand(readSkill("sum", "Run awk '{print $1}'"), "x")]).text, /\{print \$1\}/);
 });
 
 test("project skills are found in every usual folder, the first one wins", async () => {

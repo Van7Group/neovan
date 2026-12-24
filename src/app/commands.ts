@@ -39,10 +39,12 @@ export async function loadCommands(read: (action: { tool: "list" | "read"; path:
   return [...found.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
-function fill(body: string, args: string) {
+// "$1" in a skill is usually part of a code sample, so only commands take numbered words.
+function fill(body: string, args: string, numbered: boolean) {
   const words = [...args.matchAll(/"([^"]*)"|(\S+)/g)].map(m => m[1] ?? m[2]);
   let used = false;
-  const text = body.replace(/\$(ARGUMENTS|[1-9])(?!\d)/g, (_, key: string) => {
+  const text = body.replace(/\$(ARGUMENTS|[1-9])(?!\d)/g, (raw, key: string) => {
+    if (!numbered && key !== "ARGUMENTS") return raw;
     used = true;
     return key === "ARGUMENTS" ? args : words[Number(key) - 1] ?? "";
   });
@@ -55,7 +57,7 @@ export function expand(raw: string, custom: CustomCommand[] = []): { mode?: Auto
   if (!match) {
     const own = /^\/([\p{L}\p{N}_-]+)(?:\s+([\s\S]*))?$/u.exec(raw.trim());
     const command = own && custom.find(c => c.name === own[1].toLowerCase());
-    return command ? { text: fill(command.body, own[2] ?? ""), title: raw.trim() } : undefined;
+    return command ? { text: fill(command.body, own[2] ?? "", !command.skill), title: raw.trim() } : undefined;
   }
   const [, name, rest = ""] = match;
   const title = rest || raw.trim();
