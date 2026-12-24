@@ -1,3 +1,4 @@
+import { readQuestions, summary, type Question, type Reply } from "./questions.ts";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type { ChatMessage } from "./protocols";
 import type { Outcome } from "./providerStore";
@@ -46,6 +47,8 @@ interface Project {
   // Write workers only: project-relative files or folders the agent may change.
   scope?: string[];
   approve: (item: Approval) => Promise<boolean>;
+  // Undefined when the chat was stopped, an empty reply when the user skipped.
+  question?: (questions: Question[]) => Promise<Reply | undefined>;
   close: () => void;
   refresh: () => void;
   touch?: Touch;
@@ -57,6 +60,7 @@ interface Project {
 interface Tool {
   toolCallId: string;
   kind: string;
+  form?: unknown;
   name?: string;
   title?: string;
   rawInput: { command?: string; cwd?: string; path?: string; query?: string; url?: string };
@@ -194,6 +198,18 @@ export async function localChat(id: string, history: ChatMessage[], display: (te
       return;
     }
     const { permission, tool } = event;
+    if (tool.kind === "question") {
+      const questions = readQuestions(tool.form);
+      const answer = questions && project?.question ? await project.question(questions) : {};
+      if (closed || stopped()) return;
+      if (answer) {
+        approved++;
+        const said = summary(questions ?? [], answer);
+        if (said) display(text += (text && !text.endsWith("\n") ? "\n\n" : "") + said);
+      }
+      await invoke("answer_opencode", { id: permission, allow: !!answer, answer: answer ?? null, ...(worker ? { worker } : slot ? { slot } : {}) });
+      return;
+    }
     let allow = false;
     if (project && (project.mode === "Build" || ["read", "search"].includes(tool.kind) || webTool(tool.name))) {
       allow = await project.approve(preview(tool));

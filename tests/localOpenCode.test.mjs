@@ -438,3 +438,28 @@ test("web and server tools ask with their real target, and the running step is s
   assert.deepEqual(asked.map(a => a[0]), ["web", "web"], "a plan may look things up but not use servers");
   assert.deepEqual(answers, [true, true, false]);
 });
+
+test("a question of the agent waits for the user and the answer stays in the chat", async () => {
+  const form = { properties: { q0: { type: "string", title: "Color", description: "Which color?", oneOf: [{ const: "Red", title: "Red" }] } } };
+  const run = async question => {
+    const answers = []; let shown = "", done;
+    window.__TAURI_INTERNALS__.invoke = async (name, args) => {
+      if (name === "answer_opencode") { answers.push(args); done(); return true; }
+      if (name !== "local_opencode") return null;
+      const wait = new Promise(r => { done = r; });
+      args.stream.onmessage({ permission: 7, tool: { toolCallId: "c", kind: "question", rawInput: {}, form } });
+      await wait;
+      if (!answers[0].allow) throw "denied";
+      args.stream.onmessage("Painted.");
+    };
+    const outcome = await localChat(model, history, text => { shown = text; }, () => false, 0, "", {
+      root: "C:\\demo", mode: "Plan", approve: async () => false, close() {}, refresh() {}, question }, undefined, undefined, 2);
+    return { outcome, shown, answers };
+  };
+  assert.deepEqual(await run(async questions => ({ [questions[0].id]: "Red" })), { outcome: "ok", shown: "**Which color?** Red\n\nPainted.",
+    answers: [{ id: 7, allow: true, answer: { q0: "Red" }, slot: 2 }] });
+  assert.deepEqual((await run(async () => ({}))).answers[0].answer, {});
+  const stopped = await run(async () => undefined);
+  assert.equal(stopped.outcome, "cancelled");
+  assert.equal(stopped.answers[0].allow, false);
+});

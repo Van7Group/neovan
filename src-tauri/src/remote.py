@@ -193,6 +193,112 @@ def listing(root, path):
     return "\n".join(sorted(names))
 
 
+def git(root, args, data=b"", limit=8 << 20):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(LC_ALL="C", GIT_TERMINAL_PROMPT="0", GIT_LITERAL_PATHSPECS="1", GIT_OPTIONAL_LOCKS="0")
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err, tempfile.TemporaryFile() as given:
+        given.write(data)
+        given.seek(0)
+        try:
+            child = subprocess.Popen(["git"] + args, cwd=root, env=env, stdin=given, stdout=out, stderr=err, start_new_session=True)
+        except FileNotFoundError:
+            raise Refused("git_missing")
+        until = time.monotonic() + 90
+        while child.poll() is None:
+            if time.monotonic() > until or os.fstat(out.fileno()).st_size > limit:
+                os.killpg(child.pid, signal.SIGKILL)
+                child.wait()
+                raise Refused("Command exceeded time or output limit")
+            time.sleep(0.01)
+        out.seek(0)
+        err.seek(0)
+        return child.returncode == 0, out.read(), err.read(4000).decode("utf-8", "replace").strip()
+
+
+def quiet(root):
+    # Looking at changes must not start programs named by the repository itself.
+    args = ["-c", "core.fsmonitor=false"]
+    names = git(root, ["config", "--includes", "--name-only", "-z", "--get-regexp", r"^filter\..*\.(clean|smudge|process|required)$"])[1]
+    for name in names.decode("utf-8", "replace").split("\0"):
+        if "=" in name:
+            raise Refused("git_filter")
+        if name:
+            args += ["-c", name + ("=false" if name.endswith(".required") else "=")]
+    return args
+
+
+def changes(root):
+    good, out, err = git(root, ["rev-parse", "--show-prefix"])
+    if not good:
+        if "not a git repository" in err:
+            return None
+        raise Refused(err)
+    prefix = out.decode().rstrip("\n")
+    good, out, _ = git(root, ["symbolic-ref", "--short", "-q", "HEAD"])
+    branch = (out if good else git(root, ["rev-parse", "--short", "HEAD"])[1]).decode().strip()
+    good, out, err = git(root, quiet(root) + ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=all", "--no-renames", "--", "."])
+    if not good:
+        raise Refused(err)
+    files, more = [], 0
+    for entry in out.split(b"\0"):
+        if len(entry) <= 3:
+            continue
+        try:
+            code, path = entry[:2].decode(), entry[3:].decode()
+        except UnicodeDecodeError:
+            more += 1
+            continue
+        if not path.startswith(prefix) or path == prefix or path.endswith("/"):
+            continue
+        if len(files) == 500:
+            more += 1
+            continue
+        path = path[len(prefix):]
+        if code == "??":
+            state = "new"
+        elif code in ("DD", "AU", "UD", "UA", "DU", "AA", "UU"):
+            state = "conflict"
+        elif not os.path.lexists(root + "/" + path):
+            state = "deleted"
+        else:
+            state = "new" if code[0] == "A" else "changed"
+        files.append({"path": path, "state": state, "secret": not all(allowed(p) for p in path.split("/"))})
+    return json.dumps({"branch": branch, "files": files, "more": more})
+
+
+def plain(path):
+    return bool(path) and "\0" not in path and not path.startswith("/") and all(p not in ("", ".", "..") for p in path.split("/"))
+
+
+def original(root, path):
+    if not plain(path) or not all(allowed(p) for p in path.split("/")):
+        raise Refused("Restricted name")
+    good, out, _ = git(root, ["cat-file", "blob", "HEAD:./" + path])
+    if not good:
+        return None
+    try:
+        text = out.decode("utf-8")
+    except UnicodeDecodeError:
+        text = "\0"
+    if len(out) > LIMIT or "\0" in text:
+        raise Refused("Expected UTF-8 text up to 128 KiB")
+    return text
+
+
+def commit(root, message, paths):
+    if not message.strip() or len(message.encode()) > 10000 or "\0" in message:
+        raise Refused("Invalid message")
+    if not paths or len(paths) > 500 or not all(plain(p) for p in paths):
+        raise Refused("Invalid files")
+    names = "\0".join(paths).encode()
+    listed = ["--pathspec-from-file=-", "--pathspec-file-nul"]
+    for args in (["add", "-A"] + listed, ["commit", "--quiet", "--only", "--message=" + message.strip()] + listed):
+        good, out, err = git(root, args, names)
+        if not good:
+            raise Refused(err or out.decode("utf-8", "replace").strip()[:4000])
+    return git(root, ["rev-parse", "--short", "HEAD"])[1].decode().strip()
+
+
 def act(root, action):
     tool = action["tool"]
     if tool == "list":
@@ -214,6 +320,12 @@ def act(root, action):
         return remove(root, action["path"], action["before"])
     if tool == "run":
         return run(root, action["command"])
+    if tool == "changes":
+        return changes(root)
+    if tool == "original":
+        return original(root, action["path"])
+    if tool == "commit":
+        return commit(root, action["message"], action["paths"])
     raise Refused("Unknown action")
 
 

@@ -71,6 +71,37 @@ with tempfile.TemporaryDirectory() as temp:
     assert out.startswith("exit code: 3\n") and "Привет" in out and root in out, out
     assert "error" in act("run", command=" ")
 
+    # Git: the project is a part of a repository whose own programs must not start.
+    assert ok("changes") is None
+    sh = lambda *a: subprocess.run(["git", *a], cwd=temp, check=True, stdout=subprocess.DEVNULL)
+    sh("init", "-q", "-b", "main")
+    for key, value in [("user.name", "Test"), ("user.email", "test@example.com"), ("commit.gpgsign", "false")]:
+        sh("config", key, value)
+    open(root + "/.gitignore", "w").write("node_modules\nbinary\n.env\naway\n")
+    open(root + "/[x].txt", "w").write("one\n")
+    listed = lambda: [(f["path"], f["state"]) for f in json.loads(ok("changes"))["files"]]
+    assert listed() == [(".gitignore", "new"), ("[x].txt", "new"), ("src/test.txt", "new")], listed()
+    assert ok("commit", message="First\n\nMore", paths=[".gitignore", "[x].txt", "src/test.txt"])
+    open(root + "/id_rsa", "w").write("x")
+    assert [f["path"] for f in json.loads(ok("changes"))["files"] if f["secret"]] == ["id_rsa"]
+    os.unlink(root + "/id_rsa")
+    for key in ["filter.bad.clean", "filter.bad.process", "core.fsmonitor"]:
+        sh("config", key, "touch '%s/started'; cat" % temp)
+    sh("config", "filter.bad.required", "true")
+    open(temp + "/.git/info/attributes", "w").write("* filter=bad\n")
+    open(root + "/[x].txt", "w").write("two\n")
+    os.unlink(root + "/src/test.txt")
+    assert listed() == [("[x].txt", "changed"), ("src/test.txt", "deleted")], listed()
+    assert ok("original", path="[x].txt") == "one\n" and ok("original", path="none") is None
+    assert not os.path.exists(temp + "/started")
+    for key in ["filter.bad.clean", "filter.bad.process", "core.fsmonitor", "filter.bad.required"]:
+        sh("config", "--unset", key)
+    assert ok("commit", message="Second", paths=["src/test.txt"])
+    assert listed() == [("[x].txt", "changed")] and json.loads(ok("changes"))["branch"] == "main"
+    for bad in ["../outside/a", "/etc/passwd", ""]:
+        assert "error" in act("original", path=bad) and "error" in act("commit", message="x", paths=[bad]), bad
+    assert "error" in act("original", path=".env") and "error" in act("commit", message=" ", paths=["[x].txt"])
+
     inside = lambda p: ask(op="inside", root=root, id=ident, path=p).get("ok")
     assert inside(root + "/src/new/file") is True and inside(root + "/src/test.txt") is True
     for bad in [root + "/away/a", temp + "/outside/a", root + "/../outside/a", "src/a", root + "2/a"]:

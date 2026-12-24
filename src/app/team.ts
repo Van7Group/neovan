@@ -1,3 +1,4 @@
+import type { Question, Reply } from "./questions.ts";
 import type { Approval } from "./agent";
 import { localChat, stopLocal, type Step, type Touch } from "./localOpenCode";
 import { orchestrate, workerPrompt, type Job, type Progress } from "./orchestrator";
@@ -47,6 +48,7 @@ interface Team {
   touch?: Touch;
   // What the lead does right now, for the working line.
   step?: (now?: Step) => void;
+  question?: (questions: Question[]) => Promise<Reply | undefined>;
 }
 
 export async function runTeam(o: Team) {
@@ -69,6 +71,7 @@ export async function runTeam(o: Team) {
     let closed = false;
     return {
       root: o.root, mode: slot && !scope ? "Explore" : "Build", scope, refresh: o.refresh, touch: o.touch, step: slot ? undefined : o.step,
+      question: slot ? undefined : o.question,
       done: (tool: { name: string; ok: boolean; edit?: { path: string; before: string; after: string } }) => {
         const edit = tool.edit;
         if (edit) o.changes(all(edit.path, edit.before, edit.after));

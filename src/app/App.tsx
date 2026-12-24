@@ -38,6 +38,8 @@ import { changeLog, type FileChange, relative } from "./diff";
 import { freeModel, hostProfile, place, serverFailure, serverProblem } from "./remote";
 import { ServerDialog } from "../components/project/ServerDialog";
 import { applyUndo, recorder } from "./undo";
+import type { Question } from "./questions";
+import { GitPanel } from "../components/chat/GitPanel";
 import { loadUndo, pruneUndo, saveUndo } from "./undoStore";
 
 const THEME_KEY = "neovan-theme";
@@ -174,6 +176,7 @@ function Shell() {
   const [sideOpen, setSideOpen] = useState(() => loadBool("neovan-sidebar", true));
   useEffect(() => { localStorage.setItem("neovan-sidebar", sideOpen ? "1" : "0"); }, [sideOpen]);
   const [panelOpen, setPanelOpen] = useState(false);
+  const [gitOpen, setGitOpen] = useState(false);
   const [settingsPage, setSettingsPage] = useState<PageId | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [autoScroll, setAutoScroll] = useState(() => loadBool(AUTOSCROLL_KEY, true));
@@ -740,6 +743,7 @@ function Shell() {
       if (automatic(mode, agent, action, root) || remembered(action)) return Promise.resolve(true);
       return approval.ask(root, model.name, action, agent === "Build" || action.kind === "web" ? lasting(action) : undefined, sid);
     };
+    const question = (questions: Question[]) => held() ? approval.askUser(questions, requestTitle.slice(0, 100), sid) : Promise.resolve(undefined);
     const log = root ? changeLog(root) : undefined;
     // File copies for undo. A continued run adds to the copies of its first part.
     const replyAt = resume ? resume.at! : (blocksBySession[sid]?.length ?? 0) + 1;
@@ -763,7 +767,7 @@ function Shell() {
         provider.limitsOf(), isStopped,
         ({ model: candidateModel, profile }) => localChat(candidateModel, history, onText, isStopped, profile, sid, root ? {
           root, mode: agent,
-          approve, touch, step: onStep,
+          approve, touch, step: onStep, question,
           close: () => approval.dismiss(sid),
           refresh: () => setRevision(n => n + 1),
           done: ({ edit }) => { if (edit && log) setChanges(sid, log(edit.path, edit.before, edit.after)); },
@@ -797,7 +801,7 @@ function Shell() {
       approve: (name, action) => approval.ask(root, name, action, lasting(action), sid),
       automatic: action => held() && (automatic(mode, "Build", action, root) || remembered(action)),
       changes: files => setChanges(sid, [...priorChanges.filter(old => !files.some(f => f.path === old.path)), ...files]),
-      dismiss: () => approval.dismiss(sid), refresh: () => setRevision(n => n + 1), touch, step: onStep,
+      dismiss: () => approval.dismiss(sid), refresh: () => setRevision(n => n + 1), touch, step: onStep, question,
     }) : root && !provider.local ? runAgent({
       root, history, request, display, build: agent === "Build", lang,
       rules: () => projectRules(path => invoke<string | null>("project_action", { root, action: { tool: "read", path } })),
@@ -1279,13 +1283,17 @@ function Shell() {
             {panelOpen && (
               <aside className="side-panel">
                 <div className="sp-head">
-                  <span className="sp-title">{t("sessionDetails")}</span>
+                  {root && connected ? <div className="sp-tabs" role="group" aria-label={t("sessionDetails")}>
+                    <button type="button" aria-pressed={!gitOpen} onClick={() => setGitOpen(false)}>{t("filesLabel")}</button>
+                    <button type="button" aria-pressed={gitOpen} onClick={() => setGitOpen(true)}>{t("gitTab")}</button>
+                  </div> : <span className="sp-title">{t("sessionDetails")}</span>}
                   <button type="button" className="x" onClick={() => setPanelOpen(false)} aria-label={t("closePanel")}>
                     <X size={14} />
                   </button>
                 </div>
+                {root && connected && gitOpen ? <GitPanel key={root} root={root} revision={revision} onNote={addQuote} /> : <>
                 {lastChanges && <ChangeList changes={lastChanges} />}
-                {root && connected && <FileBrowser key={root} root={root} revision={revision} changes={lastChanges} />}
+                {root && connected && <FileBrowser key={root} root={root} revision={revision} changes={lastChanges} />}</>}
                 {!connected && !restoring && isTauri() && !place(root) && <button className="set-btn panel-folder" onClick={() => pickFolder(activeProjectId || undefined)}>
                   {activeProject && !root ? t("assignFolder") : t("openFolder")}
                 </button>}

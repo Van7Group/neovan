@@ -51,9 +51,12 @@ impl Gate {
 
 #[tauri::command]
 pub fn answer_opencode(
-    state: tauri::State<'_, Local>, id: u32, allow: bool, worker: Option<u8>, slot: Option<u8>,
+    state: tauri::State<'_, Local>, id: u32, allow: bool, answer: Option<Value>, worker: Option<u8>, slot: Option<u8>,
 ) -> bool {
-    state.channel_in(worker, slot).is_ok_and(|pool| pool.gate.respond(Some(id), allow))
+    state.channel_in(worker, slot).is_ok_and(|pool| {
+        if let Ok(mut kept) = pool.answer.lock() { *kept = answer; }
+        pool.gate.respond(Some(id), allow)
+    })
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -273,6 +276,8 @@ struct Pool {
     busy: AtomicBool,
     epoch: AtomicU64,
     gate: Gate,
+    // What the user chose in a form of the agent, set just before the gate opens.
+    answer: Arc<Mutex<Option<Value>>>,
     engine: Mutex<Option<Engine>>,
     // Stop must not wait for a blocked read on the RPC thread.
     current: Mutex<Weak<Mutex<Child>>>,
@@ -587,6 +592,7 @@ struct Engine {
     models: Vec<Value>,
     // Tools refused during the current prompt because they left the worker's files.
     refused: u8,
+    answer: Arc<Mutex<Option<Value>>>,
 }
 
 // None means the process has ended.
@@ -818,6 +824,7 @@ impl Engine {
             turn: None,
             models: Vec::new(),
             refused: 0,
+            answer: Arc::default(),
         }
     }
 
@@ -842,6 +849,7 @@ impl Engine {
         *pool.current.lock().map_err(|_| "busy")? = Arc::downgrade(&process.child);
         if !lease.current() { return Err("closed".into()); }
         let mut engine = Self::attach(Arc::clone(&process), profile, project);
+        engine.answer = Arc::clone(&pool.answer);
         emit(json!({"stage":"engineSession"}));
         if let Err(error) = engine.new_session() {
             if pool.explore { pool.shared.forget(&process); }
@@ -877,7 +885,11 @@ impl Engine {
         // No inherited API keys. Pass only what the Windows toolchain needs.
         let shell = system.join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
         let mut permission = permissions(project.as_ref().map(|p| p.build), lease.pool.explore, &server_names(&lease.servers));
-        if project.is_some() && !lease.pool.explore { crate::skills::permit(&mut permission, &lease.skills); }
+        if project.is_some() && !lease.pool.explore {
+            crate::skills::permit(&mut permission, &lease.skills);
+            // Older engines of servers cannot show questions, so only this one offers them.
+            permission["question"] = json!("allow");
+        }
         // NeoVan names chats itself. OpenCode would ask a paid model of the provider for a title.
         let (provider, secrets) = provider_config(root, &lease.keys).map_err(|_| "temp")?;
         let mut config = json!({"permission":permission,"shell":shell,"provider":provider,
@@ -990,7 +1002,7 @@ impl Engine {
             }
             Self::attach(Arc::clone(&process), profile, project).call(
                 "initialize",
-                json!({"protocolVersion":1,"clientCapabilities":{}}),
+                json!({"protocolVersion":1,"clientCapabilities":{"elicitation":{"form":{}}}}),
                 |_| true,
             ).map(|_| ())
         };
@@ -1106,6 +1118,25 @@ impl Engine {
                 self.process.send(&response)?;
                 if soft { self.refused += 1; continue; }
                 if !allowed { return Err("denied".into()); }
+                continue;
+            }
+            if msg["method"] == "elicitation/create" && msg.get("id").is_some() {
+                let params = &msg["params"];
+                let ours = method == "session/prompt" && params["sessionId"].as_str() == self.session.as_deref();
+                let started = Instant::now();
+                if let Ok(mut old) = self.answer.lock() { *old = None; }
+                let answered = ours && self.project.is_some() && params["mode"] == "form"
+                    && emit(json!({"ask":{"toolCallId":params["toolCallId"],"kind":"question","rawInput":{},"form":params["requestedSchema"]}}));
+                let content = self.answer.lock().ok().and_then(|mut a| a.take()).filter(|_| answered);
+                deadline += started.elapsed();
+                if ours {
+                    heard = true;
+                    deadline = Instant::now() + prompt_silence(true);
+                }
+                let result = if answered { json!({"action":"accept","content":content.unwrap_or(json!({}))}) }
+                    else { json!({"action":"cancel"}) };
+                self.process.send(&json!({"jsonrpc":"2.0","id":msg["id"],"result":result}))?;
+                if ours && !answered { return Err("denied".into()); }
                 continue;
             }
             if msg.get("method").is_some() && msg.get("id").is_some() {
@@ -1844,6 +1875,33 @@ mod tests {
         let mut lease = local.reserve(None, &[]).unwrap();
         lease.folder = "1:1".into();
         assert_eq!(lease.request(100, project(true), None, None, None, None, |_| true).unwrap_err(), "ssh_folder");
+    }
+
+    #[test]
+    #[ignore = "contacts a real model through the bundled CLI"]
+    fn live_question() {
+        use std::cell::{Cell, RefCell};
+        let dir = tempfile::tempdir().unwrap();
+        let project = Some(Project { root: dunce::canonicalize(dir.path()).unwrap(), build: false, scope: None });
+        let local = Local::default();
+        let (forms, answer) = (Cell::new(0), RefCell::new(String::new()));
+        let prompt = "Use the question tool once to ask me which color I want, with the options Red and Blue. Then reply only with the color I chose.";
+        local.reserve(None, &[]).unwrap().request(live_profile(), project, Some(live_model()), Some(prompt.into()), None, Some("first".into()), |event| {
+            if let Some(text) = event.as_str() { answer.borrow_mut().push_str(text); }
+            let Some(tool) = event.get("ask") else { return true };
+            assert_eq!(tool["kind"], "question", "{tool}");
+            println!("{}", tool["form"]);
+            assert_eq!(tool["form"]["properties"]["q0"]["oneOf"][1]["const"], "Blue");
+            forms.set(forms.get() + 1);
+            let pool = &local.0[0];
+            pool.gate.ask(tool, |e| {
+                *pool.answer.lock().unwrap() = Some(json!({"q0":"Blue"}));
+                pool.gate.respond(Some(e["permission"].as_u64().unwrap() as u32), true)
+            })
+        }).unwrap();
+        println!("{}", answer.borrow());
+        assert_eq!(forms.get(), 1);
+        assert!(answer.borrow().contains("Blue"));
     }
 
     #[test]

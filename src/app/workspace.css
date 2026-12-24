@@ -120,3 +120,41 @@
 .server-path input { flex:1;min-width:0;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--composer);color:var(--text);font-size:13px }
 .server-folders { height:min(260px,34vh);overflow-y:auto;margin-top:8px }
 .server-folders .file-entry { gap:10px;padding:7px 8px }
+
+/* Git changes in the side panel */
+.side-panel:has(.git-panel) {width:min(460px,42vw)}
+.sp-tabs {display:flex;gap:4px}
+.sp-head .sp-tabs button {padding:4px 10px;border-radius:7px;font-size:13px;color:var(--dim)}
+.sp-head .sp-tabs button:hover,.sp-head .sp-tabs button[aria-pressed=true] {background:var(--hover);color:var(--text)}
+.git-panel {flex:1;min-height:0;display:flex;flex-direction:column;padding:0 12px 12px;font-size:13px}
+.git-panel p {margin:12px 8px;color:var(--dim);overflow-wrap:anywhere;white-space:pre-wrap}
+.git-panel p[role=alert] {color:var(--danger)}
+.git-panel .git-note {max-height:140px;overflow:auto;flex:none}
+.git-files {flex:1;min-height:0;overflow:auto;scrollbar-width:thin;scrollbar-color:var(--scroll) transparent}
+.git-row {display:flex;align-items:center;gap:8px;border-radius:6px;padding-left:6px}
+.git-row:hover {background:var(--hover)}
+.git-row input {flex:none}
+.git-row button {flex:1;min-width:0;display:flex;align-items:center;gap:7px;padding:7px 6px 7px 0;color:var(--text);text-align:left}
+.git-row button svg {flex:none;color:var(--dim)}
+.git-row button[aria-expanded=true] svg {transform:rotate(90deg)}
+.git-row span {flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.git-row span small {margin-left:7px;color:var(--faint)}
+.git-state {flex:none;color:var(--dim)}
+.git-state.new {color:var(--success)}
+.git-state.deleted,.git-state.conflict {color:var(--danger)}
+.git-file .diff {margin:2px 0 10px;border-radius:8px}
+.diff>div>button,.diff>div>i {display:inline-block;width:38px;padding-right:6px;font:inherit;font-style:normal;text-align:right;color:var(--faint);user-select:none}
+.diff>div>button:hover,.diff>div>button:focus-visible {background:var(--info);color:var(--card)}
+.git-commit {flex:none;display:grid;gap:8px;padding-top:10px;border-top:1px solid var(--border)}
+.git-commit textarea {width:100%;resize:vertical;font:inherit;padding:8px 10px}
+.git-commit footer {display:flex;align-items:center;justify-content:space-between;color:var(--dim)}
+
+/* Questions of the agent */
+.question {width:min(560px,90vw)}
+.question-list {overflow:auto;display:grid;gap:18px}
+.question fieldset {border:0;padding:0;margin:0;min-width:0;display:grid;gap:6px}
+.question legend {font-weight:600;margin-bottom:8px;padding:0}
+.question label {display:flex;gap:10px;align-items:flex-start;padding:9px 12px;border:1px solid var(--border);border-radius:9px;cursor:pointer}
+.question label:hover,.question label:has(:checked) {background:var(--hover);border-color:var(--border2)}
+.question label input {margin-top:3px;flex:none}
+.question label small {display:block;color:var(--dim);margin-top:2px}

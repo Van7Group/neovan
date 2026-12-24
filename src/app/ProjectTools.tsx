@@ -6,12 +6,16 @@ import { useLang } from "./i18n";
 import { diffFile, type FileChange } from "./diff";
 import { place, serverProblem } from "./remote";
 import { Counts, DiffView } from "../components/chat/Changes";
+import { QuestionDialog } from "../components/chat/QuestionDialog";
+import type { Question, Reply } from "./questions";
 
-type Queued = { resolve: (allow: boolean) => void; owner?: string;
-  prompt: Approval & { root: string; model: string; always?: () => void } };
+type Prompt = Approval & { root: string; model: string; always?: () => void };
+type Form = { kind: "question"; id: string; questions: Question[]; chat: string };
+type Queued = { resolve: (allow: boolean, reply?: Reply) => void; owner?: string; prompt: Prompt | Form };
 
 export function useApproval() {
-  const [prompt, setPrompt] = useState<Queued["prompt"] | null>(null);
+  const [shown, setPrompt] = useState<Queued["prompt"] | null>(null);
+  const form = shown?.kind === "question" ? shown : null, prompt = shown?.kind === "question" ? null : shown;
   const queue = useRef<Queued[]>([]);
   // Kept for presence checks in App shortcuts: the resolve of the shown question.
   const pending = useRef<((allow: boolean) => void) | null>(null);
@@ -20,9 +24,9 @@ export function useApproval() {
     pending.current = next ? next.resolve : null;
     setPrompt(next ? next.prompt : null);
   };
-  const decide = (allow: boolean) => {
+  const decide = (allow: boolean, reply?: Reply) => {
     const head = queue.current.shift();
-    head?.resolve(allow);
+    head?.resolve(allow, reply);
     showNext();
   };
   // "always" raises the access of this chat, so the same question is not asked again.
@@ -30,6 +34,13 @@ export function useApproval() {
   const ask = (root: string, model: string, action: Approval, always?: () => void, owner?: string) =>
     new Promise<boolean>(resolve => {
       queue.current.push({ resolve, owner, prompt: { ...action, root, model, always } });
+      if (queue.current.length === 1) showNext();
+    });
+  // Questions of the agent wait in the same queue. No reply means the chat was stopped.
+  const askUser = (questions: Question[], chat: string, owner?: string) =>
+    new Promise<Reply | undefined>(resolve => {
+      queue.current.push({ resolve: (allow, reply) => resolve(allow ? reply ?? {} : undefined), owner,
+        prompt: { kind: "question", id: crypto.randomUUID(), questions, chat } });
       if (queue.current.length === 1) showNext();
     });
   // Deny every queued question of one chat (its Stop button or a finished run).
@@ -58,7 +69,7 @@ export function useApproval() {
     web: t("once"),
     mcp: t("once"),
   };
-  const dialog = prompt && <div className="approval-backdrop">
+  const dialog = form ? <QuestionDialog key={form.id} questions={form.questions} chat={form.chat} onReply={reply => decide(true, reply)} /> : prompt && <div className="approval-backdrop">
     <section className="approval" role="alertdialog" aria-modal="true" aria-labelledby="approval-title"
       onKeyDown={e => { if (e.key === "Escape") decide(false);
         if (e.key === "Tab") {
@@ -89,7 +100,7 @@ export function useApproval() {
       </footer>
     </section>
   </div>;
-  return { ask, dialog, pending, dismiss };
+  return { ask, askUser, dialog, pending, dismiss };
 }
 
 export const FileBrowser = memo(function FileBrowser({ root, revision, changes = [] }: { root: string; revision: number; changes?: FileChange[] }) {

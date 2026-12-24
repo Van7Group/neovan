@@ -162,6 +162,10 @@ pub enum Action {
     // Undo of a file the agent created. Only the exact expected content is removed.
     Remove { path: String, before: String },
     Run { command: String },
+    // Git, for the panel of changes only. The agent uses its own commands.
+    Changes {},
+    Original { path: String },
+    Commit { message: String, paths: Vec<String> },
 }
 
 #[tauri::command]
@@ -346,8 +350,33 @@ fn perform(root: &Path, action: Action) -> io::Result<Option<String>> {
         Action::Search { path, query } => search(root, resolve(root, &path, false)?, &query)?,
         Action::Files {} => files(root),
         Action::Run { command } => run(root, &command)?,
+        Action::Changes {} => return crate::git::changes(root),
+        Action::Original { path } => return crate::git::original(root, &path),
+        Action::Commit { message, paths } => crate::git::commit(root, &message, &paths)?,
     };
     Ok(Some(result))
+}
+
+// Waits for a program that writes into `log`, and ends it with its children when it takes too much.
+pub(crate) fn finish(mut child: std::process::Child, log: &fs::File, time: Duration, size: u64) -> io::Result<std::process::ExitStatus> {
+    let started = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait()? { return Ok(status); }
+        if started.elapsed() > time || log.metadata()?.len() > size {
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                if let Some(system) = std::env::var_os("SystemRoot") {
+                    let _ = Command::new(PathBuf::from(system).join(r"System32\taskkill.exe"))
+                        .creation_flags(0x08000000).args(["/PID", &child.id().to_string(), "/T", "/F"]).output();
+                }
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::other("Command exceeded time or output limit"));
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
 }
 
 // A user-approved shell has the user's OS privileges. cwd is not a sandbox.
@@ -371,26 +400,9 @@ fn run(root: &Path, command: &str) -> io::Result<String> {
         cmd.arg("-c").arg(command);
         cmd
     };
-    let mut child = shell.current_dir(root).stdin(Stdio::null())
+    let child = shell.current_dir(root).stdin(Stdio::null())
         .stdout(log.try_clone()?).stderr(log.try_clone()?).spawn()?;
-    let started = Instant::now();
-    let status = loop {
-        if let Some(status) = child.try_wait()? { break status; }
-        if started.elapsed() > Duration::from_secs(90) || log.metadata()?.len() > 4_194_304 {
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                if let Some(system) = std::env::var_os("SystemRoot") {
-                    let _ = Command::new(PathBuf::from(system).join(r"System32\taskkill.exe"))
-                        .creation_flags(0x08000000).args(["/PID", &child.id().to_string(), "/T", "/F"]).output();
-                }
-            }
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(io::Error::other("Command exceeded time or output limit"));
-        }
-        std::thread::sleep(Duration::from_millis(80));
-    };
+    let status = finish(child, &log, Duration::from_secs(90), 4_194_304)?;
     log.rewind()?;
     let mut data = Vec::new();
     log.take(32769).read_to_end(&mut data)?;

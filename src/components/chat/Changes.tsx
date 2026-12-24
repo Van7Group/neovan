@@ -8,11 +8,12 @@ export function Counts({ changes }: { changes: FileChange[] }) {
   return <span className="diff-counts"><b>+{sum("added")}</b><i>-{sum("removed")}</i></span>;
 }
 
-export function DiffView({ change }: { change: FileChange }) {
+// With "at" and "onLine" the line numbers are buttons for a comment.
+export function DiffView({ change, at, onLine }: { change: FileChange; at?: number[]; onLine?: (index: number) => void }) {
   const { t } = useLang();
   return <div className="diff" role="figure" aria-label={change.path}>
     {change.lines.map((line, i) => line === "@" ? <div key={i} className="diff-gap" />
-      : <div key={i} className={line[0] === "+" ? "add" : line[0] === "-" ? "del" : ""}><span>{line[0]}</span>{line.slice(1) || " "}</div>)}
+      : <div key={i} className={line[0] === "+" ? "add" : line[0] === "-" ? "del" : ""}>{at && onLine && (line.trim() ? <button type="button" title={t("gitNote")} aria-label={t("gitNoteLine", { line: at[i] })} onClick={() => onLine(i)}>{at[i]}</button> : <i>{at[i]}</i>)}<span>{line[0]}</span>{line.slice(1) || " "}</div>)}
     {change.cut && <small>{t("diffCut")}</small>}
   </div>;
 }

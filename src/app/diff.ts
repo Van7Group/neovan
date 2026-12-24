@@ -13,8 +13,14 @@ const split = (text: string) => {
   return lines;
 };
 
-// Each line starts with "+", "-" or " ". "@" separates distant parts of a file.
 export function diffFile(path: string, before: string, after: string): FileChange {
+  const { at: _, ...change } = diffLines(path, before, after);
+  return change;
+}
+
+// Each line starts with "+", "-" or " ". "@" separates distant parts of a file.
+// "at" has the number of every line: in the old file for "-", in the new one for the rest.
+export function diffLines(path: string, before: string, after: string): FileChange & { at: number[] } {
   const a = split(before), b = split(after);
   let head = 0;
   while (head < a.length && head < b.length && a[head] === b[head]) head++;
@@ -41,16 +47,19 @@ export function diffFile(path: string, before: string, after: string): FileChang
     ...a.slice(a.length - tail, a.length - tail + CONTEXT).map(l => " " + l)];
   const keep = new Set<number>();
   all.forEach((line, i) => { if (line[0] !== " ") for (let k = i - CONTEXT; k <= i + CONTEXT; k++) keep.add(k); });
-  const lines: string[] = [];
-  let last = -1;
+  const lines: string[] = [], at: number[] = [];
+  let last = -1, was = Math.max(0, head - CONTEXT), now = was;
   all.forEach((line, i) => {
+    if (line[0] !== "+") was++;
+    if (line[0] !== "-") now++;
     if (!keep.has(i)) return;
-    if (last >= 0 && i > last + 1) lines.push("@");
+    if (last >= 0 && i > last + 1) { lines.push("@"); at.push(0); }
     lines.push(line.slice(0, 500));
+    at.push(line[0] === "-" ? was : now);
     last = i;
   });
   return { path, added: middle.filter(l => l[0] === "+").length, removed: middle.filter(l => l[0] === "-").length,
-    lines: lines.slice(0, MAX_LINES), ...(lines.length > MAX_LINES && { cut: true }) };
+    lines: lines.slice(0, MAX_LINES), at: at.slice(0, MAX_LINES), ...(lines.length > MAX_LINES && { cut: true }) };
 }
 
 export function relative(root: string, path: string) {
