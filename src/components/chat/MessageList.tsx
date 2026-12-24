@@ -13,7 +13,7 @@ import { formatElapsed } from "./elapsed";
 import { JournalView } from "./JournalView";
 
 // Long pasted prompts stay readable without pushing the answer off the screen.
-function Bubble({ text, quotes, images }: { text: string; quotes?: Quote[]; images?: string[] }) {
+function Bubble({ text, quotes, images, files }: { text: string; quotes?: Quote[]; images?: string[]; files?: string[] }) {
   const { t } = useLang();
   const [open, setOpen] = useState(false);
   const long = text.length > 1200 || text.split("\n").length > 14;
@@ -24,6 +24,8 @@ function Bubble({ text, quotes, images }: { text: string; quotes?: Quote[]; imag
     </div>)}
     {!!images?.length && <div className="bubble-images">{images.map((src, i) =>
       <img key={i} src={src} alt="" />)}</div>}
+    {!!files?.length && <div className="bubble-files">{files.map((name, i) =>
+      <span key={i} className="attach-chip" title={name}><FileText size={13} /><span className="attach-name">{name}</span></span>)}</div>}
     <div className={long && !open ? "clipped" : undefined}>{text}</div>
     {long && <button type="button" onClick={() => setOpen(!open)}>{t(open ? "showLess" : "showAll")}</button>}</div>;
 }
@@ -123,7 +125,7 @@ function MessageList({
           if (b.type === "user")
             return (
               <div key={i} className="block user">
-                <Bubble text={b.text} quotes={b.quotes} images={b.images} />
+                <Bubble text={b.text} quotes={b.quotes} images={b.images} files={b.files} />
                 {onBranch && <button type="button" className="reply-copy user-branch" title={t("branchHint")} onClick={() => onBranch(i)}><GitFork size={13} />{t("branchEdit")}</button>}
               </div>
             );

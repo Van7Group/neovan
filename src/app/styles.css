@@ -421,6 +421,8 @@ svg { flex: none; }
 .lightbox { position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.75); padding: 24px; }
 .lightbox img { max-width: 92vw; max-height: 88vh; object-fit: contain; border-radius: 8px; cursor: default; }
 .lightbox-close { position: absolute; top: 16px; right: 16px; color: #fff; background: rgba(0,0,0,.4); border-radius: 8px; padding: 6px; display: inline-flex; }
+.bubble-files { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.bubble-files .attach-chip { background: var(--card); padding-right: 9px; max-width: 100%; }
 .bubble-images { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
 .bubble-images img { max-width: 240px; max-height: 240px; border-radius: 8px; border: 1px solid var(--border2); display: block; }
 .queue-row { display: flex; flex-direction: column; gap: 4px; margin-bottom: 6px; font-size: 12.5px; color: var(--dim); }

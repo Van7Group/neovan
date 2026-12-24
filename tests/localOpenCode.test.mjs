@@ -373,23 +373,28 @@ test("a server-provided reset time reaches the chat", async () => {
   assert.ok(limit.until >= before + 60000 && limit.until <= Date.now() + 60000);
 });
 
-import { attachmentPrompt, canReadAttachment } from "../src/app/attachments.ts";
+import { attachmentPrompt, canReadAttachment, readAttachments } from "../src/app/attachments.ts";
 
 test("attachments preserve the user's instructions and file order", async () => {
   const files = [new File(["first"],"x.md"),new File(["second"],"y.rs")];
-  const prompt = await attachmentPrompt("compare these", "x.md, y.rs", files);
+  const prompt = attachmentPrompt("compare these", "x.md, y.rs", await readAttachments(files));
   assert.equal(prompt, "compare these\n\nx.md, y.rs\n\n--- x.md ---\nfirst\n\n--- y.rs ---\nsecond");
 });
 
 test("binary, unreadable and large attachments do not replace or erase the prompt", async () => {
   const binary = new File(["data"],"image.png");
-  const large = new File(["z".repeat(100001)],"large.md");
+  const large = new File(["z".repeat(200001)],"large.md");
   const moved = new File(["missing"],"lost.txt");
   moved.text = async () => { throw Error("moved"); };
   assert.ok(!canReadAttachment(large) && !canReadAttachment(binary));
-  assert.equal(await attachmentPrompt("ask","list",[binary,large,moved]),"ask\n\nlist");
-  const long = new File(["x".repeat(8100)],"note.md");
-  assert.equal(await attachmentPrompt("", "files", [long]),"files\n\n--- note.md ---\n"+"x".repeat(8000));
+  assert.equal(attachmentPrompt("ask","list",await readAttachments([binary,large,moved])),"ask\n\nlist");
+});
+
+test("a long file goes whole, and the model is told when one did not fit", async () => {
+  const long = await readAttachments([new File(["x".repeat(90000)],"note.md")]);
+  assert.equal(attachmentPrompt("", "files", long),"files\n\n--- note.md ---\n"+"x".repeat(90000));
+  assert.equal(attachmentPrompt("", "files", [...long, { name: "b.txt", text: "abcdef" }], 90002),
+    "files\n\n--- note.md ---\n"+"x".repeat(90000)+"\n\n--- b.txt ---\nab\n[Only the first 2 of 6 characters of this file are here]");
 });
 
 test("a multi-line command takes one line in the reply, for the lead and for agents", async () => {

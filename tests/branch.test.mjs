@@ -13,4 +13,5 @@ test("a branch from a message puts it back into the message box", () => {
   assert.deepEqual(branchAt(blocks, 2), { blocks: branchAt(blocks, 1).blocks, draft: "two" });
   assert.deepEqual(branchAt(blocks, 0), { blocks: [], draft: "one", images: blocks[0].images });
   assert.equal(branchAt(blocks, 9), undefined);
+  assert.deepEqual(branchAt([{ type: "user", text: "do it", files: ["a.md"], attached: "f1" }], 0), { blocks: [], draft: "do it", attached: "f1" });
 });

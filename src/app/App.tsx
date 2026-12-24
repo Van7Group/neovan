@@ -5,7 +5,8 @@ import { runTeam, waitForLimit } from "./team";
 import { decideMode } from "./automode";
 import { type AppCommand, type CustomCommand, expand as expandWith, loadCommands } from "./commands";
 import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
-import { imageDataUrl, toImagePart } from "./attachments";
+import { type AttachedFile, attachmentPrompt, FILES_ROOM, imageDataUrl, toImagePart } from "./attachments";
+import { filesOf, keepFiles, loadFiles, pruneFiles } from "./fileStore";
 import type { ImagePart } from "./protocols";
 import { useRunLabels } from "../components/chat/RunCard";
 import { SessionMeters } from "../components/layout/SessionMeters";
@@ -353,7 +354,7 @@ function Shell() {
     });
   };
   // Messages submitted while a chat works, sent in order when its reply ends.
-  const [queued, setQueued] = useState<Record<string, { text: string; historyText?: string; images?: ImagePart[]; quotes?: Quote[] }[]>>({});
+  const [queued, setQueued] = useState<Record<string, { text: string; historyText?: string; images?: ImagePart[]; quotes?: Quote[]; files?: AttachedFile[] }[]>>({});
   const queuedRef = useRef(queued);
   queuedRef.current = queued;
   const [runs, setRuns] = useState(initial.runs);
@@ -552,9 +553,11 @@ function Shell() {
     return { ...m, [sid]: m[sid].map((b, i) => i === at ? { ...block, ...patch } : b) };
   });
 
+  const attachedIds = (blocksBySession[activeSessionId] ?? []).flatMap(b => b.type === "user" && b.attached ? [b.attached] : []).join("\n");
+  useEffect(() => { if (attachedIds) void loadFiles(attachedIds.split("\n")); }, [attachedIds]);
   // Copies of deleted chats must not outlive them.
   const sessionIds = projects.flatMap(p => p.sessions.map(s => s.id)).join("\n");
-  useEffect(() => { for (const prune of [pruneUndo, pruneJournals]) void prune(new Set(sessionIds.split("\n"))).catch(() => {}); }, [sessionIds]);
+  useEffect(() => { for (const prune of [pruneUndo, pruneJournals, pruneFiles]) void prune(new Set(sessionIds.split("\n"))).catch(() => {}); }, [sessionIds]);
 
   // Puts the files of one reply back, or the edits again if they are undone. Returns a problem to show.
   const undoReply = async (at: number): Promise<string | undefined> => {
@@ -639,13 +642,13 @@ function Shell() {
   // when the current reply ends (see the dequeue effect below).
   const here: Place = { sid: activeSessionId, projectId: activeProjectId, root, connected, access, custom };
   // `where` is the open chat, or the chat of a scheduled task that nobody looks at.
-  const send = (text: string, historyText?: string, resume?: TeamRun, images?: ImagePart[], queuedQuotes?: Quote[], where = here): boolean => {
+  const send = (text: string, historyText?: string, resume?: TeamRun, images?: ImagePart[], queuedQuotes?: Quote[], where = here, files?: AttachedFile[]): boolean => {
     const { sid, projectId, root, connected, access, custom, reviewer, repairs = 0 } = where;
     const expand = (text: string) => expandWith(text, custom);
     if (workingRef.current.has(sid)) {
       if (resume) return false;
       setQueued(prev => ({ ...prev, [sid]: [...(prev[sid] ?? []),
-        { text, historyText, images, quotes: queuedQuotes ?? quoteDrafts[sid] }] }));
+        { text, historyText, images, files, quotes: queuedQuotes ?? quoteDrafts[sid] }] }));
       clearSuggestion(sid);
       return true;
     }
@@ -705,6 +708,14 @@ function Shell() {
     const spare = (host ? provider.spare.filter(freeModel) : provider.spare).filter(id => !reviewer || id !== provider.selected?.id);
     const quotes = resume ? undefined : queuedQuotes ?? quoteDrafts[sid];
     const earlier = resume ? (blocksBySession[sid] ?? []).slice(0, resume.at! - 1) : blocksBySession[sid] ?? [];
+    // Files of earlier messages go along again, the newest first while there is room.
+    const withFiles = new Map<Block, string>();
+    let room = FILES_ROOM / 2;
+    for (const b of [...earlier].reverse()) if (b.type === "user" && b.files) {
+      const content = attachmentPrompt(b.text, t("attachedFilesList", { names: b.files.join(", ") }), filesOf(b.attached) ?? [], room);
+      room -= content.length;
+      withFiles.set(b, content);
+    }
     const history: ChatMessage[] = [
       {
         role: "system",
@@ -716,7 +727,7 @@ function Shell() {
         )
         .map((b) => {
           const past = b.type === "user" ? b.images?.map(toImagePart).filter((image): image is ImagePart => !!image) : undefined;
-          return { role: b.type, content: b.type === "user" ? withQuotes(expand(b.text)?.text ?? b.text, b.quotes)
+          return { role: b.type, content: b.type === "user" ? withQuotes(expand(withFiles.get(b) ?? b.text)?.text ?? withFiles.get(b) ?? b.text, b.quotes)
             : (b.review ? "[Another model checked the work above and wrote:]\n" : "") + b.text + (b.undone ? "\n\n[The user undid the file edits of this reply. Read the files again before relying on them.]" : ""),
             ...(past?.length && { images: past }) };
         }),
@@ -729,7 +740,8 @@ function Shell() {
       ...m,
       [sid]: [
         ...(m[sid] ?? []),
-        { type: "user", text, ...(quotes?.length && { quotes }), ...(images?.length && { images: images.map(imageDataUrl) }) },
+        { type: "user", text, ...(quotes?.length && { quotes }), ...(images?.length && { images: images.map(imageDataUrl) }),
+          ...(files?.length && { files: files.map(f => f.name), attached: keepFiles(sid, files) }) },
         { type: "assistant", text: "", journal: journalId, ...(reviewer && { review: reviewer.name }) },
       ],
     }));
@@ -1043,7 +1055,10 @@ function Shell() {
   const resumeRun = (id: string) => {
     const run = runs.find(r => r.id === id);
     const asked = run?.at ? blocks[run.at - 1] : undefined;
-    if (run && asked?.type === "user" && run.at === blocks.length - 1) send(asked.text, withQuotes(expand(asked.text)?.text ?? asked.text, asked.quotes), run);
+    if (run && asked?.type === "user" && run.at === blocks.length - 1) {
+      const text = asked.files ? attachmentPrompt(asked.text, t("attachedFilesList", { names: asked.files.join(", ") }), filesOf(asked.attached) ?? []) : asked.text;
+      send(asked.text, withQuotes(expand(text)?.text ?? text, asked.quotes), run);
+    }
   };
 
   // Send the oldest queued message of the open chat once it is idle again.
@@ -1051,7 +1066,7 @@ function Shell() {
   const queuedHead = queued[activeSessionId]?.[0];
   useEffect(() => {
     if (!queuedHead || workingSessions.includes(activeSessionId) || workingRef.current.has(activeSessionId) || restoring || !provider.selected?.ready) return;
-    if (send(queuedHead.text, queuedHead.historyText, undefined, queuedHead.images, queuedHead.quotes)) {
+    if (send(queuedHead.text, queuedHead.historyText, undefined, queuedHead.images, queuedHead.quotes, undefined, queuedHead.files)) {
       setQueued(prev => {
         const [first, ...rest] = prev[activeSessionId] ?? [];
         if (!first) return prev;
@@ -1101,6 +1116,7 @@ function Shell() {
 
   // Pictures wait here until the new chat opens its message box.
   const branchImages = useRef(new Map<string, string[]>());
+  const branchFiles = useRef(new Map<string, AttachedFile[]>());
   const branchChat = (index: number) => {
     const branch = branchAt(blocksBySession[activeSessionId] ?? [], index);
     const source = activeProject?.sessions.find(s => s.id === activeSessionId);
@@ -1111,6 +1127,8 @@ function Shell() {
     if (branch.blocks.length) setBlocksBySession(m => ({ ...m, [id]: branch.blocks }));
     if (branch.draft) setDrafts(prev => ({ ...prev, [id]: branch.draft }));
     if (branch.quotes) updateQuotes(branch.quotes.map(q => ({ ...q, id: crypto.randomUUID() })), id);
+    const files = filesOf(branch.attached);
+    if (files) branchFiles.current.set(id, files);
     if (branch.images) branchImages.current.set(id, branch.images);
     selectChat(id);
   };
@@ -1408,9 +1426,10 @@ function Shell() {
                   variant={variant}
                   onVariantChange={setVariant}
                   startImages={branchImages.current.get(activeSessionId)}
-                  onSend={(text, historyText, images) => {
-                    const sent = send(text, historyText, undefined, images);
-                    if (sent) branchImages.current.delete(activeSessionId);
+                  startFiles={branchFiles.current.get(activeSessionId)}
+                  onSend={(text, historyText, images, files) => {
+                    const sent = send(text, historyText, undefined, images, undefined, undefined, files);
+                    if (sent) { branchImages.current.delete(activeSessionId); branchFiles.current.delete(activeSessionId); }
                     return sent;
                   }}
                 />

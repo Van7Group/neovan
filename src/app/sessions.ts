@@ -2,7 +2,7 @@ import type { Block, ProjectItem } from "../types";
 import { MAX_JOBS, type Job, type Progress } from "./orchestrator.ts";
 import { readQuotes, type Quote } from "./quotes.ts";
 import { readChanges } from "./diff.ts";
-import { readImages } from "./attachments.ts";
+import { readFileNames, readImages } from "./attachments.ts";
 import { readCheck, readCheckResult } from "./check.ts";
 
 export const SESSION_KEY = "neovan-sessions-v1";
@@ -54,7 +54,9 @@ export function restoreWorkspace(raw: string | null): Workspace {
           } else if (m.type === "user") {
             const refs = readQuotes(m.quotes);
             const images = readImages(m.images);
-            if (refs.length || m.text || images) blocks.push({ type: "user", text: m.text, ...(refs.length && { quotes: refs }), ...(images && { images }) });
+            const files = readFileNames(m.files);
+            if (refs.length || m.text || images || files) blocks.push({ type: "user", text: m.text, ...(refs.length && { quotes: refs }), ...(images && { images }),
+              ...(files && { files }), ...(files && typeof m.attached === "string" && { attached: m.attached }) });
           }
         }
         if (!blocks.length && !draft && !quotes.length && samples.get(s.id) === s.title) continue;
@@ -199,11 +201,11 @@ export function chatSearchText(blocks: Block[] | undefined): string {
 
 // The start of another talk from this place. After a reply the talk goes on from it, from the
 // user's own message it starts before it, with the message in the box to be changed.
-export function branchAt(blocks: Block[], index: number): { blocks: Block[]; draft: string; quotes?: Quote[]; images?: string[] } | undefined {
+export function branchAt(blocks: Block[], index: number): { blocks: Block[]; draft: string; quotes?: Quote[]; images?: string[]; attached?: string } | undefined {
   const from = blocks[index];
   if (from?.type !== "user" && from?.type !== "assistant") return;
   const kept = blocks.slice(0, from.type === "user" ? index : index + 1).map((b): Block =>
     b.type === "assistant" ? { type: "assistant", text: b.text, ...(b.changes && { changes: b.changes }), ...(b.check && { check: b.check }), ...(b.review && { review: b.review }) } : b);
   return from.type === "assistant" ? { blocks: kept, draft: "" }
-    : { blocks: kept, draft: from.text, ...(from.quotes && { quotes: from.quotes }), ...(from.images && { images: from.images }) };
+    : { blocks: kept, draft: from.text, ...(from.quotes && { quotes: from.quotes }), ...(from.images && { images: from.images }), ...(from.attached && { attached: from.attached }) };
 }

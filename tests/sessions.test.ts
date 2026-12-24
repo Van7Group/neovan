@@ -159,3 +159,10 @@ test("chatSearchText gathers message bodies and quote text, lowercased", () => {
   assert.equal(chatSearchText(undefined), "");
   assert.equal(chatSearchText([]), "");
 });
+
+test("names of attached files stay with a message after a restart", () => {
+  const session = { id: "s", title: "T", letter: "T" }, project = { id: "p", name: "P", dot: "#000", sessions: [session] };
+  const blocks = [{ type: "user", text: "do it", files: ["task.md", 5, ""], attached: "f1" }, { type: "user", text: "old", attached: "f2" }];
+  assert.deepEqual(restoreWorkspace(JSON.stringify({ projects: [project], blocksBySession: { s: blocks } })).blocksBySession.s,
+    [{ type: "user", text: "do it", files: ["task.md"], attached: "f1" }, { type: "user", text: "old" }]);
+});

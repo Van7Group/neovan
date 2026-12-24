@@ -171,7 +171,8 @@
 /* Actions under a message and the work log */
 .reply-actions {display:flex;flex-wrap:wrap;gap:4px;margin-left:-6px}
 .reply-actions>.journal {margin-left:6px}
-.user-branch {opacity:0;margin-left:auto}
+.block.user {align-items:center;gap:6px}
+.user-branch {opacity:0;order:-1;flex:none}
 .block.user:hover .user-branch,.user-branch:focus-visible {opacity:1}
 .journal {flex-basis:100%;margin-top:4px;padding:10px 12px;border:1px solid var(--border);border-radius:10px;font-size:13px}
 .journal p {margin:0 0 8px;color:var(--dim)}

@@ -2,7 +2,7 @@ import { QuoteEditor } from "./Quotes";
 import type { Quote } from "../../app/quotes";
 import { type RefObject, useEffect, useRef, useState } from "react";
 import { ArrowUp, Check, ShieldCheck, ShieldAlert, FileText, ListPlus, Plus, Search, Square, X } from "lucide-react";
-import { attachmentImages, attachmentPrompt, canReadAttachment, imageFile, isImageAttachment } from "../../app/attachments";
+import { type AttachedFile, attachmentImages, attachmentPrompt, canReadAttachment, imageFile, isImageAttachment, readAttachments } from "../../app/attachments";
 import type { ImagePart } from "../../app/protocols";
 import { appCommand, type AppCommand, type CustomCommand, COMMANDS, complete, completion, matchFiles } from "../../app/commands";
 import { DropMenu, PickButton } from "../ui/controls";
@@ -80,9 +80,10 @@ interface ComposerProps {
   openProviders: () => void;
   variant: string;
   onVariantChange: (v: string) => void;
-  onSend: (text: string, historyText?: string, images?: ImagePart[]) => boolean;
+  onSend: (text: string, historyText?: string, images?: ImagePart[], files?: AttachedFile[]) => boolean;
   // Pictures of the message a branch was started from.
   startImages?: string[];
+  startFiles?: AttachedFile[];
 }
 
 export default function Composer({
@@ -96,7 +97,7 @@ export default function Composer({
   openProviders,
   variant,
   onVariantChange,
-  onSend, startImages,
+  onSend, startImages, startFiles,
 }: ComposerProps) {
   const { t, lang } = useLang();
   const modes = {
@@ -127,7 +128,8 @@ export default function Composer({
   const matches = models.filter(m => (!hasFree || !freeOnly || m.free !== false) &&
     [m.id, m.name, sourceName(m)].join(" ").toLowerCase().includes(query.trim().toLowerCase())
   );
-  const [files, setFiles] = useState<File[]>(() => (startImages ?? []).map(imageFile));
+  const [files, setFiles] = useState<File[]>(() => [...(startImages ?? []).map(imageFile),
+    ...(startFiles ?? []).map(f => new File([f.text ?? ""], f.name))]);
   // Up/Down recall through this chat's sent messages. histAt counts steps back
   // from the live draft (0 = draft); the draft is saved on the first step up.
   const [histAt, setHistAt] = useState(0);
@@ -165,6 +167,32 @@ export default function Composer({
       })];
     });
   };
+
+  // Files can be dropped anywhere in the window.
+  useEffect(() => {
+    const over = (e: DragEvent) => {
+      if (!e.dataTransfer?.types.includes("Files")) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "copy";
+      setDragging(true);
+    };
+    const leave = (e: DragEvent) => { if (!e.relatedTarget) setDragging(false); };
+    const drop = (e: DragEvent) => {
+      setDragging(false);
+      if (!e.dataTransfer?.files.length) return;
+      e.preventDefault();
+      addFiles(e.dataTransfer.files);
+      taRef.current?.focus();
+    };
+    window.addEventListener("dragover", over);
+    window.addEventListener("dragleave", leave);
+    window.addEventListener("drop", drop);
+    return () => {
+      window.removeEventListener("dragover", over);
+      window.removeEventListener("dragleave", leave);
+      window.removeEventListener("drop", drop);
+    };
+  }, []);
 
   const removeFile = (index: number) => setFiles((prev) => prev.filter((_, i) => i !== index));
 
@@ -227,13 +255,17 @@ export default function Composer({
     const display = text || (files.length ? t("attachedFiles") : "");
     let history = display;
     let images: ImagePart[] = [];
+    let attached: AttachedFile[] = [];
     if (files.length > 0) {
       reading.current = true;
       setPreparing(true);
       try {
         const label = t("attachedFilesList", { names: files.map(f => f.name).join(", ") });
-        history = await attachmentPrompt(text, label, files);
         images = await attachmentImages(files);
+        const texts = await readAttachments(files);
+        history = attachmentPrompt(text, label, texts);
+        // Pictures are shown as they are, everything else by its name.
+        attached = texts.filter((_, i) => !isImageAttachment(files[i]));
         if (!taRef.current) return;
       } finally {
         reading.current = false;
@@ -241,7 +273,7 @@ export default function Composer({
       }
     }
 
-    if (onSend(display, history === display ? undefined : history, images.length ? images : undefined)) {
+    if (onSend(display, history === display ? undefined : history, images.length ? images : undefined, attached.length ? attached : undefined)) {
       setDraft("");
       setHistAt(0);
       if (quotes.length) onQuotes([]);
@@ -269,9 +301,6 @@ export default function Composer({
           </ul>
         </div>}
         <div className={dragging ? "composer dragging" : "composer"}
-          onDragOver={e => { e.preventDefault(); setDragging(true); }}
-          onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false); }}
-          onDrop={e => { e.preventDefault(); setDragging(false); addFiles(e.dataTransfer.files); }}
         >
           {options.length > 0 && <div className="drop-menu complete-menu" role="listbox">
             {options.map((value, i) => <button key={value} type="button" role="option" aria-selected={i === chosen}
@@ -371,7 +400,6 @@ export default function Composer({
               ref={fileRef}
               type="file"
               multiple
-              accept="image/png,image/jpeg,image/gif,image/webp,.txt,.md,.json,.csv,.log,.ts,.tsx,.js,.jsx,.css,.html,.xml,.yml,.yaml,.toml,.py,.rs,.go,.java,.c,.cpp,.h,.sh,.ps1"
               hidden
               onChange={(e) => {
                 addFiles(e.target.files);

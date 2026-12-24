@@ -28,7 +28,7 @@ export interface ProjectItem {
 export type Seg = { t: string; b?: boolean };
 
 export type Block =
-  | { type: "user"; text: string; quotes?: import("./app/quotes").Quote[]; images?: string[] }
+  | { type: "user"; text: string; quotes?: import("./app/quotes").Quote[]; images?: string[]; files?: string[]; attached?: string }
   | { type: "assistant"; text: string; changes?: import("./app/diff").FileChange[];
       // Key of the saved file copies, and whether these edits are undone right now.
       undo?: string; undone?: boolean;
