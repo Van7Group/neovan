@@ -1,12 +1,14 @@
 use std::{
     collections::BTreeMap,
     env, fs,
-    io::Write,
+    io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
-    process::Command,
-    sync::atomic::{AtomicBool, Ordering},
+    process::{Child, Command, Stdio},
+    sync::{atomic::{AtomicBool, Ordering}, Mutex},
+    thread,
     time::Duration,
 };
+use tauri::{AppHandle, Emitter};
 
 // Profile IDs, never paths or shell arguments, cross the IPC boundary.
 fn managed() -> Option<PathBuf> {
@@ -95,15 +97,14 @@ pub fn rename_profile(profile: u8, name: String) -> Result<(), String> {
     Ok(())
 }
 
-pub fn configure(cmd: &mut Command, profile: u8) -> Result<(), String> {
-    let base = profile_root(profile).ok_or("missing profile")?;
+fn apply_env(cmd: &mut Command, profile: u8, base: &Path) -> Result<(), String> {
     let home = env::var_os("USERPROFILE").ok_or("home")?;
     cmd.env("HOME", &home).env("USERPROFILE", &home);
     for k in ["APPDATA", "LOCALAPPDATA"] {
         cmd.env(k, env::var_os(k).ok_or("appdata")?);
     }
     if profile > 1 {
-        cmd.env("RUNE_DIRS_ROOT", &base)
+        cmd.env("RUNE_DIRS_ROOT", base)
             .env("XDG_CONFIG_HOME", base.join("config"))
             .env("XDG_DATA_HOME", base.join("data"))
             .env("XDG_STATE_HOME", base.join("state"))
@@ -111,6 +112,36 @@ pub fn configure(cmd: &mut Command, profile: u8) -> Result<(), String> {
             .env("OPENCODE_CONFIG_DIR", base.join("config/opencode"));
     }
     Ok(())
+}
+
+pub fn configure(cmd: &mut Command, profile: u8) -> Result<(), String> {
+    let base = profile_root(profile).ok_or("missing profile")?;
+    apply_env(cmd, profile, &base)
+}
+
+// Sign-in roots differ from discovery roots: an empty slot has no database yet,
+// so login must work from the directory alone. Discovery (profile_root) still
+// requires the marker the engine creates on first sign-in.
+fn login_base_at(profile: u8, home: &Path, local: &Path) -> Result<PathBuf, String> {
+    match profile {
+        0 => Err("missing profile".into()),
+        1 => Ok(home.to_path_buf()),
+        2..=5 => Ok(local.join("OpenCode-profiles").join(format!("acc{profile}"))),
+        _ => Ok(local.join("group.van7.neovan/profiles").join(profile.to_string())),
+    }
+}
+
+fn login_base(profile: u8) -> Result<PathBuf, String> {
+    let home = PathBuf::from(env::var_os("USERPROFILE").ok_or("home")?);
+    let local = PathBuf::from(env::var_os("LOCALAPPDATA").ok_or("appdata")?);
+    let base = login_base_at(profile, &home, &local)?;
+    if profile >= 2 {
+        fs::create_dir_all(&base).map_err(|_| "storage")?;
+    }
+    if profile >= 6 && !base.join("profile.name").is_file() {
+        return Err("missing profile".into());
+    }
+    Ok(base)
 }
 
 fn valid_email(word: &str) -> bool {
@@ -152,33 +183,154 @@ pub async fn profile_emails() -> BTreeMap<u8, String> {
 }
 
 static LOGIN: AtomicBool = AtomicBool::new(false);
+static LOGIN_CHILD: Mutex<Option<Child>> = Mutex::new(None);
 
-fn login(profile: u8) -> Result<(), String> {
-    let dir = owned(profile)?;
+#[derive(Clone, serde::Serialize)]
+struct LoginEvent {
+    profile: u8,
+    stage: &'static str,
+    code: String,
+    url: String,
+}
+
+fn emit_login(app: &AppHandle, profile: u8, stage: &'static str, code: &str, url: &str) {
+    let _ = app.emit("profile-login", LoginEvent {
+        profile, stage, code: code.to_owned(), url: url.to_owned(),
+    });
+}
+
+fn strip_ansi(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            // CSI sequences (ESC [ ...) end at a final byte 0x40-0x7e; the
+            // introducer '[' itself is in that range and must be consumed first.
+            if chars.next() == Some('[') {
+                for next in chars.by_ref() {
+                    if ('\u{40}'..='\u{7e}').contains(&next) { break; }
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn device_code(line: &str) -> Option<String> {
+    let rest = line.split("Enter code:").nth(1)?;
+    let word = rest.split_whitespace().next()?;
+    let word = word.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-');
+    (word.len() >= 4 && word.len() <= 20
+        && word.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+        .then(|| word.to_owned())
+}
+
+fn device_url(line: &str) -> Option<String> {
+    let start = line.find("https://opencode.ai/console/device?")?;
+    let url = line[start..].split_whitespace().next()?;
+    Some(url.trim_matches(|c: char| c == '"' || c == '\'' || c == ')').to_owned())
+}
+
+fn code_from_url(url: &str) -> Option<String> {
+    let query = url.split('?').nth(1)?;
+    for pair in query.split('&') {
+        if let Some(code) = pair.strip_prefix("user_code=") {
+            return device_code(&format!("Enter code: {code}"));
+        }
+    }
+    None
+}
+
+fn spawn_reader<R: Read + Send + 'static>(reader: R, app: AppHandle, profile: u8) -> thread::JoinHandle<()> {
+    thread::spawn(move || {
+        let mut lines = BufReader::new(reader).lines();
+        while let Some(Ok(line)) = lines.next() {
+            let line = strip_ansi(&line);
+            if let Some(url) = device_url(&line) {
+                let code = code_from_url(&url).unwrap_or_default();
+                emit_login(&app, profile, "code", &code, &url);
+            } else if let Some(code) = device_code(&line) {
+                emit_login(&app, profile, "code", &code, "");
+            }
+        }
+    })
+}
+
+// No terminal window: with stdin closed and --method device the CLI prints the
+// code and URL to a pipe, then waits for the browser. Verified on CLI 2.6.6
+// against a throwaway profile dir (nothing was authorised).
+fn login(app: AppHandle, profile: u8) -> Result<(), String> {
+    let dir = login_base(profile)?;
+    emit_login(&app, profile, "waiting", "", "");
     let mut cmd = Command::new(crate::engine::executable()?);
-    cmd.env_clear().current_dir(dir).args(["auth", "login", "opencode", "--standalone"])
-        .env("OPENCODE_DISABLE_AUTOUPDATE", "1");
+    cmd.env_clear().current_dir(&dir)
+        .args(["auth", "login", "opencode", "--standalone", "--method", "device"])
+        .env("OPENCODE_DISABLE_AUTOUPDATE", "1")
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     for key in ["SystemRoot", "PATH", "TEMP", "TMP", "COMSPEC", "PATHEXT"] {
         if let Some(value) = env::var_os(key) { cmd.env(key, value); }
     }
-    configure(&mut cmd, profile)?;
-    #[cfg(windows)]
+    apply_env(&mut cmd, profile, &dir)?;
+    let mut child = cmd.spawn().map_err(|_| "launch")?;
+    let stdout = child.stdout.take().ok_or("launch")?;
+    let stderr = child.stderr.take().ok_or("launch")?;
+    let out_thread = spawn_reader(stdout, app.clone(), profile);
+    let err_thread = spawn_reader(stderr, app.clone(), profile);
     {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x00000010); // CREATE_NEW_CONSOLE. CLI owns the full interactive flow.
+        let mut guard = LOGIN_CHILD.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(child);
     }
-    if cmd.status().map_err(|_| "launch")?.success() { Ok(()) } else { Err("login".into()) }
+    let mut result: Option<std::process::ExitStatus> = None;
+    loop {
+        {
+            let mut guard = LOGIN_CHILD.lock().unwrap_or_else(|e| e.into_inner());
+            match guard.as_mut() {
+                None => break,
+                Some(child) => match child.try_wait() {
+                    Ok(Some(status)) => { result = Some(status); break; }
+                    Ok(None) => {}
+                    Err(_) => break,
+                },
+            }
+        }
+        thread::sleep(Duration::from_millis(150));
+    }
+    {
+        let mut guard = LOGIN_CHILD.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = None;
+    }
+    let _ = out_thread.join();
+    let _ = err_thread.join();
+    match result {
+        Some(status) if status.success() => {
+            emit_login(&app, profile, "done", "", "");
+            Ok(())
+        }
+        _ => {
+            emit_login(&app, profile, "error", "", "");
+            Err("login".into())
+        }
+    }
 }
 
 #[tauri::command]
-pub async fn login_profile(profile: u8) -> Result<(), String> {
+pub async fn login_profile(app: AppHandle, profile: u8) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         if LOGIN.swap(true, Ordering::AcqRel) { return Err("login busy".into()); }
-        let result = login(profile);
+        let result = login(app, profile);
         LOGIN.store(false, Ordering::Release);
         result
     }).await.map_err(|_| "worker")?
 }
+
+#[tauri::command]
+pub fn cancel_login_profile() {
+    let mut guard = LOGIN_CHILD.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(child) = guard.as_mut() { let _ = child.kill(); }
+}
+
 
 #[cfg(test)]
 mod tests {
@@ -235,6 +387,30 @@ mod tests {
         assert!(found.keys().all(|id| ids.contains(id)));
         assert!(found.values().all(|e| valid_email(e)));
         assert!(!found.is_empty());
+    }
+
+    #[test]
+    fn login_bases_cover_main_external_and_managed_profiles() {
+        let home = Path::new("C:/Users/owner");
+        let local = Path::new("C:/Users/owner/AppData/Local");
+        assert_eq!(login_base_at(1, home, local).unwrap(), home);
+        assert_eq!(login_base_at(3, home, local).unwrap(),
+            local.join("OpenCode-profiles/acc3"));
+        assert_eq!(login_base_at(6, home, local).unwrap(),
+            local.join("group.van7.neovan/profiles/6"));
+        assert!(login_base_at(0, home, local).is_err());
+    }
+
+    #[test]
+    fn device_flow_lines_yield_only_code_and_console_url() {
+        assert_eq!(device_code("Enter code: DZFS-KKLT").as_deref(), Some("DZFS-KKLT"));
+        assert_eq!(device_code("Enter code: not a code!"), None);
+        let url = "https://opencode.ai/console/device?user_code=DZFS-KKLT&client_id=opencode-cli extra";
+        assert_eq!(device_url(url).as_deref(),
+            Some("https://opencode.ai/console/device?user_code=DZFS-KKLT&client_id=opencode-cli"));
+        assert_eq!(code_from_url(device_url(url).unwrap().as_str()).as_deref(), Some("DZFS-KKLT"));
+        assert_eq!(device_url("see https://example.com/device?user_code=ABCD-1234"), None);
+        assert_eq!(strip_ansi("\u{1b}[999D\u{1b}[JEnter code: ABCD-1234"), "Enter code: ABCD-1234");
     }
 
     #[test]

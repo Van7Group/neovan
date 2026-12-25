@@ -19,7 +19,7 @@ pub fn run() {
             remote::remote_hosts, remote::remote_folders, remote::remote_health, remote::pick_remote,
             remote::away_start, remote::away_read, remote::away_stop,
             profiles::opencode_profiles, profiles::profile_names, profiles::create_profile,
-            profiles::rename_profile, profiles::login_profile, profiles::profile_emails, opencode::local_opencode,
+            profiles::rename_profile, profiles::login_profile, profiles::cancel_login_profile, profiles::profile_emails, opencode::local_opencode,
             ratings::aa_leaderboard, ratings::aa_configured, ratings::aa_page, ratings::aa_key,
             providers::provider_ids, providers::provider_counts, providers::provider_key, providers::provider_advance_key,
             mcp::mcp_list, mcp::mcp_save, mcp::mcp_change, mcp::mcp_check,

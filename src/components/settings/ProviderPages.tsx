@@ -1,8 +1,9 @@
 import { scoreFor } from "../../app/ratings";
 import { Activity } from "../ui/Activity";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowRight, Check, ChevronDown, RefreshCw, Search, Trash2 } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { isTauri } from "../../app/updates";
 import { useLang } from "../../app/i18n";
 import { maskKey, type KeyRecord } from "../../app/keys";
@@ -104,7 +105,11 @@ export function KeysPage({ provider, onLimits }: { provider: Provider; onLimits:
   const [name, setName] = useState("");
   const [pending, setPending] = useState(false);
   const [notice, setNotice] = useState<"profileWait" | "profileDone" | "profileError" | "profileLoginError" | null>(null);
-  const busy = provider.working || provider.checkingLocal || pending;
+  const [signing, setSigning] = useState(false);
+  const [loginInfo, setLoginInfo] = useState<{ code: string; url: string } | null>(null);
+  const [codeCopied, setCodeCopied] = useState(false);
+  const loginCancelled = useRef(false);
+  const busy = provider.working || provider.checkingLocal || pending || signing;
   const active = provider.local && target === provider.profile;
   const profileName = (id: number) => !id ? t("localTemp")
     : emails[id] ?? (id === 1 ? t("localMain") : names[id] ?? t("profileNumber", { id }));
@@ -125,34 +130,70 @@ export function KeysPage({ provider, onLimits }: { provider: Provider; onLimits:
       setTarget(profiles.includes(provider.profile) ? provider.profile : profiles[0]);
     }
   }, [profiles, provider.profile, provider.local, target]);
+  const loginTo = async (id: number) => {
+    if (signing || provider.working || provider.checkingLocal) return;
+    if (provider.local && provider.profile === id) return;
+    loginCancelled.current = false;
+    setSigning(true);
+    setLoginInfo(null);
+    setCodeCopied(false);
+    setNotice("profileWait");
+    let unlisten: (() => void) | undefined;
+    try {
+      unlisten = await listen<{ profile: number; code: string; url: string }>("profile-login", event => {
+        const p = event.payload;
+        if (p.profile !== id || (!p.code && !p.url)) return;
+        if (p.code) setCodeCopied(false);
+        setLoginInfo(prev => ({ code: p.code || prev?.code || "", url: p.url || prev?.url || "" }));
+      });
+    } catch { /* the code still arrives through the notice flow below */ }
+    try {
+      await invoke("login_profile", { profile: id });
+      setNotice("profileDone");
+      await provider.refreshProfiles(id);
+      void invoke<Record<number,string>>("profile_emails").then(setEmails).catch(() => setNotice("profileError"));
+      if (!(provider.local && provider.profile === id)) await provider.toggleLocal(id);
+    } catch {
+      if (!loginCancelled.current) setNotice("profileLoginError");
+    } finally {
+      unlisten?.();
+      setSigning(false);
+      setLoginInfo(null);
+    }
+  };
+  const cancelLogin = async () => {
+    loginCancelled.current = true;
+    try { await invoke("cancel_login_profile"); } catch { /* already finished */ }
+  };
+  const copyCode = async () => {
+    if (!loginInfo?.code && !loginInfo?.url) return;
+    try {
+      await navigator.clipboard.writeText(loginInfo.url || loginInfo.code);
+      setCodeCopied(true);
+    } catch { /* clipboard unavailable: the link stays visible */ }
+  };
   const saveProfile = async () => {
-    if (busy || !editing || !name.trim()) return;
+    if (busy || !editing) return;
+    if (editing === "rename" && !name.trim()) return;
     setPending(true);
     setNotice(null);
     try {
       let id = target;
       if (editing === "new") {
-        id = await invoke<number>("create_profile", { name: name.trim() });
+        const label = name.trim() || `OpenCode ${profiles.length + 1}`;
+        id = await invoke<number>("create_profile", { name: label });
         setProfiles(prev => [...new Set([...prev, id])]);
         setTarget(id);
-      } else {
-        await invoke("rename_profile", { profile: id, name: name.trim() });
+        if (name.trim()) setNames(prev => ({ ...prev, [id]: name.trim() }));
+        setEditing(null);
+        setPending(false);
+        await loginTo(id);
+        return;
       }
+      await invoke("rename_profile", { profile: id, name: name.trim() });
       setNames(prev => ({ ...prev, [id]: name.trim() }));
       setEditing(null);
     } catch { setNotice("profileError"); }
-    finally { setPending(false); }
-  };
-  const login = async () => {
-    if (busy || active || target < 6) return;
-    setPending(true);
-    setNotice("profileWait");
-    try {
-      await invoke("login_profile", { profile: target });
-      setNotice("profileDone");
-      await provider.refreshProfiles(target);
-      void invoke<Record<number,string>>("profile_emails").then(setEmails).catch(() => setNotice("profileError"));
-    } catch { setNotice("profileLoginError"); }
     finally { setPending(false); }
   };
   return <>
@@ -177,7 +218,7 @@ export function KeysPage({ provider, onLimits }: { provider: Provider; onLimits:
         <span className="info name">{t("localProfile")}</span>
         <select className="set-select" aria-label={t("localProfile")} value={target}
           disabled={busy || !!editing}
-          onChange={event => { setNotice(null); setTarget(Number(event.target.value)); }}>
+          onChange={event => { setNotice(null); setLoginInfo(null); setTarget(Number(event.target.value)); }}>
           {(profiles.length ? profiles : [provider.profile]).map(id =>
             <option key={id} value={id}>{profileName(id)}</option>)}
         </select>
@@ -186,18 +227,25 @@ export function KeysPage({ provider, onLimits }: { provider: Provider; onLimits:
         {editing ? <form className="pv-line" onSubmit={event => {event.preventDefault(); void saveProfile();}}>
           <input autoFocus className="key-input" aria-label={t("profileName")} placeholder={t("profileName")}
             autoComplete="off" value={name} maxLength={40} disabled={busy} onChange={e => setName(e.target.value)} />
-          <button className="set-btn primary" disabled={busy || !name.trim()}>{t(editing === "new" ? "add" : "rename")}</button>
+          <button className="set-btn primary" disabled={busy || (editing === "rename" && !name.trim())}>{t(editing === "new" ? "add" : "rename")}</button>
           <button className="set-btn" type="button" disabled={busy} onClick={() => {setEditing(null);setNotice(null);}}>{t("cancel")}</button>
         </form> : <div className="pv-line">
           <button className="set-btn" disabled={busy} onClick={() => {setName("");setNotice(null);setEditing("new");}}>{t("profileCreate")}</button>
-          {target >= 6 && <>
-            <button className="set-btn" disabled={busy} onClick={() => {setName(names[target] ?? "");setNotice(null);setEditing("rename");}}>{t("rename")}</button>
-            <button className="set-btn" disabled={busy || active} onClick={login}>{t("profileLogin")}</button>
-            {active && <span className="pv-muted">{t("profileDisconnect")}</span>}
-          </>}
+          {target >= 6 && <button className="set-btn" disabled={busy} onClick={() => {setName(names[target] ?? "");setNotice(null);setEditing("rename");}}>{t("rename")}</button>}
+          {!active && target >= 1 && !emails[target] && <button className="set-btn" disabled={busy} onClick={() => void loginTo(target)}>{t("profileLogin")}</button>}
+          {signing && <button className="set-btn" onClick={() => void cancelLogin()}>{t("cancel")}</button>}
+          {active && <span className="pv-muted">{t("profileDisconnect")}</span>}
         </div>}
       </div>
       {notice && <div className="set-row" role="status">{t(notice)}</div>}
+      {loginInfo && (loginInfo.code || loginInfo.url) && <>
+        <div className="set-row profile-login">
+          <span className="info name">{t("profileCode")}</span>
+          {loginInfo.code && <code className="kbd profile-code">{loginInfo.code}</code>}
+          {(loginInfo.code || loginInfo.url) && <button type="button" className="set-btn" onClick={() => void copyCode()}>{t(codeCopied ? "copied" : "copy")}</button>}
+        </div>
+        {loginInfo.url && <div className="profile-url-wrap"><code className="profile-url">{loginInfo.url}</code></div>}
+      </>}
       {active && <LocalModels provider={provider} />}
     </section>
     {provider.localFailed && <p className="sub" role="alert">{t(provider.localFailed)}</p>}

@@ -17,7 +17,7 @@ import type { PermissionMode } from "../../app/access";
 
 type MenuKind = "access" | "model" | "variant" | null;
 
-function AttachmentThumb({ file, onZoom }: { file: File; onZoom?: (file: File) => void }) {
+function AttachmentThumb({ file, onZoom, large }: { file: File; onZoom?: (file: File) => void; large?: boolean }) {
   const [src, setSrc] = useState("");
   useEffect(() => {
     const url = URL.createObjectURL(file);
@@ -25,9 +25,10 @@ function AttachmentThumb({ file, onZoom }: { file: File; onZoom?: (file: File) =
     return () => URL.revokeObjectURL(url);
   }, [file]);
   if (!src) return <FileText size={13} />;
+  const cls = large ? "attach-photo" : "attach-thumb";
   return onZoom
-    ? <button type="button" className="thumb-btn" onClick={() => onZoom(file)}><img className="attach-thumb" src={src} alt="" /></button>
-    : <img className="attach-thumb" src={src} alt="" />;
+    ? <button type="button" className="thumb-btn" onClick={() => onZoom(file)}><img className={cls} src={src} alt="" /></button>
+    : <img className={cls} src={src} alt="" />;
 }
 
 // Full-size preview of a pending photo, closed by the backdrop, the button or Escape.
@@ -313,13 +314,30 @@ export default function Composer({
           {dragging && <div className="drop-hint">{t("dropFiles")}</div>}
           {quotes.length > 0 && <QuoteEditor quotes={quotes} onQuotes={onQuotes} focusQuote={focusQuote}
             busy={preparing} send={() => void send()} />}
-          {files.length > 0 && (
+          {files.some(f => isImageAttachment(f)) && (
+            <div className="composer-images">
+              {files.map((f, i) => isImageAttachment(f) ? (
+                <figure key={`${f.name}-${f.size}-${i}`} className="composer-image" title={f.name}>
+                  <AttachmentThumb file={f} onZoom={setZoom} large />
+                  <figcaption><span className="attach-name">{f.name}</span></figcaption>
+                  <button
+                    type="button" className="composer-image-remove"
+                    disabled={preparing} onClick={() => removeFile(i)}
+                    aria-label={`${t("removeFilePrefix")} ${f.name}`}
+                  >
+                    <X size={12} />
+                  </button>
+                </figure>
+              ) : null)}
+            </div>
+          )}
+          {files.some(f => !isImageAttachment(f)) && (
             <div className="attach-row">
-              {files.map((f, i) => (
+              {files.map((f, i) => !isImageAttachment(f) && (
                 <span key={`${f.name}-${f.size}-${i}`} className="attach-chip" title={f.name}>
-                  {isImageAttachment(f) ? <AttachmentThumb file={f} onZoom={setZoom} /> : <FileText size={13} />}
+                  <FileText size={13} />
                   <span className="attach-name">{f.name}</span>
-                  {!canReadAttachment(f) && !isImageAttachment(f) && <small>{t("nameOnly")}</small>}
+                  {!canReadAttachment(f) && <small>{t("nameOnly")}</small>}
                   <button
                     type="button"
                     disabled={preparing} onClick={() => removeFile(i)}
