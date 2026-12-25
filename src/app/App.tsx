@@ -1082,6 +1082,7 @@ function Shell() {
           : result === "unavailable" && provider.local ? t("localReplyError")
           : result === "localError" ? t("localReplyError")
           : result === "badImage" ? t("badImage")
+          : result === "emptyReply" ? t("emptyReply")
           : result === 403 ? t("deniedModel")
           : result === 401 ? t("invalidKey")
           : typeof result === "number" ? t("providerHttpError", { status: result }) : t("keysUnavailable");

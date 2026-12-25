@@ -532,6 +532,7 @@ export const ro = {
   checkBeforeRetry: "Verifică modificările înainte de a reîncerca.",
   localFailed: "Modelele nu au putut fi încărcate.",
   badImage: "Fotografiile din acest chat nu au putut fi citite, așa că mesajul nu a fost trimis. Începe un chat nou și atașează fotografia din nou în format PNG, JPEG, GIF sau WebP.",
+  emptyReply: "Modelul a încheiat fără text. Cel mai probabil a refuzat să continue această cerere. Acțiunile finalizate sunt păstrate, iar cererea nu a fost retrimisă. Modifică cererea sau alege alt model.",
   localReplyError: "OpenCode nu a finalizat răspunsul.",
   providersSub: "Modele și servicii",
   keyLabel: "Cheie {key}",

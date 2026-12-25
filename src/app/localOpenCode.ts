@@ -298,6 +298,9 @@ export async function localChat(id: string, history: ChatMessage[], display: (te
     if (serverFailure(error)) return error;
     // The app could not read the photos of this message, so no profile or model can take it.
     if (error === "images") return "badImage";
+    // The model answered with nothing, most often a refusal. That is its answer,
+    // so the same request does not go on to other profiles and models.
+    if (error === "empty_reply") return "emptyReply";
     // The request itself is wrong. It would fail the same way on every profile and model.
     if (WRONG_REQUEST.has(String(error))) return "localError";
     // Nothing reached the user and no approved tool ran yet: this exact prompt

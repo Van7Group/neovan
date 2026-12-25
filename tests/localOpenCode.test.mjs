@@ -294,6 +294,17 @@ test("a photo the app cannot read is one final failure, not a problem of the pro
   assert.equal(limits.size, 0);
 });
 
+// The engine drops the text of a refusal and reports an empty reply.
+test("a reply the model left empty is final: no other profile or model gets the request", async () => {
+  for (const before of [undefined, "Looking at the files."]) {
+    const used = [], causes = [], limits = new Map();
+    native(async args => { used.push([args.profile, args.model]); if (before) args.stream.onmessage(before); throw "empty_reply"; });
+    assert.equal(await withCandidates(profileCandidates([model, "opencode/spare-free"], [1, 2, 3]), limits, () => false, ({ model, profile }) =>
+      localChat(model, history, () => {}, () => false, profile, "", undefined, undefined, undefined, undefined, code => causes.push(code))), "emptyReply");
+    assert.deepEqual([used, causes, limits.size], [[[1, model]], ["empty_reply"], 0]);
+  }
+});
+
 test("a wrong request is not repeated on other profiles, and its exact cause is reported without private text", async () => {
   for (const error of ["prompt", "turn", "scope", "worker_scope", "worker", "slot"]) {
     const used = [], causes = [];

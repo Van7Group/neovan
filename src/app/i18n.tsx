@@ -542,6 +542,7 @@ const en = {
   checkBeforeRetry: "The prompt was not resent. Check for changes in the project before retrying.",
   localFailed: "Could not load free models. Check the OpenCode engine and connection.",
   badImage: "The photos in this chat could not be read, so the message was not sent. Start a new chat and attach the photo again as PNG, JPEG, GIF or WebP.",
+  emptyReply: "The model ended without any text. Most likely it declined to continue this request. Completed actions are kept and no retry was sent. Change the request or choose another model.",
   localReplyError: "OpenCode did not complete the reply. Check model availability. No retry was sent.",
   providersSub:
     "Keys are stored on this device and sent only to the selected provider.",
@@ -654,6 +655,7 @@ const ru: Strings = {
   checkBeforeRetry: "Запрос не отправлялся повторно. Перед повтором проверьте изменения в проекте.",
   localFailed: "Не удалось загрузить бесплатные модели. Проверьте движок OpenCode и соединение.",
   badImage: "Не удалось прочитать фото в этом чате, поэтому сообщение не отправлено. Начните новый чат и прикрепите фото ещё раз в формате PNG, JPEG, GIF или WebP.",
+  emptyReply: "Модель закончила без текста. Скорее всего, она отказалась продолжать этот запрос. Уже выполненные действия сохранены, повторный запрос не отправлялся. Измените запрос или выберите другую модель.",
   localReplyError: "OpenCode не завершил ответ. Проверьте доступность модели. Повторный запрос не отправлялся.",
   askFirst: "Спрашивать",
   askDesc: "Проект читается свободно. Спрашивать перед правками, командами и файлами с секретами.",

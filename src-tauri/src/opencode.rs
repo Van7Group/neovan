@@ -260,6 +260,10 @@ fn rpc_failure(error: &Value) -> String {
     if error.pointer("/data/errorName").and_then(Value::as_str) == Some("ServerUnavailable") {
         return "unavailable".into();
     }
+    // The model ended without text. A refusal looks the same: the engine drops its words.
+    if error.pointer("/data/errorName").and_then(Value::as_str) == Some("empty-response") {
+        return "empty_reply".into();
+    }
     "rejected".into()
 }
 
@@ -1578,6 +1582,7 @@ mod tests {
         assert_eq!(rpc_failure(&json!({"data":{"error":{"data":{"statusCode":"429"}}}})), "rate_limited");
         assert_eq!(rpc_failure(&json!({"message":"429","code":-32603})), "rejected");
         assert_eq!(rpc_failure(&json!({"code":-32603,"data":{"errorName":"ServerUnavailable"}})), "unavailable");
+        assert_eq!(rpc_failure(&json!({"code":-32603,"message":"private","data":{"service":"session","errorName":"empty-response"}})), "empty_reply");
         assert_eq!(rpc_failure(&json!({"data":{"status":401,"message":"private"}})), "http:401");
         assert_eq!(rpc_failure(&json!({"data":{"status":200}})), "rejected");
         let paused = |ms: Value| rpc_failure(&json!({"message":"private","data":{"status":429,"retryAfterMs":ms}}));
