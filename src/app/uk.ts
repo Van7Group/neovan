@@ -531,6 +531,7 @@ export const uk = {
   engineDisconnected: "Втрачено зв’язок з OpenCode.",
   checkBeforeRetry: "Перед повтором перевірте зміни.",
   localFailed: "Не вдалося завантажити моделі.",
+  badImage: "Не вдалося прочитати фото в цьому чаті, тому повідомлення не надіслано. Почніть новий чат і додайте фото ще раз у форматі PNG, JPEG, GIF або WebP.",
   localReplyError: "OpenCode не завершив відповідь.",
   providersSub: "Підключення моделей та сервісів",
   keyLabel: "Ключ {key}",

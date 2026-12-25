@@ -898,10 +898,13 @@ function Shell() {
       });
     };
     const clock = (until: number) => new Date(until).toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit" });
+    // The exact cause of the last attempt goes to the log of the reply, the chat keeps plain words.
+    let cause = "";
     const attempted = (name: string, atProfile: number, outcome: Outcome) => {
       provider.recordLocal(name, outcome, atProfile);
       const until = limitedUntil(outcome);
-      if (outcome !== "ok" && outcome !== "cancelled") work.note("cut", until !== undefined ? t("journalLimitUntil", { time: clock(until) }) : outcome === "stalled" ? t("journalStalled") : String(outcome));
+      if (outcome !== "ok" && outcome !== "cancelled") work.note("cut", until !== undefined ? t("journalLimitUntil", { time: clock(until) }) : outcome === "stalled" ? t("journalStalled") : String(outcome) + (cause && cause !== String(outcome) ? " (" + cause + ")" : ""));
+      cause = "";
     };
     // The notes are read once, when the message is sent, and compared after the work.
     const readNotes = () => readMemory(path => invoke<string | null>("project_action", { root, action: { tool: "read", path } }));
@@ -974,7 +977,7 @@ function Shell() {
           close: () => approval.dismiss(sid),
           refresh: () => setRevision(n => n + 1),
           done: ({ edit }) => { if (edit && log) landed(log(edit.path, edit.before, edit.after)); },
-        } : undefined, undefined, onStage, slot))),
+        } : undefined, undefined, onStage, slot, code => { cause = code; }))),
         ({ value: { model: candidateModel, profile } }, outcome) => attempted(candidateModel, profile, outcome))
         : provider.store.chat(sid, model.value, provider.keyId, history, onText, step++ === 0, variant);
     const display = (reply: string) => {
@@ -1078,6 +1081,7 @@ function Shell() {
           : serverFailure(result) ? trouble(result)
           : result === "unavailable" && provider.local ? t("localReplyError")
           : result === "localError" ? t("localReplyError")
+          : result === "badImage" ? t("badImage")
           : result === 403 ? t("deniedModel")
           : result === 401 ? t("invalidKey")
           : typeof result === "number" ? t("providerHttpError", { status: result }) : t("keysUnavailable");

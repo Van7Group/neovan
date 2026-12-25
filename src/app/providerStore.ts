@@ -72,7 +72,7 @@ function finish(k: KeyRecord, m: ListedModel, firstStep: boolean, res?: Response
 
 type Snapshot = { connections: Connection[]; saveFailed: boolean };
 type Listener = () => void;
-export type Outcome = `ssh${string}` | "engineTimeout" | "stalled" | "engineDisconnected" | "localError" | "ok" | "unavailable" | "interrupted" | "cancelled" | number | ModelPause;
+export type Outcome = `ssh${string}` | "engineTimeout" | "stalled" | "engineDisconnected" | "localError" | "badImage" | "ok" | "unavailable" | "interrupted" | "cancelled" | number | ModelPause;
 
 const USER_STOP = "user-stop";
 

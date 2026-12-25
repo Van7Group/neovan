@@ -541,6 +541,7 @@ const en = {
   engineDisconnected: "Lost connection to the OpenCode engine.",
   checkBeforeRetry: "The prompt was not resent. Check for changes in the project before retrying.",
   localFailed: "Could not load free models. Check the OpenCode engine and connection.",
+  badImage: "The photos in this chat could not be read, so the message was not sent. Start a new chat and attach the photo again as PNG, JPEG, GIF or WebP.",
   localReplyError: "OpenCode did not complete the reply. Check model availability. No retry was sent.",
   providersSub:
     "Keys are stored on this device and sent only to the selected provider.",
@@ -652,6 +653,7 @@ const ru: Strings = {
   engineDisconnected: "Потеряна связь с движком OpenCode.",
   checkBeforeRetry: "Запрос не отправлялся повторно. Перед повтором проверьте изменения в проекте.",
   localFailed: "Не удалось загрузить бесплатные модели. Проверьте движок OpenCode и соединение.",
+  badImage: "Не удалось прочитать фото в этом чате, поэтому сообщение не отправлено. Начните новый чат и прикрепите фото ещё раз в формате PNG, JPEG, GIF или WebP.",
   localReplyError: "OpenCode не завершил ответ. Проверьте доступность модели. Повторный запрос не отправлялся.",
   askFirst: "Спрашивать",
   askDesc: "Проект читается свободно. Спрашивать перед правками, командами и файлами с секретами.",

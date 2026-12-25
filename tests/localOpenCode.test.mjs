@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { startupProfile, localCatalog, localChat, stopLocal, LEAD_SLOTS, SUGGESTION_SLOT } from "../src/app/localOpenCode.ts";
+import { failureCode, startupProfile, localCatalog, localChat, stopLocal, LEAD_SLOTS, SUGGESTION_SLOT } from "../src/app/localOpenCode.ts";
+import { profileCandidates, withCandidates } from "../src/app/fallback.ts";
 
 const model = "opencode/muse-ember-1.1-free";
 const history = [{role:"system", content:"direct only"}, {role:"user", content:"hello"}];
@@ -271,6 +272,38 @@ test("a new engine session gets the pictures of earlier messages, a busy model i
     () => {}, () => false, 0, "", { root: "D:/fixture", mode: "Build", approve: async () => true, refresh() {}, close() {}, step: now => steps.push(now?.kind) });
   assert.deepEqual(JSON.parse(prompt.slice(prompt.indexOf("{"))).images, [image]);
   assert.deepEqual(steps, ["busy", undefined]);
+});
+
+// The same file is read by the Rust test of prompt_parts, so both sides keep one format.
+test("photos reach the native side in the format it reads", async () => {
+  const wire = JSON.parse(readFileSync(new URL("./fixtures/photo-prompt.json", import.meta.url), "utf8")); let prompt;
+  native(async args => { prompt = args.prompt; args.stream.onmessage("ok"); });
+  assert.equal(await localChat(model, [{ role: "user", content: wire.text, images: wire.images }], () => {}, () => false), "ok");
+  assert.ok(prompt.startsWith("\u0001NVIMG1:"));
+  assert.deepEqual(JSON.parse(prompt.slice(prompt.indexOf("{"))), wire);
+});
+
+test("a photo the app cannot read is one final failure, not a problem of the profile", async () => {
+  const limits = new Map(), used = [];
+  native(async args => { used.push(args.profile); throw "images"; });
+  const turns = [{ role: "user", content: "look", images: [{ mediaType: "image/png", data: "AAAA" }] }];
+  const outcome = await withCandidates(profileCandidates([model, "opencode/spare-free"], [1, 2, 3]), limits, () => false,
+    ({ model, profile }) => localChat(model, turns, () => {}, () => false, profile));
+  assert.equal(outcome, "badImage");
+  assert.deepEqual(used, [1]);
+  assert.equal(limits.size, 0);
+});
+
+test("a wrong request is not repeated on other profiles, and its exact cause is reported without private text", async () => {
+  for (const error of ["prompt", "turn", "scope", "worker_scope", "worker", "slot"]) {
+    const used = [], causes = [];
+    native(async args => { used.push(args.profile); throw error; });
+    assert.equal(await withCandidates(profileCandidates([model], [1, 2, 3]), new Map(), () => false, ({ model, profile }) =>
+      localChat(model, history, () => {}, () => false, profile, "", undefined, undefined, undefined, undefined, code => causes.push(code))), "localError");
+    assert.deepEqual([used, causes], [[1], [error]]);
+  }
+  assert.equal(failureCode("rate_limited:5000"), "rate_limited:5000");
+  for (const error of [Error("private"), "C:\\Users\\someone is missing", "", undefined]) assert.equal(failureCode(error), "unknown");
 });
 
 test("connection stages stay out of chat text and never ask for permission", async () => {

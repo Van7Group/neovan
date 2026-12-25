@@ -168,9 +168,15 @@ export function wholePrompt(history: ChatMessage[], notes: string) {
     : turns[turns.length - 1].content);
 }
 
+const WRONG_REQUEST = new Set(["prompt", "turn", "scope", "worker_scope", "worker", "slot"]);
+
+// The short class of a native error for the reply's log. Anything else may hold private text.
+export const failureCode = (error: unknown) =>
+  typeof error === "string" && /^[a-z_]{2,24}(:\d{1,12})?$/.test(error) ? error : "unknown";
+
 export async function localChat(id: string, history: ChatMessage[], display: (text: string) => void,
   stopped: () => boolean, profile = 0, chat = "", project?: Project, worker?: number, progress?: OnStage,
-  slot?: number): Promise<Outcome> {
+  slot?: number, failure?: (code: string) => void): Promise<Outcome> {
   let text = "";
   const scope = JSON.stringify([profile, id, chat, project?.root, project?.mode]);
   const parent = !worker && chat && history.length > 2 ? cursors.get(scope) ?? null : null;
@@ -287,8 +293,13 @@ export async function localChat(id: string, history: ChatMessage[], display: (te
     return "ok";
   } catch (error) {
     if (stopped() || error === "denied") return "cancelled";
+    failure?.(failureCode(error));
     // The server could not be used at all. Another model or profile would fail the same way.
     if (serverFailure(error)) return error;
+    // The app could not read the photos of this message, so no profile or model can take it.
+    if (error === "images") return "badImage";
+    // The request itself is wrong. It would fail the same way on every profile and model.
+    if (WRONG_REQUEST.has(String(error))) return "localError";
     // Nothing reached the user and no approved tool ran yet: this exact prompt
     // has not started anywhere, so another profile may safely take it over.
     const progressed = !!text || tools.size > 0 || approved > 0;

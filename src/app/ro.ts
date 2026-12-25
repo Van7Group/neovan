@@ -531,6 +531,7 @@ export const ro = {
   engineDisconnected: "Conexiunea cu OpenCode s-a întrerupt.",
   checkBeforeRetry: "Verifică modificările înainte de a reîncerca.",
   localFailed: "Modelele nu au putut fi încărcate.",
+  badImage: "Fotografiile din acest chat nu au putut fi citite, așa că mesajul nu a fost trimis. Începe un chat nou și atașează fotografia din nou în format PNG, JPEG, GIF sau WebP.",
   localReplyError: "OpenCode nu a finalizat răspunsul.",
   providersSub: "Modele și servicii",
   keyLabel: "Cheie {key}",

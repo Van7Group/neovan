@@ -808,31 +808,27 @@ fn picture(update: &Value) -> Option<&str> {
         .find(|c| c["type"] == "image" && c["mimeType"] == "image/jpeg")?["data"].as_str()
 }
 
+// A message with photos as the interface sends it. Named fields instead of loose JSON:
+// a renamed or missing field is an error here and in the shared test, never a silent gap.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PhotoPrompt { text: String, images: Vec<Photo> }
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Photo { media_type: String, data: String }
+
 // The frontend marks photo prompts with a prefix plus JSON {text, images}.
 // Strip it here and return ACP image blocks; plain prompts pass through.
 fn prompt_parts(text: String) -> Result<(String, Vec<(String, String)>), String> {
     let Some(rest) = text.strip_prefix("\u{1}NVIMG1:") else {
         return Ok((text, Vec::new()));
     };
-    let value: Value = serde_json::from_str(rest).map_err(|_| "images".to_string())?;
-    let prompt = value["text"].as_str().ok_or("images")?.to_string();
-    let items = value["images"].as_array().ok_or("images")?;
-    if items.len() > 4 {
-        return Err("images".into());
-    }
-    let mut images = Vec::new();
-    for item in items {
-        let data = item["data"].as_str().ok_or("images")?;
-        let mime = item["mimeType"].as_str().ok_or("images")?;
-        if data.is_empty()
-            || data.len() > 6_000_000
-            || !matches!(mime, "image/png" | "image/jpeg" | "image/gif" | "image/webp")
-        {
-            return Err("images".into());
-        }
-        images.push((data.to_string(), mime.to_string()));
-    }
-    Ok((prompt, images))
+    let PhotoPrompt { text, images } = serde_json::from_str(rest).map_err(|_| "images")?;
+    let fits = |photo: &Photo| !photo.data.is_empty() && photo.data.len() <= 6_000_000
+        && matches!(photo.media_type.as_str(), "image/png" | "image/jpeg" | "image/gif" | "image/webp");
+    if images.len() > 4 || !images.iter().all(fits) { return Err("images".into()); }
+    Ok((text, images.into_iter().map(|photo| (photo.data, photo.media_type)).collect()))
 }
 
 impl Engine {
@@ -1331,6 +1327,19 @@ mod tests {
         let pkg: Value = serde_json::from_slice(&fs::read(dir.join("package.json")).unwrap()).unwrap();
         assert_eq!(pkg["exports"]["./server"], "./index.js");
         assert_eq!(fs::read_to_string(dir.join("index.js")).unwrap(), include_str!("context.mjs"));
+    }
+    #[test]
+    fn photos_from_the_interface_become_image_blocks() {
+        // The interface test compares what it sends with the same file.
+        let wire = include_str!("../../tests/fixtures/photo-prompt.json").trim();
+        let (text, images) = prompt_parts(format!("\u{1}NVIMG1:{wire}")).unwrap();
+        assert_eq!(text, "what is here");
+        assert_eq!(images, [("iVBORw0KGgo=".to_string(), "image/png".to_string()), ("/9j/".into(), "image/jpeg".into())]);
+        assert_eq!(prompt_parts("plain".into()).unwrap(), ("plain".to_string(), Vec::new()));
+        for bad in [r#"{"text":"x","images":[{"mediaType":"image/tiff","data":"AA"}]}"#, r#"{"text":"x","images":[{"mediaType":"image/png","data":""}]}"#,
+            r#"{"text":"x","images":[{"mimeType":"image/png","data":"AA"}]}"#, "{"] {
+            assert_eq!(prompt_parts(format!("\u{1}NVIMG1:{bad}")).unwrap_err(), "images");
+        }
     }
     #[test]
     fn pages_are_opened_by_our_own_tool() {
