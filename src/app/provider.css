@@ -8,6 +8,8 @@
 .drop-menu.model-menu:has(.model-results) { display: flex; flex-direction: column; overflow: hidden; }
 .model-menu > :not(.model-results) { flex: none; }
 .model-results { min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+/* One line between providers, in the colour of the theme. */
+.model-group + .model-group { margin-top: 5px; padding-top: 5px; border-top: 1px solid color-mix(in srgb, var(--primary) 45%, var(--border2)); }
 .model-menu button small { margin-left: auto; color: var(--dim); white-space: nowrap; }
 /* Room for the check mark, so the labels stay in one line. */
 .model-results button:not(:has(svg)) small { margin-right: 22px; }

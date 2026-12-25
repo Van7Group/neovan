@@ -4,7 +4,7 @@ import { build } from "esbuild";
 
 const { outputFiles } = await build({ stdin: { contents: 'export * from "./src/app/providerList"; export * from "./src/app/ratings"', resolveDir: process.cwd() },
   bundle: true, write: false, format: "esm" });
-const { defaultLocalModel, PROVIDER_LIST, FREE_PROVIDERS, findProviders, freeModel, providerInfo, teamModels } =
+const { byProvider, otherProviders, defaultLocalModel, PROVIDER_LIST, FREE_PROVIDERS, findProviders, freeModel, providerInfo, teamModels } =
   await import("data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64"));
 
 test("missing local choices do not select a paid model from the top of the catalog", () => {
@@ -42,4 +42,19 @@ test("automatic team choice never spends money, a manual choice may", () => {
   assert.deepEqual(teamModels([paid, muse], paid, scores), { lead: muse, worker: muse });
   assert.equal(teamModels([paid, muse], muse, scores, { lead: "p" }).lead, paid);
   assert.equal(teamModels([paid], paid, scores).lead, paid);
+});
+
+test("models of one provider stand together in the menu, and none is lost", () => {
+  const acp = id => ({ id, value: "acp:" + id, provider: "OpenCode ACP" });
+  const mixed = [acp("groq/a"), acp("opencode/b"), acp("groq/openai/c"), acp("openrouter/groq/d")];
+  assert.deepEqual(byProvider(mixed).map(group => group.map(m => m.id)), [["groq/a", "groq/openai/c"], ["opencode/b"], ["openrouter/groq/d"]]);
+  const direct = [{ id: "openai/x", value: "1", provider: "openrouter" }, { id: "google/y", value: "2", provider: "openrouter" }];
+  assert.equal(byProvider(direct).length, 1);
+  assert.deepEqual(byProvider([]), []);
+});
+test("the full list adds every provider not shown above it, once and by name", () => {
+  const shown = ["groq", ...FREE_PROVIDERS.map(p => p.id)], rest = otherProviders(shown);
+  assert.equal(rest.length, PROVIDER_LIST.length - new Set(shown).size);
+  assert.ok(rest.every((p, i) => !shown.includes(p.id) && (!i || rest[i - 1].name.localeCompare(p.name) <= 0)));
+  assert.ok(findProviders("ai").length > 8);
 });

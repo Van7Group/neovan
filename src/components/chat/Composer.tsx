@@ -11,6 +11,7 @@ import { useLang } from "../../app/i18n";
 
 import { navigateHistory } from "../../app/sessions";
 import { plainName, sourceName, effortOptions } from "../../app/provider";
+import { byProvider } from "../../app/providerList";
 import type { Provider } from "../../app/useProvider";
 
 import type { PermissionMode } from "../../app/access";
@@ -126,9 +127,10 @@ export default function Composer({
   const paid = models.some(m => m.free === false);
   const [freeOnly, setFreeOnly] = useState(true);
   const hasFree = models.some(m => m.free !== false);
-  const matches = models.filter(m => (!hasFree || !freeOnly || m.free !== false) &&
+  const groups = byProvider(models.filter(m => (!hasFree || !freeOnly || m.free !== false) &&
     [m.id, m.name, sourceName(m)].join(" ").toLowerCase().includes(query.trim().toLowerCase())
-  );
+  ));
+  const matches = groups.flat();
   const [files, setFiles] = useState<File[]>(() => [...(startImages ?? []).map(imageFile),
     ...(startFiles ?? []).map(f => new File([f.text ?? ""], f.name))]);
   // Up/Down recall through this chat's sent messages. histAt counts steps back
@@ -515,7 +517,8 @@ export default function Composer({
                   <button type="button" aria-pressed={!freeOnly} onClick={() => setFreeOnly(false)}>{t("allModels")}</button>
                 </div>}
                 <div className="model-results">
-                  {matches.map(m => (
+                  {groups.map(group => <div key={group[0].value} className="model-group" role="group">
+                  {group.map(m => (
                     <button key={m.value} type="button" disabled={!m.ready} title={m.id} onClick={() => {
                       chooseModel(m.value); taRef.current?.focus();
                     }}>
@@ -524,6 +527,7 @@ export default function Composer({
                       {m.value === current && <Check size={14} />}
                     </button>
                   ))}
+                  </div>)}
                   {!matches.length && <div className="palette-empty">{t(loading ? "checking" : query ? "noMatches" : "noModels")}</div>}
                 </div>
                 <button type="button" className="model-manage" onClick={() => { setMenu(null); openProviders(); }}>

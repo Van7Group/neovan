@@ -22,3 +22,13 @@ test("signs of running work keep the status colour, not the colour of the theme,
     assert.doesNotMatch(rule, /--primary/, start);
   }
 });
+
+test("captions of a reply do not name OpenCode, which runs the models of every provider", () => {
+  const keys = ["enginePrepare", "engineLaunch", "engineInit", "engineSession", "engineRetry", "engineTimeout", "engineDisconnected", "localReplyError", "freeLimit", "profileRateLimit"];
+  const source = ["i18n.tsx", "ro.ts", "uk.ts"].map(file => readFileSync("src/app/" + file, "utf8")).join("\n");
+  for (const key of keys) {
+    const texts = [...source.matchAll(new RegExp(`^  ${key}: "(.*)",\\r?$`, "gm"))].map(m => m[1]);
+    assert.equal(texts.length, 4, key);
+    for (const text of texts) assert.doesNotMatch(text, /OpenCode/, key);
+  }
+});

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { ExternalLink, Search, Trash2 } from "lucide-react";
 import { useLang } from "../../app/i18n";
 import type { Provider } from "../../app/useProvider";
-import { FREE_PROVIDERS, PROVIDER_LIST, findProviders, providerInfo, type ProviderInfo } from "../../app/providerList";
+import { FREE_PROVIDERS, PROVIDER_LIST, findProviders, otherProviders, providerInfo, type ProviderInfo } from "../../app/providerList";
 
 // Connect any provider the bundled engine knows. The key goes to Windows Credential Manager.
 export function ProviderKeys({ provider }: { provider: Provider }) {
@@ -67,6 +67,7 @@ export function ProviderKeys({ provider }: { provider: Provider }) {
   const searching = !!query.trim();
   const results = searching ? findProviders(query) : [];
   const featured = FREE_PROVIDERS.filter(p => !providerIds.includes(p.id));
+  const others = otherProviders([...providerIds, ...featured.map(p => p.id)]);
   return <>
     <h4 className="prov-title">{t("freeProviders")}</h4>
     <p className="sub">{t("freeProvidersSub")}</p>
@@ -88,5 +89,9 @@ export function ProviderKeys({ provider }: { provider: Provider }) {
       <div className="set-group">{featured.map(p => row(providerInfo(p.id)))}</div>
     </>}
     <p className="sub">{t("keysStored")}</p>
+    {!searching && <>
+      <h4 className="prov-title">{t("otherProviders")}<span className="pv-count">{others.length}</span></h4>
+      <div className="set-group prov-all">{others.map(row)}</div>
+    </>}
   </>;
 }

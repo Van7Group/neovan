@@ -104,6 +104,8 @@
 .prov-title { font-size:14px; font-weight:600; margin:24px 0 6px }
 .prov-title + .set-group { margin-top:10px }
 .prov-row { flex-wrap:wrap }
+/* Hundreds of rows: only those in view are drawn. */
+.prov-all .prov-row { content-visibility:auto; contain-intrinsic-size:auto 58px }
 .provider-search .pv-search:only-child { border-bottom: 0 }
 .provider-search:focus-within { border-color: var(--dim) }
 .prov-row .info { min-width: 130px }
