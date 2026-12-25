@@ -120,7 +120,7 @@ svg { flex: none; }
 .session-row:hover { background: var(--hover); color: var(--text); }
 .session-row.active { background: var(--selected); color: var(--text); font-weight: 600; }
 .session-row .s-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sess-working { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--primary, var(--faint)); animation: pulse 1.4s ease-in-out infinite; }
+.sess-working { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--success); animation: pulse 1.4s ease-in-out infinite; }
 .avatar-chip {
   width: 19px; height: 19px; border-radius: 5px; flex: none;
   background: #34352d; border: 1px solid #45463c;
@@ -183,7 +183,7 @@ svg { flex: none; }
 .block.note button:hover { color: var(--text); background: var(--hover); }
 .working { display: flex; align-items: center; gap: 9px; color: var(--dim); font-size: 13.5px; margin-bottom: 18px; }
 .working .dots3 { display: flex; gap: 3px; }
-.working .dots3 i { width: 5px; height: 5px; border-radius: 50%; background: var(--primary, var(--dim)); animation: pulse 1s infinite; }
+.working .dots3 i { width: 5px; height: 5px; border-radius: 50%; background: var(--success); animation: pulse 1s infinite; }
 .working .dots3 i:nth-child(2) { animation-delay: .15s; }
 .working .dots3 i:nth-child(3) { animation-delay: .3s; }
 @keyframes pulse { 0%,100% { opacity: .25; } 50% { opacity: 1; } }
@@ -671,13 +671,13 @@ details[open] > summary > .lucide-chevron-right, .archive-row[aria-expanded=true
 .run-steps { flex-wrap: wrap; row-gap: 6px; display: flex; align-items: center; list-style: none; margin: 0; padding: 0; font-size: 13px; color: var(--dim); }
 .run-steps li { display: flex; align-items: center; gap: 7px; white-space: nowrap; } .run-steps small { color: var(--faint); }
 .run-steps li + li { flex: 1; } .run-steps li + li::before { content: ""; flex: 1; height: 2px; min-width: 16px; margin: 0 8px; border-radius: 2px; background: var(--border2); }
-.run-steps li + li[data-state=done]::before { background: var(--success); } .run-steps li + li[data-state=running]::before { background: linear-gradient(90deg, var(--success), var(--primary)); }
+.run-steps li + li[data-state=done]::before { background: var(--success); } .run-steps li + li[data-state=running]::before { background: linear-gradient(90deg, var(--success), var(--border2)); }
 .run-steps [data-state=running], .run-steps [data-state=done] { color: var(--text); }
 .job-icon { flex: none; color: var(--faint); } .job-icon[data-status=done] { color: var(--success); } .job-icon[data-status=failed], .job-icon[data-status=cancelled] { color: var(--danger); }
-.job-icon[data-status=running] { color: var(--primary); animation: spin 1.5s linear infinite; } .no-motion .job-icon { animation: none; }
+.job-icon[data-status=running] { color: var(--success); animation: spin 1.5s linear infinite; } .no-motion .job-icon { animation: none; }
 .run-jobs { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px; margin-top: 13px; }
 .run-jobs button { display: flex; flex-direction: column; justify-content: space-between; gap: 7px; text-align: left; padding: 10px 11px; border: 1px solid var(--border); border-radius: 10px; background: var(--composer); font-size: 13px; line-height: 1.4; min-width: 0; }
-.run-jobs button:hover { border-color: var(--faint); } .run-jobs button[data-status=running] { border-color: var(--primary); } .run-jobs button[data-status=queued] { opacity: .65; }
+.run-jobs button:hover { border-color: var(--faint); } .run-jobs button[data-status=running] { border-color: var(--success); } .run-jobs button[data-status=queued] { opacity: .65; }
 .run-jobs button > span { display: flex; gap: 7px; overflow-wrap: anywhere; } .run-jobs button > span .job-icon { margin-top: 2px; }
 .run-jobs small { display: flex; align-items: center; gap: 6px; color: var(--dim); min-width: 0; } .run-jobs small > span:first-of-type { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .run-jobs small svg { flex: none; }
 .run-card p { margin: 10px 0 0; color: var(--dim); font-size: 13px; }
