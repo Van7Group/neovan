@@ -2,11 +2,12 @@
 const STATE = "STATE.md", JOURNAL = "logs/session-journal.md";
 export interface Memory { state?: string; journal?: string }
 
+// Notes grow for years, so only the end that is needed is read: the start of STATE, the last lines of the journal.
 // One after another: on a server every read is a login.
-export async function readMemory(read: (path: string) => Promise<string | null>): Promise<Memory> {
-  const look = async (path: string) => (await read(path).catch(() => null))?.trimEnd() || undefined;
+export async function readMemory(read: (path: string, end: boolean) => Promise<string | null>): Promise<Memory> {
+  const look = async (path: string, end = false) => (await read(path, end).catch(() => null))?.trimEnd() || undefined;
   const state = await look(STATE);
-  return { state, journal: await look(JOURNAL) };
+  return { state, journal: await look(JOURNAL, true) };
 }
 
 export function memoryText({ state, journal }: Memory, build: boolean) {

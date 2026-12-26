@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ExternalLink, Search, Trash2 } from "lucide-react";
 import { useLang } from "../../app/i18n";
+import { Confirm, FocusForm } from "../ui/Confirm";
 import type { Provider } from "../../app/useProvider";
 import { FREE_PROVIDERS, PROVIDER_LIST, findProviders, otherProviders, providerInfo, type ProviderInfo } from "../../app/providerList";
 
@@ -42,10 +43,9 @@ export function ProviderKeys({ provider }: { provider: Provider }) {
           {info.id === "google" && t("googleNote") + " "}
           <a href={offer.source} target="_blank" rel="noreferrer">{t("sourceLink")}</a></div>}
       </div>
-      {confirm === info.id ? <>
-        <button className="set-btn" onClick={() => setConfirm("")}>{t("cancel")}</button>
-        <button className="set-btn danger" disabled={busy} onClick={() => void change(info.id, null)}>{t("disconnect")}</button>
-      </> : connected ? <>
+      {confirm === info.id
+        ? <Confirm label={t("disconnect")} disabled={busy} onCancel={() => setConfirm("")} onConfirm={() => void change(info.id, null)} />
+        : connected ? <>
         <span className="key-state ready">{t("connected")}{(providerCounts[info.id] ?? 0) > 1 && <span className="pv-count">{providerCounts[info.id]}</span>}</span>
         {!info.local && <button className="set-btn" aria-expanded={open === info.id} disabled={busy} onClick={() => select(info.id)}>{t("addKey")}</button>}
         <button className="pv-icon" disabled={busy} title={t("disconnect")} aria-label={t("disconnect") + " " + info.name}
@@ -55,13 +55,13 @@ export function ProviderKeys({ provider }: { provider: Provider }) {
           if (info.local) { select(""); void change(info.id, "local"); }
           else select(info.id);
         }}>{t("connect")}</button>}
-      {open === info.id && <form className="prov-form" data-unsaved={!!draft || undefined} onSubmit={e => { e.preventDefault(); if (!busy && draft.trim()) void change(info.id, draft.trim()); }}>
+      {open === info.id && <FocusForm className="prov-form" data-unsaved={!!draft || undefined} onSubmit={e => { e.preventDefault(); if (!busy && draft.trim()) void change(info.id, draft.trim()); }}>
         {site && <a className="set-btn" href={site} target="_blank" rel="noreferrer"><ExternalLink size={13} />{t(offer ? "getKey" : "openDocs")}</a>}
         <input autoFocus className="key-input" type="password" autoComplete="off" spellCheck={false} value={draft} disabled={busy}
           onChange={e => { setDraft(e.target.value); setProblem(""); }} placeholder={t("pasteKey")} aria-label={t("pasteKey")} />
         <button className="set-btn primary" disabled={busy || !draft.trim()}>{t("save")}</button>
         {problem && <p role="alert">{problem}</p>}
-      </form>}
+      </FocusForm>}
     </div>;
   };
   const searching = !!query.trim();

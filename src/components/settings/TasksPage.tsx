@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Trash2 } from "lucide-react";
 import { useLang } from "../../app/i18n";
+import { Confirm } from "../ui/Confirm";
 import type { PermissionMode } from "../../app/access";
 import { place } from "../../app/remote";
 import { due, edited, INTERVALS, lateOnce, nextRun, pastOnce, type Task, validTask, type When } from "../../app/schedule";
@@ -11,7 +12,8 @@ export interface TasksPageProps {
   projects: ProjectItem[];
   // Chats that are answering now.
   working: string[];
-  onSave: (task: Task) => void;
+  // `form` marks a changed form, everything else is a switch in the list.
+  onSave: (task: Task, form?: boolean) => void;
   onDelete: (id: string) => void;
   // Resolves to a problem to show.
   onRun: (task: Task) => Promise<string | undefined>;
@@ -27,6 +29,10 @@ export function TasksPage(props: TasksPageProps) {
   const { t, lang } = useLang();
   const [editing, setEditing] = useState<Task>();
   const [confirm, setConfirm] = useState("");
+  // The form stands in place of the list. After it the focus goes to the button that makes a new task.
+  const add = useRef<HTMLButtonElement>(null), left = useRef(false);
+  const close = () => { left.current = true; setEditing(undefined); };
+  useEffect(() => { if (!editing && left.current) { left.current = false; add.current?.focus(); } }, [editing]);
   const [problem, setProblem] = useState("");
   const [now, setNow] = useState(Date.now);
   useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 10_000); return () => clearInterval(timer); }, []);
@@ -44,8 +50,8 @@ export function TasksPage(props: TasksPageProps) {
   };
   const create = () => { setProblem(""); setEditing({ id: crypto.randomUUID(), title: "", prompt: "", projectId: projects[0]?.id ?? "", access: "edits", on: true, when: { kind: "daily", time: "09:00" }, seen: 0, runs: [] }); };
   const run = async (task: Task) => setProblem(await onRun(task) ?? "");
-  if (editing) return <TaskForm key={editing.id} task={editing} projects={projects} onCancel={() => setEditing(undefined)}
-    onSave={task => { onSave(task); setEditing(undefined); }} />;
+  if (editing) return <TaskForm key={editing.id} task={editing} projects={projects} onCancel={close}
+    onSave={task => { onSave(task, true); close(); }} />;
   return <>
     <h3>{t("tasksPage")}</h3>
     <p className="sub">{t("tasksSub")}</p>
@@ -58,10 +64,9 @@ export function TasksPage(props: TasksPageProps) {
             <div className="name">{task.title}</div>
             <div className="desc" role="status">{status(task)}</div>
           </div>
-          {confirm === task.id ? <>
-            <button type="button" className="set-btn" onClick={() => setConfirm("")}>{t("cancel")}</button>
-            <button type="button" className="set-btn danger" onClick={() => { onDelete(task.id); setConfirm(""); }}>{t("delete")}</button>
-          </> : <>
+          {confirm === task.id
+            ? <Confirm label={t("delete")} onCancel={() => setConfirm("")} onConfirm={() => { onDelete(task.id); setConfirm(""); }} />
+            : <>
             <button type="button" className="set-btn" disabled={!project} onClick={() => void run(task)}>{t("taskRun")}</button>
             <button type="button" className="set-btn" onClick={() => { setProblem(""); setEditing(task); }}>{t("taskEdit")}</button>
             {task.when.kind !== "manual" && <button type="button" aria-label={t("taskOn") + " " + task.title} aria-pressed={on} disabled={past}
@@ -83,7 +88,7 @@ export function TasksPage(props: TasksPageProps) {
         </details>}
       </div>;
     })}</div>}
-    <button type="button" className="set-btn mcp-add" disabled={!projects.length} onClick={create}>{t("taskNew")}</button>
+    <button ref={add} type="button" className="set-btn mcp-add" disabled={!projects.length} onClick={create}>{t("taskNew")}</button>
     {problem && <p className="set-note" role="alert">{problem}</p>}
     {!projects.length && <p className="set-note">{t("taskNeedsProject")}</p>}
   </>;

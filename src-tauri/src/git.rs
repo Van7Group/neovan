@@ -18,7 +18,10 @@ fn failed(text: impl Into<String>) -> io::Error { io::Error::other(text.into()) 
 
 struct Said { ok: bool, out: Vec<u8>, err: String }
 
-fn git(root: &Path, args: &[&str], input: &[u8], limit: u64) -> io::Result<Said> {
+fn git(root: &Path, args: &[&str], input: &[u8], limit: u64) -> io::Result<Said> { ask(root, args, input, limit, true) }
+
+// `look` is off only for a commit: its hooks may use the network as in any other client.
+fn ask(root: &Path, args: &[&str], input: &[u8], limit: u64, look: bool) -> io::Result<Said> {
     let (mut out, mut err, mut stdin) = (tempfile::tempfile()?, tempfile::tempfile()?, tempfile::tempfile()?);
     stdin.write_all(input)?;
     stdin.rewind()?;
@@ -29,6 +32,8 @@ fn git(root: &Path, args: &[&str], input: &[u8], limit: u64) -> io::Result<Said>
         cmd.creation_flags(0x08000000);
     }
     for (key, _) in env::vars_os().filter(|(k, _)| k.to_string_lossy().to_ascii_uppercase().starts_with("GIT_")) { cmd.env_remove(key); }
+    // A repository without all of its objects would fetch them with a program it names itself.
+    if look { cmd.env("GIT_NO_LAZY_FETCH", "1").env("GIT_ALLOW_PROTOCOL", ""); }
     let child = cmd.current_dir(root).args(args)
         .env("LC_ALL", "C").env("GIT_TERMINAL_PROMPT", "0").env("GIT_LITERAL_PATHSPECS", "1").env("GIT_OPTIONAL_LOCKS", "0")
         .stdin(stdin).stdout(Stdio::from(out.try_clone()?)).stderr(Stdio::from(err.try_clone()?)).spawn()
@@ -112,7 +117,7 @@ pub fn commit(root: &Path, message: &str, paths: &[String]) -> io::Result<String
     let message = format!("--message={}", message.trim());
     for args in [&["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"][..],
         &["commit", "--quiet", "--only", &message, "--pathspec-from-file=-", "--pathspec-file-nul"]] {
-        let said = git(root, args, list.as_bytes(), 8 << 20)?;
+        let said = ask(root, args, list.as_bytes(), 8 << 20, false)?;
         if !said.ok {
             // Some hooks and git itself explain a refusal on the ordinary output.
             let text = if said.err.is_empty() { String::from_utf8_lossy(&said.out).trim().chars().take(4000).collect() } else { said.err };
@@ -177,6 +182,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dunce::canonicalize(dir.path()).unwrap();
         sh(&root, &["init", "-q", "-b", "main"]);
+        for (key, value) in [("user.name", "Test"), ("user.email", "test@example.invalid")] { sh(&root, &["config", key, value]); }
         fs::write(root.join("a.txt"), "one\n").unwrap();
         sh(&root, &["add", "a.txt"]);
         fs::write(root.join(".gitattributes"), "* filter=bad\n").unwrap();
@@ -185,5 +191,21 @@ mod tests {
         fs::write(root.join("a.txt"), "two\n").unwrap();
         assert_eq!(list(&root).len(), 2);
         assert!(!root.join("started").exists());
+        // Without its objects a partial clone would ask a program named in its settings for them.
+        sh(&root, &["config", "filter.bad.required", "false"]);
+        fs::remove_file(root.join(".gitattributes")).unwrap();
+        for key in ["filter.bad.clean", "filter.bad.process", "core.fsmonitor"] { sh(&root, &["config", "--unset", key]); }
+        commit(&root, "First", &["a.txt".into()]).unwrap();
+        for (key, value) in [("core.repositoryformatversion", "1"), ("extensions.partialClone", "origin"), ("remote.origin.url", "."),
+            ("remote.origin.promisor", "true"), ("remote.origin.uploadpack", "echo x > started; false")] { sh(&root, &["config", key, value]); }
+        let id = line(&git(&root, &["rev-parse", "HEAD:a.txt"], &[], 1 << 20).unwrap());
+        let object = root.join(".git").join("objects").join(&id[..2]).join(&id[2..]);
+        fs::set_permissions(&object, { let mut p = fs::metadata(&object).unwrap().permissions(); #[allow(clippy::permissions_set_readonly_false)] p.set_readonly(false); p }).unwrap();
+        fs::remove_file(&object).unwrap();
+        let _ = original(&root, "a.txt");
+        assert!(!root.join("started").exists());
+        // The trap itself works: the same question without the guard starts the program.
+        let _ = ask(&root, &["cat-file", "blob", "HEAD:./a.txt"], &[], 1 << 20, false);
+        assert!(root.join("started").exists());
     }
 }

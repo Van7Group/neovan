@@ -2,6 +2,8 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from "
 
 import { uk } from "./uk";
 import { ro } from "./ro";
+import { fill } from "./fill";
+import { remember } from "./prefs";
 // The choice is stored on-device only (localStorage), like the theme.
 export type Lang = "en" | "ru" | "uk" | "ro";
 export const LANG_KEY = "neovan-lang";
@@ -187,6 +189,21 @@ const en = {
   runPlanning: "Planning",
   runWorking: "Agents working",
   runReviewing: "Checking",
+  cutReply: "The model reached its length limit, so the reply ends early. Write “continue” to get the rest.",
+  hintsRow: "Suggest the next message",
+  hintsDesc: "One more short request to the model after every reply. Off at first for paid models.",
+  imagesLimit: "The model sees the first {count} pictures. Of the others it gets only the names.",
+  pictureOf: "Picture {n}",
+  replyStarted: "The model is answering",
+  replyEnded: "The reply is finished",
+  effortAuto: "Auto",
+  effortNone: "None",
+  effortMinimal: "Minimal",
+  effortLow: "Low",
+  effortMedium: "Medium",
+  effortHigh: "High",
+  effortXHigh: "Extra high",
+  effortMax: "Maximum",
   runDone: "Done",
   runFailed: "Failed",
   runStopped: "Stopped",
@@ -266,7 +283,7 @@ const en = {
   healthFiles: "File slots used: {percent}%. New files will soon fail.",
   healthMemory: "Memory",
   healthLoad: "Load, 5 minutes",
-  healthCores: "{load} on {cores} cores",
+  healthCores: "{load}, cores: {cores}",
   healthUptime: "Running",
   healthDays: "{count} d",
   healthToday: "Less than a day",
@@ -473,7 +490,7 @@ const en = {
   notForChat: "Catalog only",
   networkProblem: "Connection failed",
   badData: "Invalid response",
-  readDenied: "No model list access. Enable Models › Read for this key.",
+  readDenied: "No model list access. Allow reading of models for this key.",
   checkFailed: "Catalog could not refresh ({error})",
   storageFailed: "Couldn’t save changes on this device. Check local storage before closing.",
   interruptedReply: "The response was interrupted. The request was not repeated.",
@@ -563,7 +580,7 @@ const en = {
   defaultVariantDesc: "How hard the model tries",
   projectsPage: "Projects",
   projectsSub: "Organize chats into local projects.",
-  sessionsCount: "{count} sessions",
+  sessionsCount: "Chats: {count}",
   about: "About",
   aboutSub:
     "NeoVan is an open-source desktop chat app. Themes and some styling tokens come from the MIT project anomalyco/opencode (see scripts/gen-themes.py).",
@@ -742,11 +759,11 @@ const ru: Strings = {
   journalNone: "Для этого ответа журнала нет.",
   journalAll: "Всего {time}",
   journalWaitModel: "модель {time}",
-  journalWaitYou: "ждал тебя {time}",
+  journalWaitYou: "ждал вас {time}",
   journalWaitLimit: "ждал лимит {time}",
   journalModel: "Отвечает модель",
   journalEngine: "Движок",
-  journalYou: "Ждёт твоего ответа",
+  journalYou: "Ждёт вашего ответа",
   journalRoute: "Модель",
   journalProfile: "{model}, профиль {profile}",
   journalCut: "Не закончила",
@@ -770,7 +787,7 @@ const ru: Strings = {
   checkTry: "Попробовать",
   checkRunning: "Идёт…",
   checkOn: "Запускать после каждого ответа с правками",
-  checkNote: "Запускается без вопроса, с правами твоей учётной записи, и выполняет код, который изменил агент. Не дольше 10 минут.",
+  checkNote: "Запускается без вопроса, с правами вашей учётной записи, и выполняет код, который изменил агент. Не дольше 10 минут.",
   checkServerNote: "На сервере спросит каждый раз, если в чате не включён полный доступ. Не дольше 10 минут.",
   checkPassed: "Проверка прошла",
   checkBad: "Проверка не прошла",
@@ -884,6 +901,21 @@ const ru: Strings = {
   runPlanning: "Планирование",
   runWorking: "Агенты работают",
   runReviewing: "Проверка",
+  cutReply: "Модель дошла до предела длины, поэтому ответ обрывается. Напишите «продолжи», чтобы получить остальное.",
+  hintsRow: "Подсказывать следующее сообщение",
+  hintsDesc: "После каждого ответа модели уходит ещё один короткий запрос. Для платных моделей сначала выключено.",
+  imagesLimit: "Модель увидит первые {count} картинки. От остальных она получит только имена.",
+  pictureOf: "Картинка {n}",
+  replyStarted: "Модель отвечает",
+  replyEnded: "Ответ закончен",
+  effortAuto: "Авто",
+  effortNone: "Без рассуждений",
+  effortMinimal: "Минимальный",
+  effortLow: "Низкий",
+  effortMedium: "Средний",
+  effortHigh: "Высокий",
+  effortXHigh: "Очень высокий",
+  effortMax: "Максимальный",
   runDone: "Готово",
   runFailed: "Ошибка",
   runStopped: "Остановлено",
@@ -963,7 +995,7 @@ const ru: Strings = {
   healthFiles: "Занято мест под файлы: {percent}%. Скоро новые файлы не создать.",
   healthMemory: "Память",
   healthLoad: "Нагрузка за 5 минут",
-  healthCores: "{load} на {cores} ядер",
+  healthCores: "{load}, ядер: {cores}",
   healthUptime: "Работает без перезагрузки",
   healthDays: "{count} д.",
   healthToday: "Меньше дня",
@@ -1170,7 +1202,7 @@ const ru: Strings = {
   notForChat: "Вне чата",
   networkProblem: "Нет связи",
   badData: "Ошибка в ответе",
-  readDenied: "Нет доступа к каталогу. Разрешите для ключа Models › Read.",
+  readDenied: "Нет доступа к списку моделей. Разрешите для ключа чтение моделей.",
   checkFailed: "Не удалось обновить каталог ({error})",
   storageFailed: "Не удалось сохранить изменения. Проверьте локальное хранилище перед закрытием.",
   interruptedReply: "Ответ прерван. Запрос не повторялся.",
@@ -1210,7 +1242,7 @@ const ru: Strings = {
   defaultVariantDesc: "Степень старания модели",
   projectsPage: "Проекты",
   projectsSub: "Объединяйте чаты в локальные проекты.",
-  sessionsCount: "{count} сессий",
+  sessionsCount: "Чатов: {count}",
   about: "О программе",
   aboutSub:
     "NeoVan представляет собой настольный чат с открытым исходным кодом. Темы и часть токенов оформления взяты из MIT-проекта anomalyco/opencode (см. scripts/gen-themes.py).",
@@ -1319,7 +1351,7 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
   const [lang, setLangState] = useState<Lang>(() => loadLang());
 
   useEffect(() => {
-    localStorage.setItem(LANG_KEY, lang);
+    remember(LANG_KEY, lang);
     document.documentElement.lang = lang;
   }, [lang]);
 
@@ -1329,9 +1361,8 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
     t: (key, vars) => {
       let s: string = DICTS[lang][key];
       if (vars) {
-        for (const [k, v] of Object.entries(vars)) {
-          s = s.replaceAll(`{${k}}`, String(v));
-        }
+        // In one pass and with a function: names may hold "$&" or braces of their own.
+        s = fill(s, vars);
       }
       return s;
     },

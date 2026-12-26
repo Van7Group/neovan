@@ -35,7 +35,9 @@ said, waiting, flushed = "", "", time.monotonic()
 
 
 def write(event):
-    events.write(json.dumps({"at": int(time.time() * 1000), **event}, ensure_ascii=False) + "\n")
+    line = json.dumps({"at": int(time.time() * 1000), **event}, ensure_ascii=False)
+    # Half of an emoji cannot be written. Halves that arrived one after another become whole here.
+    events.write(line.encode("utf-16", "surrogatepass").decode("utf-16", "replace") + "\n")
     events.flush()
 
 
@@ -56,7 +58,7 @@ def say(text):
     global said, waiting
     said += text
     waiting += text
-    if time.monotonic() - flushed > 1:
+    if time.monotonic() - flushed > 1 and not "\ud800" <= waiting[-1:] <= "\udbff":
         flush()
 
 

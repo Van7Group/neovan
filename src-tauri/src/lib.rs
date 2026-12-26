@@ -1,6 +1,7 @@
 mod project;
 mod remote;
 mod opencode;
+mod codex;
 mod engine;
 mod ratings;
 mod profiles;
@@ -8,6 +9,7 @@ mod providers;
 mod mcp;
 mod skills;
 mod git;
+mod job;
 mod tray;
 
 // Links of answers go to the browser of the user. Nothing but web addresses is ever opened.
@@ -45,12 +47,11 @@ pub fn run() {
         // First of all plugins: a second start only brings the open window to the front.
         .plugin(tauri_plugin_single_instance::init(|app, args, _| if !tray::quiet(args) { tray::show(app) }))
         .plugin(tauri_plugin_window_state::Builder::new()
-            .with_state_flags(tauri_plugin_window_state::StateFlags::SIZE
-                | tauri_plugin_window_state::StateFlags::POSITION
-                | tauri_plugin_window_state::StateFlags::MAXIMIZED).build())
+            .with_state_flags(tray::KEPT).build())
         .setup(|app| {
             // Without the icon the app still works, then closing the window ends it as before.
-            let hidden = tray::create(app.handle()).is_ok() && tray::quiet(std::env::args());
+            let hidden = tray::create(app.handle()).is_ok() && tray::quiet(std::env::args()) && !tray::asked_to_show(app.handle());
+            std::thread::spawn(|| opencode::sweep(&std::env::temp_dir()));
             let config = app.config().app.windows.iter().find(|w| w.label == "main").cloned().ok_or("window")?;
             tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?
                 .visible(!hidden)
@@ -63,6 +64,7 @@ pub fn run() {
         })
         .on_window_event(tray::on_window)
         .manage(opencode::Local::default())
+        .manage(codex::Runs::default())
         .manage(project::Folders::default())
         .invoke_handler(tauri::generate_handler![
             project::pick_project, project::restore_project, project::forget_project, project::project_action, project::stop_check,
@@ -75,7 +77,8 @@ pub fn run() {
             mcp::mcp_list, mcp::mcp_save, mcp::mcp_change, mcp::mcp_check,
             skills::skills_list, skills::skills_add, skills::skills_change,
             opencode::stop_opencode, opencode::answer_opencode,
-            tray::tray_words, tray::autostart
+            codex::codex_profiles, codex::codex_answer, codex::codex_respond, codex::codex_stop,
+            tray::tray_words, tray::autostart, tray::before_restart, tray::after_failed_install
         ])
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())

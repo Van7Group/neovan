@@ -8,11 +8,12 @@ import { isTauri } from "../../app/updates";
 import { useLang } from "../../app/i18n";
 import { maskKey, type KeyRecord } from "../../app/keys";
 import {
-  effortOptions, PROVIDERS, providerName, type ProviderId, available, sourceName, type Connection, type ListedModel, type Rate,
+  effortName, effortOptions, PROVIDERS, providerName, type ProviderId, available, sourceName, type Connection, type ListedModel, type Rate,
 } from "../../app/provider";
 import { limitedModels } from "../../app/fallback";
 import type { Provider } from "../../app/useProvider";
 import { ProviderKeys } from "./ProviderKeys";
+import { Confirm, FocusForm } from "../ui/Confirm";
 
 
 type Props = { provider: Provider; onAdd: () => void };
@@ -199,7 +200,7 @@ export function KeysPage({ provider, onLimits }: { provider: Provider; onLimits:
   return <>
     <h3>{t("providers")}</h3>
     {isTauri() && connections.length > 0 && <div className="source-switch">
-      <button aria-pressed={!showKeys} onClick={() => { setDraft(""); setDuplicate(false); setShowKeys(false); }}>OpenCode ACP</button>
+      <button aria-pressed={!showKeys} onClick={() => { setDuplicate(false); setShowKeys(false); }}>OpenCode ACP</button>
       <button aria-pressed={showKeys} onClick={() => setShowKeys(true)}>{t("apiKeys")}{connections.length > 0 && <span className="pv-count">{connections.length}</span>}</button>
     </div>}
     {!showKeys && <>
@@ -224,12 +225,12 @@ export function KeysPage({ provider, onLimits }: { provider: Provider; onLimits:
         </select>
       </label>
       <div className="set-row">
-        {editing ? <form className="pv-line" onSubmit={event => {event.preventDefault(); void saveProfile();}}>
+        {editing ? <FocusForm className="pv-line" data-unsaved={name !== (editing === "rename" ? names[target] ?? "" : "") || undefined} onSubmit={event => {event.preventDefault(); void saveProfile();}}>
           <input autoFocus className="key-input" aria-label={t("profileName")} placeholder={t("profileName")}
             autoComplete="off" value={name} maxLength={40} disabled={busy} onChange={e => setName(e.target.value)} />
           <button className="set-btn primary" disabled={busy || (editing === "rename" && !name.trim())}>{t(editing === "new" ? "add" : "rename")}</button>
           <button className="set-btn" type="button" disabled={busy} onClick={() => {setEditing(null);setNotice(null);}}>{t("cancel")}</button>
-        </form> : <div className="pv-line">
+        </FocusForm> : <div className="pv-line">
           <button className="set-btn" disabled={busy} onClick={() => {setName("");setNotice(null);setEditing("new");}}>{t("profileCreate")}</button>
           {target >= 6 && <button className="set-btn" disabled={busy} onClick={() => {setName(names[target] ?? "");setNotice(null);setEditing("rename");}}>{t("rename")}</button>}
           {!active && target >= 1 && !emails[target] && <button className="set-btn" disabled={busy} onClick={() => void loginTo(target)}>{t("profileLogin")}</button>}
@@ -257,7 +258,7 @@ export function KeysPage({ provider, onLimits }: { provider: Provider; onLimits:
     {provider.local && <div className="pv-line api-notice"><span>{t("acpActive")}</span>
       <button className="set-btn" disabled={busy} onClick={()=>void provider.toggleLocal(provider.profile)}>{t("localStop")}</button></div>}
     <p className="sub">{t("providersSub")}</p>
-    <form className="pv-line key-form" onSubmit={event => {
+    <form className="pv-line key-form" data-unsaved={!!draft || undefined} onSubmit={event => {
       event.preventDefault();
       if (!draft.trim()) return;
       if (store.add(draft.trim(), api)) {
@@ -266,7 +267,7 @@ export function KeysPage({ provider, onLimits }: { provider: Provider; onLimits:
       } else setDuplicate(true);
     }}>
       <select className="set-select" value={api} aria-label={t("apiProvider")}
-        onChange={e => {setDraft("");setDuplicate(false);setApi(e.target.value as ProviderId);}}>
+        onChange={e => {setDuplicate(false);setApi(e.target.value as ProviderId);}}>
         {apis.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
       </select>
       <input className="key-input" type="password" value={draft} spellCheck={false} autoComplete="off"
@@ -284,8 +285,7 @@ export function KeysPage({ provider, onLimits }: { provider: Provider; onLimits:
         {connections.map((c, i) => <div className="set-row" key={c.record.id}>
           {confirm === c.record.id ? <>
             <div className="info name">{t("confirmRemove")}</div>
-            <button className="set-btn" onClick={() => setConfirm("")}>{t("cancel")}</button>
-            <button className="set-btn" onClick={() => { provider.remove(c.record.id); setConfirm(""); }}>{t("delete")}</button>
+            <Confirm label={t("delete")} onCancel={() => setConfirm("")} onConfirm={() => { provider.remove(c.record.id); setConfirm(""); }} />
           </> : <>
             <div className="info">
               <div className="pv-line">{keyLabel(c.record, i)} <KeyState c={c} now={now} /></div>
@@ -297,7 +297,7 @@ export function KeysPage({ provider, onLimits }: { provider: Provider; onLimits:
               </div>
             </div>
             <Refresh provider={provider} id={c.record.id} />
-            <button className="pv-icon" onClick={() => setConfirm(c.record.id)} aria-label={t("delete")}><Trash2 size={15} /></button>
+            <button className="pv-icon" onClick={() => setConfirm(c.record.id)} aria-label={t("delete") + " " + keyLabel(c.record, i)}><Trash2 size={15} /></button>
           </>}
         </div>)}
       </div>
@@ -344,7 +344,7 @@ function RatingsSettings({ provider }: { provider: Provider }) {
     </div>
     <details className="aa-advanced">
     <summary>{t("aaKey")}</summary>
-    <form className="set-row" onSubmit={async e => {
+    <form className="set-row" data-unsaved={!!value || undefined} onSubmit={async e => {
       e.preventDefault();
       if (!busy && !limited && value.trim()) {
         if (await ratings.refresh(value.trim() || undefined)) setValue("");
@@ -415,7 +415,7 @@ export function ModelsPage({ provider, onAdd, variant, onVariantChange }: Props 
         {variants.length > 1 && <div className="set-row effort-row">
           <span className="info name">{t("defaultVariant")}</span>
           <div className="effort-options" role="group" aria-label={t("defaultVariant")}>
-            {variants.map(v => <button key={v} aria-pressed={v===variant} onClick={() => onVariantChange(v)}>{v}</button>)}
+            {variants.map(v => <button key={v} aria-pressed={v===variant} onClick={() => onVariantChange(v)}>{t(effortName(v))}</button>)}
           </div>
         </div>}
       </div>

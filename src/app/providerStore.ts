@@ -76,7 +76,7 @@ function finish(k: KeyRecord, m: ListedModel, firstStep: boolean, res?: Response
 
 type Snapshot = { connections: Connection[]; saveFailed: boolean };
 type Listener = () => void;
-export type Outcome = `ssh${string}` | `refused:${string}` | "engineTimeout" | "stalled" | "engineDisconnected" | "localError" | "toolDenied" | "badImage" | "emptyReply" | "ok" | "unavailable" | "interrupted" | "cancelled" | number | ModelPause;
+export type Outcome = `ssh${string}` | `refused:${string}` | "engineTimeout" | "stalled" | "engineDisconnected" | "localError" | "toolDenied" | "badImage" | "emptyReply" | "cutReply" | "ok" | "unavailable" | "interrupted" | "cancelled" | number | ModelPause;
 
 const USER_STOP = "user-stop";
 
@@ -220,7 +220,10 @@ export class ProviderStore {
     rememberKey(order[0]);
     const controller = new AbortController();
     const { signal } = controller;
-    const timeout = setTimeout(() => controller.abort(), 10 * MINUTE);
+    // Counted from the last piece of text, so a long answer that keeps coming is not cut off.
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const alive = () => { clearTimeout(timeout); timeout = setTimeout(() => controller.abort(), 10 * MINUTE); };
+    alive();
     let counted = false;
     let bestLimit: ModelPause | undefined;
     let last: Outcome | undefined;
@@ -254,12 +257,13 @@ export class ProviderStore {
             const usage = await readReply(protocol, res, text => {
               // A buffered event can arrive after the user stops the stream.
               signal.throwIfAborted();
+              alive();
               onText(text);
             });
             signal.throwIfAborted();
             this.patch(id, c => ({ record: finish(c.record, m, stepFirst, res, usage) }));
             rememberKey(id);
-            return "ok";
+            return usage.cut ? "cutReply" : "ok";
           }
           const failure = await providerError(res, Date.now(), signal);
           signal.throwIfAborted();

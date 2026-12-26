@@ -35,6 +35,9 @@ export function validEndpoint(url: string, provider: ProviderId = "opencode") {
 const efforts = ["None", "Minimal", "Low", "Medium", "High", "XHigh", "Max"];
 const standard = ["Low", "Medium", "High"];
 
+export const effortName = (level: string) => ({ None: "effortNone", Minimal: "effortMinimal", Low: "effortLow", Medium: "effortMedium",
+  High: "effortHigh", XHigh: "effortXHigh", Max: "effortMax" } as const)[level] ?? "effortAuto";
+
 // A model list may expose a narrower set than the protocol supports.
 export function effortOptions(model?: ListedModel): string[] {
   const options = ["Auto"];

@@ -71,11 +71,34 @@ export function conflicts(a: Job, b: Job) {
   return a.kind === "edit" && b.kind === "edit" && a.files.some(x => b.files.some(y => overlap(x, y)));
 }
 
+// Models like to add words, thoughts or a code fence around the plan. The last whole object
+// with jobs is the plan, whatever stands around it.
+function findPlan(text: string): { jobs: unknown[] } {
+  let found: { jobs: unknown[] } | undefined;
+  for (let from = text.indexOf("{"); from >= 0;) {
+    let depth = 0, quoted = false, end = -1;
+    for (let i = from; i < text.length && end < 0; i++) {
+      const c = text[i];
+      if (quoted) { if (c === "\\") i++; else if (c === '"') quoted = false; }
+      else if (c === '"') quoted = true;
+      else if (c === "{") depth++;
+      else if (c === "}" && !--depth) end = i;
+    }
+    let next = from + 1;
+    if (end >= 0) try {
+      const plan = JSON.parse(text.slice(from, end + 1));
+      if (Array.isArray(plan?.jobs) && plan.jobs.length) found = plan;
+      next = end + 1;
+    } catch { /* words in braces, not a plan */ }
+    from = text.indexOf("{", next);
+  }
+  if (!found) throw Error("Invalid plan");
+  return found;
+}
+
 function parsePlan(text: string): Job[] {
-  if (text.length > 20_000) throw Error("Plan too large");
-  const plan = JSON.parse(text.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1"));
-  if (!Array.isArray(plan?.jobs) || !plan.jobs.length || plan.jobs.length > MAX_JOBS) throw Error("Invalid plan");
-  return plan.jobs.map((item: unknown) => {
+  if (text.length > 60_000) throw Error("Plan too large");
+  return findPlan(text).jobs.slice(0, MAX_JOBS).map((item: unknown) => {
     if (!item || typeof item !== "object" || !("title" in item) || !("task" in item) ||
         typeof item.title !== "string" || typeof item.task !== "string" ||
         !item.title.trim() || !item.task.trim() || item.title.length > 120 || item.task.length > 3000) {
@@ -189,7 +212,7 @@ export async function orchestrate(o: Options): Promise<Outcome> {
           : { title: job.title, task: job.task, kind: job.kind, files: job.files, changes: job.changes, status: "queued" });
       } else if (!jobs.length) {
         publish("planning");
-        const plan = await o.plan([
+        const request = [
           'Plan only. Return only JSON: {"jobs":[{"title":"...","kind":"explore","task":"..."},{"title":"...","kind":"edit","files":["src/a.ts"],"task":"..."}]}.',
           "Create as many simple independent tasks as the request needs, from 1 to " + MAX_JOBS + ". Up to " + MAX_AGENTS + " run in parallel.",
           "Merge lookups that would read the same files: every agent spends the user's limited requests.",
@@ -203,13 +226,18 @@ export async function orchestrate(o: Options): Promise<Outcome> {
           "Use the user's language. Titles <= 120 characters. Tasks <= 3000 characters each.",
           "Each task must be self-contained, specify scope, evidence and acceptance criteria.",
           "User request (JSON): " + JSON.stringify(o.request),
-        ].join("\n"));
-        if (o.stopped()) return abort("cancelled");
-        if (plan.outcome !== "ok") {
-          if (isLimit(plan.outcome) && await waitRetry(plan.outcome)) continue;
-          return abort(plan.outcome);
+        ].join("\n");
+        let paused = false;
+        // An unreadable plan is asked for once more. After that the lead does the work alone.
+        for (let attempt = 0; attempt < 2 && !jobs.length && !paused; attempt++) {
+          const plan = await o.plan(attempt ? request + "\nYour last answer was not a valid plan. Reply with the JSON object only, exactly in the described form." : request);
+          if (o.stopped()) return abort("cancelled");
+          if (plan.outcome !== "ok") {
+            if (!isLimit(plan.outcome) || !await waitRetry(plan.outcome)) return abort(plan.outcome);
+            paused = true;
+          } else try { jobs = parsePlan(plan.text); } catch { /* asked again */ }
         }
-        jobs = parsePlan(plan.text);
+        if (paused) continue;
       }
       // Drain all calls before returning so late replies cannot affect a subsequent run.
       await Promise.all(Array.from({ length: Math.min(MAX_AGENTS, jobs.length) }, (_, i) => worker(i + 1)));

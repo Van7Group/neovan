@@ -86,12 +86,14 @@ test("resuming keeps finished reports and repeats only the rest without a new pl
   assert.deepEqual(s.states.at(-1).jobs.map(j=>j.status),["done","done","done"]);
   assert.equal(resume[1].status,"cancelled");
 });
-test("invalid plans and empty worker replies fail closed", async()=>{
-  for(const text of ["bad","null",'{"jobs":[]}',JSON.stringify({jobs:Array(13).fill(jobs[0])}),JSON.stringify({jobs:[{title:"x",task:" "}]})]){
-    const s=scenario({plan:async()=>reply(text)});
-    assert.equal(await s.run,"localError");
+test("without a readable plan nobody but the lead works, after one more try", async()=>{
+  for(const text of ["bad","null",'{"jobs":[]}',JSON.stringify({jobs:[{title:"x",task:" "}]})]){
+    let asked=0;
+    const s=scenario({plan:async()=>{asked++;return reply(text)}});
+    assert.equal(await s.run,"ok");
+    assert.equal(asked,2);
     assert.deepEqual(s.calls,[]);
-    assert.deepEqual(s.reviews,[]);
+    assert.equal(s.reviews.length,1);
   }
   assert.equal(await scenario({work:async()=>reply(" ")}).run,"localError");
 });
@@ -132,21 +134,24 @@ test("a waiting worker is released when its blocker fails",async()=>{
   assert.equal(await s.run,"ok");
   assert.deepEqual(s.states.at(-1).jobs.map(j=>j.status),["failed","done"]);
 });
-test("edit scopes are normalised and unsafe paths fail the whole plan",async()=>{
+test("edit scopes are normalised and unsafe paths never reach an agent",async()=>{
   const ok=scenario({...planned([edit("a",["./src\\a.ts","src/a.ts/","docs/"])])});
   assert.equal(await ok.run,"ok");
   assert.deepEqual(ok.states.at(-1).jobs[0].files,["src/a.ts","docs"]);
   const bad=["../x","/etc/x","C:/x","src/*.ts","a/../b","","a//b",".git/x"].slice(0,7);
   for(const file of bad){
     const s=scenario({...planned([edit("a",[file])])});
-    assert.equal(await s.run,"localError",file);
+    assert.equal(await s.run,"ok",file);
     assert.deepEqual(s.calls,[]);
   }
   for(const list of [[],Array.from({length:11},(_,i)=>"f"+i),"x",undefined]){
     const s=scenario({...planned([{title:"a",kind:"edit",files:list,task:"t"}])});
-    assert.equal(await s.run,"localError");
+    assert.equal(await s.run,"ok");
+    assert.deepEqual(s.calls,[]);
   }
-  assert.equal(await scenario({...planned([{title:"a",kind:"shell",task:"t"}])}).run,"localError");
+  const shell=scenario({...planned([{title:"a",kind:"shell",task:"t"}])});
+  assert.equal(await shell.run,"ok");
+  assert.deepEqual(shell.calls,[]);
   assert.ok(conflicts({kind:"edit",files:["a/b"]},{kind:"edit",files:["A"]}));
   assert.ok(!conflicts({kind:"edit",files:["a/b"]},{kind:"edit",files:["a/bc"]}));
   assert.ok(!conflicts({kind:"explore",files:[]},{kind:"edit",files:["a"]}));
@@ -240,7 +245,13 @@ test("decideMode routes ambiguous requests to plan, team or plain chat", () => {
   assert.equal(decideMode("составь план и внедри его"), "chat");
   assert.equal(decideMode("задача 1: вход\nзадача 2: выход\nзадача 3: тесты"), "team");
   // Three or more task lines, or three or more file paths, mean a team job.
-  assert.equal(decideMode("1. first item\n2. second item\n3. third item"), "team");
+  assert.equal(decideMode("1. check the login\n2. fix the menu\n3. add a test"), "team");
+  assert.equal(decideMode("- перевір вхід\n- онови меню\n- додай тест"), "team");
+  // A list without work in it is not a job for a team.
+  assert.equal(decideMode("1. first item\n2. second item\n3. third item"), "chat");
+  assert.equal(decideMode("- молоко\n- хлеб\n- яйца"), "chat");
+  assert.equal(decideMode("склади план рефакторингу"), "plan");
+  assert.equal(decideMode("fă un plan pentru proiect"), "plan");
   assert.equal(decideMode("update src/a.ts and src/b.ts and src/c.ts"), "team");
   // Two paths, or a single small edit, stay a plain chat.
   assert.equal(decideMode("update src/a.ts and src/b.ts"), "chat");

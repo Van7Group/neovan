@@ -442,7 +442,7 @@ test("binary, unreadable and large attachments do not replace or erase the promp
   const binary = new File(["data"],"image.png");
   const large = new File(["z".repeat(200001)],"large.md");
   const moved = new File(["missing"],"lost.txt");
-  moved.text = async () => { throw Error("moved"); };
+  moved.arrayBuffer = async () => { throw Error("moved"); };
   assert.ok(!canReadAttachment(large) && !canReadAttachment(binary));
   assert.equal(attachmentPrompt("ask","list",await readAttachments([binary,large,moved])),"ask\n\nlist");
 });

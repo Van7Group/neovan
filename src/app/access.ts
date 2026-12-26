@@ -6,7 +6,7 @@ import { place } from "./remote.ts";
 export type PermissionMode = "prompt" | "edits" | "autoaccept";
 
 // Files that usually hold secrets are still shown before they reach a model.
-const SECRET = /(^|[\\/"'\s])(\.env[\w.-]*|\.npmrc|\.netrc|\.ssh|\.aws|id_rsa|id_ed25519|credentials[\w.-]*|secrets?\.\w+|[\w.-]+\.(pem|key|pfx|p12|kdbx))(?=$|[\\/"'\s])/i;
+const SECRET = /(^|[\\/"'\s])(\.env[\w.-]*|\.npmrc|\.pypirc|\.netrc|_netrc|\.pgpass|\.htpasswd|\.git-credentials|\.git[\\/]+config|\.ssh|\.aws|\.azure|\.kube|\.gnupg|\.docker[\\/]+config\.json|id_(rsa|dsa|ecdsa|ed25519)(_sk)?|credentials[\w.-]*|client_secret[\w.-]*|service[-_]?account[\w.-]*\.json|auth\.json|wp-config\.php|secrets?\.\w+|[\w.-]+\.(pem|key|ppk|pfx|p12|jks|keystore|kdbx|tfstate|ovpn))(?=$|[\\/"'\s])/i;
 export function sensitive(action: Approval) {
   // Search output names the files its lines come from.
   return SECRET.test(action.label) || (action.kind === "share" && action.label.startsWith("search: ") && SECRET.test(action.text)) || (action.kind === "read" && SECRET.test(action.text ?? ""));
@@ -14,17 +14,17 @@ export function sensitive(action: Approval) {
 
 const LISTING = /^(Get-ChildItem|gci|ls|dir|Test-Path|Select-Object|Sort-Object|Measure-Object|Get-Location|pwd)(\s|$)/i;
 const CONTENT = /^(Get-Content|gc|cat|type)\s/i;
-const GIT = /^git (status|diff|log)( --(stat|short|oneline|name-only)| -\d{1,3})*$/;
 
 // A short list of commands that can only look inside the project. Anything that could run code,
 // write, leave the folder or print secrets is not recognised and is asked about as before.
+// Git is one of them: even git status starts programs named in the settings of the repository.
 export function onlyLooks(action: Approval, root = "") {
   const plain = (path: string) => path.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
   if (action.kind !== "run" || (action.label !== "PowerShell" && (!root || plain(action.label) !== plain(root)))) return false;
   const text = action.text.trim();
   if (!text || text.length > 300 || /[^\w\s.,\-/\\*|;"']/.test(text) || /\.\.|(^|[\s"'])[\\/]|[\r\n]/.test(text) || SECRET.test(text)) return false;
   return text.split(/[|;]/).map(part => part.trim()).every(part =>
-    LISTING.test(part) || GIT.test(part) || (CONTENT.test(part) && !part.includes("*")));
+    LISTING.test(part) || (CONTENT.test(part) && !part.includes("*")));
 }
 
 // "Allow in this chat" covers one tool. Web access covers public addresses only.
@@ -53,7 +53,7 @@ export function automatic(mode: PermissionMode, agent: string, action: Approval,
   switch (action.kind) {
     case "read": return full || !sensitive(action);
     case "share": return full || (action.source === "file" && !sensitive(action));
-    case "write": return full || (mode === "edits" && agent === "Build");
+    case "write": return full || (mode === "edits" && agent === "Build" && !/(^|[\\/\s])\.git([\\/]|$)/i.test(action.label));
     case "run": return full || (agent === "Build" && !place(root) && onlyLooks(action, root));
     // A query or an address leaves this computer, and a server tool may change anything.
     case "web": case "mcp": case "site": return full;

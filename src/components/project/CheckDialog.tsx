@@ -4,6 +4,7 @@ import { useLang } from "../../app/i18n";
 import { type Check, type CheckResult, suggestCheck } from "../../app/check";
 import { runCheck } from "../../app/checkRun";
 import { place } from "../../app/remote";
+import { openModal } from "../ui/modal";
 
 // The command that shows whether the project still works after the agent's edits.
 export function CheckDialog({ root, check, onSave, onClose }: { root: string; check?: Check; onSave: (check?: Check) => void; onClose: () => void }) {
@@ -18,10 +19,10 @@ export function CheckDialog({ root, check, onSave, onClose }: { root: string; ch
 
   useEffect(() => {
     closed.current = false;
-    dialog.current?.showModal();
+    const back = openModal(dialog.current);
     if (!check) void suggestCheck(path => invoke<string | null>("project_action", { root, action: { tool: "read", path } }), !!place(root))
       .then(found => { if (!closed.current && !typed.current) setCommand(found); });
-    return () => { closed.current = true; };
+    return () => { closed.current = true; back(); };
   }, []);
 
   const attempt = async () => {

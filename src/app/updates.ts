@@ -90,9 +90,18 @@ export function watchUpdates(notify: (notice: UpdateNotice | null) => void, work
     notify(notice);
   };
 
+  // The window keeps its place and comes back visible. Without an answer the update goes on as it is.
+  async function shell(command: "before_restart" | "after_failed_install") {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await (command === "before_restart" ? invoke("before_restart") : invoke("after_failed_install"));
+    } catch { /* nothing to lose */ }
+  }
+
   async function restart(version: string) {
     try {
       const { relaunch } = await import("@tauri-apps/plugin-process");
+      await shell("before_restart");
       await relaunch();
     } catch {
       show({ version, phase: "restart" });
@@ -169,8 +178,10 @@ export function watchUpdates(notify: (notice: UpdateNotice | null) => void, work
       staged = null;
       show({ version, phase: "installing" });
       try {
+        await shell("before_restart");
         await native.install();
       } catch (error) {
+        await shell("after_failed_install");
         if (native !== broken && !signal.aborted) staged = broken = native;
         throw error;
       }

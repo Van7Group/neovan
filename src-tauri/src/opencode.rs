@@ -1,10 +1,11 @@
+use crate::job::Tree;
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     env, fs,
     io::{BufRead, BufReader, Read, Write},
     path::{Component, Path, PathBuf},
-    process::{Child, ChildStdin, Command, Stdio},
+    process::{ChildStdin, Command, Stdio},
     sync::{atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering}, mpsc, Arc, Mutex, Weak},
     time::{Duration, Instant},
 };
@@ -67,10 +68,10 @@ struct Project {
     scope: Option<Vec<PathBuf>>,
 }
 
-// Case-insensitive component key, so overlap checks match the Windows file system.
+// Case-insensitive component key, so overlap checks match the Windows file system in any language.
 fn key(path: &Path) -> Vec<String> {
     dunce::simplified(path).components()
-        .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase()).collect()
+        .map(|c| c.as_os_str().to_string_lossy().to_lowercase()).collect()
 }
 
 fn overlaps(a: &[String], b: &[String]) -> bool {
@@ -108,8 +109,9 @@ fn in_scope(path: &str, root: &Path, scope: &[PathBuf]) -> bool {
     let wanted = key(path);
     if !scope.iter().any(|entry| wanted.starts_with(&key(entry))) { return false; }
     // A link inside the scope must not lead out of the project.
+    // A link to nothing is there as well, and nobody knows where it leads.
     let mut probe = path;
-    while !probe.exists() {
+    while fs::symlink_metadata(probe).is_err() {
         match probe.parent() { Some(up) => probe = up, None => return false }
     }
     dunce::canonicalize(probe).is_ok_and(|real| key(&real).starts_with(&key(root)))
@@ -129,6 +131,33 @@ fn in_remote_scope(path: &str, dir: &str, root: &Path, scope: &[PathBuf]) -> boo
 fn edit_paths(tool: &Value) -> Vec<&str> {
     ["locations", "content"].iter().flat_map(|field| tool[*field].as_array().into_iter().flatten())
         .filter_map(|item| item["path"].as_str()).collect()
+}
+
+// Git runs programs named in its own folder, so writing there would be the same as running a command.
+// Windows also knows the folder by a short name and ignores dots and spaces at the end.
+fn git_parts(path: &str) -> usize {
+    path.split(['/', '\\']).filter(|part| {
+        let name = part.split(':').next().unwrap_or("").trim_end_matches(['.', ' ']).to_ascii_lowercase();
+        name == ".git" || name.starts_with("git~")
+    }).count()
+}
+
+fn edits_git(tool: &Value, root: &Path) -> bool {
+    let input = &tool["rawInput"];
+    let named = ["path", "filePath", "file_path", "from", "to"].iter().filter_map(|key| input[*key].as_str());
+    // A patch names its files in lines of its own.
+    let patched = ["patchText", "patch"].iter().filter_map(|key| input[*key].as_str()).flat_map(str::lines)
+        .filter_map(|line| line.trim_start().strip_prefix("*** ")?.split_once(": ").map(|(_, path)| path.trim()));
+    let own = git_parts(&root.to_string_lossy());
+    let remote = crate::remote::place(root).is_some();
+    edit_paths(tool).into_iter().chain(named).chain(patched).any(|path| {
+        if git_parts(path) > if path.contains(':') || path.starts_with('/') { own } else { 0 } { return true; }
+        if remote { return false; }
+        // A link may lead there under another name.
+        let mut probe = root.join(path);
+        while fs::symlink_metadata(&probe).is_err() && probe.pop() {}
+        dunce::canonicalize(&probe).is_ok_and(|real| git_parts(&real.to_string_lossy()) > own)
+    })
 }
 
 // Folders of skills outside the project are open for reading only.
@@ -174,7 +203,7 @@ fn permitted(tool: &Value, project: &Project, servers: &[String]) -> bool {
         // Write workers never run commands; the lead checks the result.
         Some("execute") => build && project.scope.is_none() && tool["rawInput"]["command"].as_str()
             .is_some_and(|s| !s.trim().is_empty() && !s.contains('\0')),
-        Some("edit" | "move" | "delete") => build && tool["rawInput"].is_object()
+        Some("edit" | "move" | "delete") => build && tool["rawInput"].is_object() && !edits_git(tool, &project.root)
             && project.scope.as_ref().is_none_or(|scope| edit_paths_in_scope(tool, &project.root, scope)),
         _ => false,
     }
@@ -337,7 +366,7 @@ struct Pool {
     answer: Arc<Mutex<Option<Value>>>,
     engine: Mutex<Option<Engine>>,
     // Stop must not wait for a blocked read on the RPC thread.
-    current: Mutex<Weak<Mutex<Child>>>,
+    current: Mutex<Weak<Mutex<Tree>>>,
     shared: Arc<Shared>,
 }
 
@@ -527,7 +556,7 @@ impl Pool {
         if let Ok(current) = self.current.lock() {
             if let Some(child) = current.upgrade() {
                 if let Ok(mut c) = child.lock() {
-                    let _ = c.kill();
+                    c.kill();
                 }
             }
         }
@@ -688,7 +717,7 @@ struct Routes {
 }
 
 struct Process {
-    child: Arc<Mutex<Child>>,
+    child: Arc<Mutex<Tree>>,
     input: Mutex<ChildStdin>,
     routes: Arc<Mutex<Routes>>,
     seq: AtomicU64,
@@ -703,7 +732,8 @@ struct Process {
     skills: Vec<PathBuf>,
     // Key files exist only until OpenCode has read them, before any agent can run.
     secrets: Mutex<Vec<PathBuf>>,
-    _temp: tempfile::TempDir,
+    // Taken only when the process ends.
+    temp: Option<tempfile::TempDir>,
 }
 
 // Hand keys over through files: the environment would be visible to agents' commands.
@@ -770,9 +800,36 @@ impl Process {
 impl Drop for Process {
     fn drop(&mut self) {
         if let Ok(mut child) = self.child.lock() {
-            let _ = child.kill();
+            child.kill();
             let _ = child.wait();
         }
+        // It may have ended before it opened a session, then the keys are still there.
+        self.forget_secrets();
+        if let Some(temp) = self.temp.take() { discard(temp); }
+    }
+}
+
+// Folders of the engine start with this and the id of the NeoVan that made them.
+const FOLDER: &str = "neovan-engine-";
+
+// Windows holds the libraries of an ended program for a moment, so one attempt is not enough.
+fn discard(temp: tempfile::TempDir) {
+    let path = temp.keep();
+    if fs::remove_dir_all(&path).is_ok() { return; }
+    std::thread::spawn(move || for _ in 0..50 {
+        std::thread::sleep(Duration::from_millis(200));
+        if fs::remove_dir_all(&path).is_ok() || !path.exists() { return; }
+    });
+}
+
+// Folders left by a NeoVan that was ended or crashed. Those of a running one stay.
+pub fn sweep(base: &Path) {
+    let Ok(entries) = fs::read_dir(base) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(pid) = name.strip_prefix(FOLDER).and_then(|rest| rest.split('-').next()).and_then(|pid| pid.parse::<u32>().ok()) else { continue };
+        let Ok(meta) = fs::symlink_metadata(entry.path()) else { continue };
+        if meta.is_dir() && !crate::project::linked(&meta) && !crate::job::runs(pid) { let _ = fs::remove_dir_all(entry.path()); }
     }
 }
 
@@ -969,7 +1026,7 @@ impl Engine {
         let exe = crate::engine::executable()?;
         if !lease.current() { return Err("closed".into()); }
         emit(json!({"stage":"engineLaunch"}));
-        let temp = tempfile::tempdir().map_err(|_| "temp")?;
+        let temp = tempfile::Builder::new().prefix(&format!("{FOLDER}{}-", std::process::id())).tempdir().map_err(|_| "temp")?;
         let root = temp.path();
         let work = if let Some(folder) = &project {
             folder.root.clone()
@@ -1081,7 +1138,7 @@ impl Engine {
         let input = child.stdin.take().ok_or("pipe")?;
         let output = child.stdout.take().ok_or("pipe")?;
         let pid = child.id();
-        let child = Arc::new(Mutex::new(child));
+        let child = Arc::new(Mutex::new(Tree::new(child)));
         *lease.pool.current.lock().map_err(|_| "busy")? = Arc::downgrade(&child);
         let routes = Arc::new(Mutex::new(Routes::default()));
         let sink = Arc::clone(&routes);
@@ -1099,7 +1156,7 @@ impl Engine {
             close(&sink);
         });
         let process = Arc::new(Process {
-            child, input: Mutex::new(input), routes, seq: AtomicU64::new(0), pid, work, _temp: temp,
+            child, input: Mutex::new(input), routes, seq: AtomicU64::new(0), pid, work, temp: Some(temp),
             providers: lease.keys.iter().map(|(id, _)| id.clone()).collect(), secrets: Mutex::new(secrets),
             places: lease.places.clone(), servers, skills: lease.skills.dirs.clone(),
         });
@@ -1552,6 +1609,57 @@ mod tests {
         Project { root: PathBuf::from("fixture"), build, scope: None }
     }
 
+    #[test]
+    fn nobody_edits_the_folder_of_git() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        fs::create_dir(root.join(".git")).unwrap();
+        fs::write(root.join(".git").join("config"), "").unwrap();
+        let lead = Project { root: root.clone(), build: true, scope: None };
+        let edit = |path: &str| json!({"kind":"edit","rawInput":{"path":path}});
+        let place = |path: PathBuf| json!({"kind":"edit","rawInput":{},"locations":[{"path":path}]});
+        for bad in [".git/config", ".GIT\\config", ".git", "sub/.git/hooks/x", ".git./config", ".git::$INDEX_ALLOCATION/config", "GIT~1/config"] {
+            assert!(!permitted(&edit(bad), &lead, &[]), "{bad}");
+        }
+        assert!(!permitted(&place(root.join(".git").join("config")), &lead, &[]));
+        assert!(!permitted(&json!({"kind":"edit","rawInput":{"patchText":"*** Begin Patch\n*** Update File: .git/config\n+x"}}), &lead, &[]));
+        for good in [".gitignore", ".github/workflows/a.yml", "src/git.rs", "new/a.md"] {
+            assert!(permitted(&edit(good), &lead, &[]) && permitted(&place(root.join(good)), &lead, &[]), "{good}");
+        }
+        // A project that itself lies under such a name can still be edited.
+        let inner = Project { root: root.join(".git"), build: true, scope: None };
+        assert!(permitted(&place(root.join(".git").join("note.md")), &inner, &[]));
+        let remote = Project { root: PathBuf::from("ssh://web/srv/app"), build: true, scope: None };
+        assert!(!permitted(&edit("/srv/app/.git/config"), &remote, &[]) && permitted(&edit("/srv/app/a.md"), &remote, &[]));
+    }
+    #[test]
+    fn names_in_any_language_ignore_case() {
+        assert_eq!(key(Path::new("C:/п/Отчёт.md")), key(Path::new("c:/П/отчёт.MD")));
+    }
+    #[test]
+    fn folders_of_an_ended_app_are_swept() {
+        let dir = tempfile::tempdir().unwrap();
+        let make = |name: String| { let path = dir.path().join(name); fs::create_dir(&path).unwrap(); fs::write(path.join("p0"), "k").unwrap(); path };
+        let mut ended = Command::new("cmd").args(["/c", "exit"]).spawn().unwrap();
+        ended.wait().unwrap();
+        let old = make(format!("{FOLDER}{}-abc", ended.id()));
+        let (mine, other) = (make(format!("{FOLDER}{}-abc", std::process::id())), make(".tmpAbc".into()));
+        drop(ended);
+        sweep(dir.path());
+        assert!(!old.exists() && mine.exists() && other.exists());
+    }
+    #[test]
+    fn a_folder_in_use_is_removed_a_moment_later() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().to_owned();
+        let held = fs::OpenOptions::new().write(true).create(true).truncate(true).share_mode(0).open(path.join("lib.dll")).unwrap();
+        discard(temp);
+        assert!(path.exists());
+        drop(held);
+        for _ in 0..50 { if !path.exists() { return; } std::thread::sleep(Duration::from_millis(100)); }
+        panic!("the folder stayed");
+    }
     #[test]
     fn write_workers_are_confined_to_their_files_and_never_overlap() {
         let dir = tempfile::tempdir().unwrap();
@@ -2089,9 +2197,9 @@ mod tests {
                 .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
             let (input, output) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
             let process = Arc::new(Process {
-                pid: child.id(), child: Arc::new(Mutex::new(child)), input: Mutex::new(input), routes: Arc::default(),
+                pid: child.id(), child: Arc::new(Mutex::new(Tree::new(child))), input: Mutex::new(input), routes: Arc::default(),
                 seq: AtomicU64::new(0), work: work.clone(), places: Default::default(), providers: vec![], servers: vec![], skills: vec![],
-                secrets: Mutex::default(), _temp: temp,
+                secrets: Mutex::default(), temp: Some(temp),
             });
             let mut engine = Engine::attach(process, 0, Some(Project { root: work, build: false, scope: None }));
             engine.session = Some("ours".into());

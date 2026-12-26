@@ -39,6 +39,14 @@ def fail(data, code=-32603):
     def script(module, model, clock): raise module["failure"]({"code": code, "message": "x", "data": data})
     return script
 
+# Half of an emoji never ends the task: halves that meet become whole, a lone one is replaced.
+def halves(module, model, clock):
+    module["say"]("a\ud83d"); clock.sleep(5); module["say"]("\ude00b"); clock.sleep(5); module["say"]("c\ud83d")
+    module["tell"]({"done": "x\ud83d"})
+end, calls, events = led(halves)
+assert end == "ok" and "".join(e.get("text", "") for e in events) == "a\U0001f600bc\ufffd", events
+assert events[-1]["done"] == "x\ufffd", events
+
 # A limit is seen wherever the engine puts it, with the pause it names.
 for data in ({"status": 429}, {"statusCode": "429"}, {"status": 500, "error": {"statusCode": 429}}, {"error": {"data": {"statusCode": 429}}}):
     end, calls, events = led(fail({**data, "retryAfterMs": 600000}), models=["a"])

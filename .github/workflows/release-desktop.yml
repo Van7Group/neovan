@@ -17,11 +17,16 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - name: The tag names the version of the app
+        shell: pwsh
+        run: |
+          $version = "v" + (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ($env:GITHUB_REF_NAME -ne $version) { throw "Tag $env:GITHUB_REF_NAME, but the app is $version" }
       - uses: dtolnay/rust-toolchain@stable
       - run: npm ci
       - run: npm test
       - run: node scripts/prepare-opencode.mjs
-      - run: cargo test --manifest-path src-tauri/Cargo.toml --lib
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --lib --locked
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -40,6 +45,18 @@ jobs:
             The installer is not code-signed yet, so Windows may show a blue SmartScreen warning on first launch ("Windows protected your PC"). This is expected for a new open-source build without a paid signing certificate and download reputation — not a virus warning.
 
             To install: click **More info**, then **Run anyway**.
-          releaseDraft: false
+          releaseDraft: true
           prerelease: false
           args: --target x86_64-pc-windows-msvc
+      # Installed copies look for latest.json as soon as a release is public, so it goes out with all its files.
+      - name: Publish the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $names = gh release view $env:GITHUB_REF_NAME --repo $env:GITHUB_REPOSITORY --json assets --jq ".assets[].name"
+          if ($LASTEXITCODE -ne 0 -or $names -notcontains "latest.json") { throw "The release has no latest.json" }
+          gh release download $env:GITHUB_REF_NAME --repo $env:GITHUB_REPOSITORY --pattern latest.json --dir $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0 -or (Get-Content "$env:RUNNER_TEMP/latest.json" -Raw) -notmatch "/download/$([regex]::Escape($env:GITHUB_REF_NAME))/") { throw "latest.json does not point to this release" }
+          gh release edit $env:GITHUB_REF_NAME --repo $env:GITHUB_REPOSITORY --draft=false --latest
+          if ($LASTEXITCODE -ne 0) { throw "Not published" }

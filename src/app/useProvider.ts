@@ -1,7 +1,7 @@
 import { useRef, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useRatings } from "./useRatings";
 import { defaultLocalModel, freeModel } from "./providerList";
-import { limitedUntil, type Limits } from "./fallback";
+import { limitedUntil, retryDelay, type Limits } from "./fallback";
 import { spareModels, teamModels, type TeamChoice } from "./ratings";
 import { invoke } from "@tauri-apps/api/core";
 import { isTauri } from "./updates";
@@ -113,6 +113,8 @@ export function useProvider(working: boolean) {
     setLocalChoice(value);
   };
   const [retry, setRetry] = useState<number>();
+  // Failed starts in a row. Each one makes the next wait longer.
+  const misses = useRef(0);
   const connecting = useRef(false);
   const toggleLocal = async (target: number, automatic = false, renew = false) => {
     if (connecting.current) return;
@@ -134,6 +136,7 @@ export function useProvider(working: boolean) {
     try {
       const list = (await localCatalog(target, setStage)).map(m => ({ ...m, free: freeModel(m.id) }));
       if (!list.length) throw Error("empty");
+      misses.current = 0;
       setProfile(target);
       try { localStorage.setItem("neovan.lastProfile", String(target)); localStorage.setItem("neovan.acpConnected","1"); } catch { /* in memory */ }
       setProfiles(prev => prev.includes(target) ? prev : [...prev, target]);
@@ -144,7 +147,7 @@ export function useProvider(working: boolean) {
       const reason = engineFailure(error);
       setFailed(reason ?? "localFailed");
       record("engine", reason ?? "localFailed", undefined, target);
-      if (automatic && reason) setRetry(target);
+      if (automatic) { misses.current++; setRetry(target); }
     } finally { connecting.current = false; setStage(undefined); }
   };
   // Adding a key appends it to that provider's stored keys; removing deletes all.
@@ -185,8 +188,11 @@ export function useProvider(working: boolean) {
   // Retry only discovery, never a model prompt or a rate-limited response.
   useEffect(() => {
     if (retry === undefined || working || checkingLocal || local) return;
-    const timer = window.setTimeout(() => { void toggleLocal(retry); }, 30000);
-    return () => window.clearTimeout(timer);
+    const again = () => { void toggleLocal(retry, true); };
+    const timer = window.setTimeout(again, retryDelay(misses.current));
+    // After sleep or a start together with Windows the network comes a little later.
+    window.addEventListener("online", again);
+    return () => { window.clearTimeout(timer); window.removeEventListener("online", again); };
   }, [retry, working, checkingLocal, local]);
   useEffect(() => local || checkingLocal ? undefined : store.start(), [store, local, checkingLocal]);
   useEffect(() => {

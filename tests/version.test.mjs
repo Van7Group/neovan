@@ -13,6 +13,10 @@ test("the app shows the version it is released with", () => {
   assert.equal(APP_VERSION, version);
   assert.equal(JSON.parse(read("src-tauri/tauri.conf.json")).version, version);
   assert.equal(/^version = "(.+)"$/m.exec(read("src-tauri/Cargo.toml"))[1], version);
+  const lock = JSON.parse(read("package-lock.json"));
+  assert.deepEqual([lock.version, lock.packages[""].version], [version, version]);
+  // Kept in the repository, so a release is built from the parts that were tested.
+  assert.equal(/name = "neovan"\r?\nversion = "(.+)"/.exec(read("src-tauri/Cargo.lock"))[1], version);
 });
 
 test("the window has a strict content policy and one place that opens links", () => {

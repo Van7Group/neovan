@@ -15,6 +15,7 @@ import { SessionMeters } from "../components/layout/SessionMeters";
 import { ChangeList } from "../components/chat/Changes";
 import { automatic, chatGrant, type PermissionMode } from "./access";
 import { projectRules, runAgent, type Approval } from "./agent";
+import { openModal } from "../components/ui/modal";
 import { useApproval, FileBrowser } from "./ProjectTools";
 import { Activity, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
@@ -36,9 +37,10 @@ import { DEFAULT_THEME_ID, THEMES } from "../themes/themes";
 import { useUpdates } from "./useUpdates";
 import "./workspace.css";
 import { loadSkills, merged, personalCommands, type PersonalSkill } from "./skills";
-import { afterRun, damagedTasks, due, oldChats, readTasks, taskAccess, type Task, TASKS_KEY } from "./schedule";
+import { afterRun, damagedTasks, due, edited, oldChats, readTasks, taskAccess, type Task, TASKS_KEY } from "./schedule";
 import { branchAt, damaged, onlyChats, raiseQueued, readyQueues, removeProject, recordRun, removeQueued, restoreWorkspace, saveWorkspace, chatSearchText, SESSION_KEY, type TeamRun } from "./sessions";
 import { useProvider } from "./useProvider";
+import { codexAccessHelp, codexChat, codexFullTitle, codexLabels, forgetCodexThread, stopCodex, useCodex } from "./codex";
 import { withQuotes, type Quote } from "./quotes";
 import type { ChatMessage } from "./protocols";
 import type { Block, ProjectIcon, ProjectItem } from "../types";
@@ -58,6 +60,7 @@ import type { Question } from "./questions";
 import { carrier, limitStep, recentImages } from "./carry";
 import { type Away, AWAY_HOURS, type AwayPart, awayReply } from "./away";
 import type { Outcome } from "./providerStore";
+import { copiesHeld, holdCopies, remember } from "./prefs";
 import { GitPanel } from "../components/chat/GitPanel";
 import { loadUndo, pruneUndo, saveUndo } from "./undoStore";
 import { keepJournal, pruneJournals, saveJournal } from "./journalStore";
@@ -133,7 +136,7 @@ function callUser() {
 function Shell() {
   const { t, lang } = useLang();
   const [sideOpen, setSideOpen] = useState(() => loadBool("neovan-sidebar", true));
-  useEffect(() => { localStorage.setItem("neovan-sidebar", sideOpen ? "1" : "0"); }, [sideOpen]);
+  useEffect(() => { remember("neovan-sidebar", sideOpen ? "1" : "0"); }, [sideOpen]);
   const [panelOpen, setPanelOpen] = useState(false);
   const [gitOpen, setGitOpen] = useState(false);
   const [settingsPage, setSettingsPage] = useState<PageId | null>(null);
@@ -141,17 +144,27 @@ function Shell() {
   const [autoScroll, setAutoScroll] = useState(() => loadBool(AUTOSCROLL_KEY, true));
   const [compact, setCompact] = useState(() => loadBool(COMPACT_KEY, false));
   const [motion, setMotion] = useState(() => loadBool(MOTION_KEY, true));
+  // Windows asks programs for less motion. That wins over the switch.
+  const [calm, setCalm] = useState(() => window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  useEffect(() => {
+    const query = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const update = () => setCalm(query.matches);
+    query.addEventListener("change", update);
+    return () => query.removeEventListener("change", update);
+  }, []);
   const [fontSize, setFontSize] = useState(() => {
     const v = Number(localStorage.getItem(FONT_SIZE_KEY));
     return Number.isInteger(v) && v >= 13 && v <= 16 ? v : 15;
   });
   const [initial] = useState(() => restoreWorkspace(localStorage.getItem(SESSION_KEY)));
   // Read before the first save replaces it.
-  const [broken, setBroken] = useState(() => { const raw = localStorage.getItem(SESSION_KEY); return damaged(raw) ? raw! : ""; });
+  const [broken, setBroken] = useState(() => { const raw = localStorage.getItem(SESSION_KEY); if (damaged(raw)) { holdCopies(); return raw!; } return ""; });
+  // Files, drafts and undo copies of chats that did not come back are kept for a while.
+  const [held] = useState(() => !!broken || copiesHeld());
   useEffect(() => { if (broken) void keepBroken(broken).catch(() => {}); }, [broken]);
   const [removeId, setRemoveId] = useState("");
   const removal = useRef<HTMLDialogElement>(null);
-  useEffect(() => { if (removeId) removal.current?.showModal(); }, [removeId]);
+  useEffect(() => { if (removeId) return openModal(removal.current); }, [removeId]);
   const [projects, setProjects] = useState(initial.projects);
   const [activeProjectId, setActiveProjectId] = useState(initial.activeProjectId);
   const [activeSessionId, setSessionId] = useState(initial.activeSessionId);
@@ -210,6 +223,7 @@ function Shell() {
   const workingRef = useRef(new Set<string>());
   const leadSlots = useRef(new Map<string, number>());
   const teamSessions = useRef(new Set<string>());
+  const codexRuns = useRef(new Map<string, string>());
   // Web access and server tools allowed for one chat, until the app closes.
   const chatGrants = useRef(new Set<string>());
   const [steps, setSteps] = useState<Record<string, Step>>({});
@@ -319,6 +333,7 @@ function Shell() {
   }, []);
   const [runs, setRuns] = useState(initial.runs);
   const savedRuns = useRef(runs);
+  const savedAt = useRef(0);
   const [archiveLimited, setArchiveLimited] = useState(false);
   const chatRuns = useMemo(() => runs.filter(run => run.sid === activeSessionId), [runs, activeSessionId]);
   // An agent of a run opened as its own chat.
@@ -329,12 +344,18 @@ function Shell() {
   const awayRuns = Object.entries(blocksBySession).flatMap(([sid, all]) => all.flatMap(b => b.type === "assistant" && b.away ? [{ sid, away: b.away }] : []));
   const working = workingSessions.some(sid => !awayRuns.some(a => a.sid === sid));
   const provider = useProvider(working);
+  const codex = useCodex();
+  const useCodexEngine = codex.engine === "codex";
+  const readyEngine = useCodexEngine ? !!codex.profile : !!provider.selected?.ready;
   useEffect(() => { if (isTauri()) void invoke("tray_words", { open: t("trayOpen"), quit: t("trayQuit") }).catch(() => {}); }, [lang]);
   const [stages, setStages] = useState<Record<string, EngineStage>>({});
   const [starts, setStarts] = useState<Record<string, number>>({});
   const [effort, setVariant] = useState(() => localStorage.getItem("neovan-effort") ?? "Auto");
+  // A hint is one more request after every reply. For a paid model it starts only when switched on.
+  const [hintChoice, setHintChoice] = useState(() => { const v = localStorage.getItem("neovan-hints"); return v === null ? undefined : v === "1"; });
+  const hints = !useCodexEngine && (hintChoice ?? (!!provider.selected && (provider.local ? provider.selected.free !== false : freeModel(provider.selected.provider + "/" + provider.selected.id))));
   const variant = effortOptions(provider.selected).includes(effort) ? effort : "Auto";
-  useEffect(() => { localStorage.setItem("neovan-effort", effort); }, [effort]);
+  useEffect(() => { remember("neovan-effort", effort); }, [effort]);
   const [themeMode, setThemeMode] = useState<"system" | "light" | "dark">(() => {
     const saved = localStorage.getItem("neovan-theme-mode");
     if (saved === "dark" || saved === "light" || saved === "system") return saved;
@@ -357,7 +378,7 @@ function Shell() {
     },
   );
   const updates = useUpdates(lang, working);
-  const connectionStage = provider.engineStage ?? stages[activeSessionId];
+  const connectionStage = (useCodexEngine ? undefined : provider.engineStage) ?? stages[activeSessionId];
 
   useEffect(() => {
     const save = () => {
@@ -366,15 +387,17 @@ function Shell() {
         const kept = saveWorkspace(all, localStorage);
         // Keep the live panel usable even when the browser cannot persist all reports.
         savedRuns.current = runs;
+        savedAt.current = Date.now();
         setArchiveLimited(kept !== all);
         setSaveFailed(false);
       } catch {
+        savedAt.current = Date.now();
         setSaveFailed(true);
       }
     };
     if (savedRuns.current !== runs || (!working && !drafts[activeSessionId] && !quoteDrafts[activeSessionId]?.length)) return save();
-    // Avoid serializing the whole history on every streamed token.
-    const timer = window.setTimeout(save, 250);
+    // Avoid serializing the whole history on every streamed token, but never wait longer than some seconds.
+    const timer = window.setTimeout(save, Math.max(0, Math.min(250, savedAt.current + 5000 - Date.now())));
     const onHide = () => { if (document.hidden) save(); };
     document.addEventListener("visibilitychange", onHide);
     window.addEventListener("pagehide", save);
@@ -388,24 +411,24 @@ function Shell() {
   useLayoutEffect(() => {
     document.documentElement.dataset.mode = light ? "light" : "dark";
     document.documentElement.dataset.theme = themeId;
-    localStorage.setItem("neovan-theme-mode",themeMode);
-    localStorage.setItem(THEME_KEY, themeId);
+    remember("neovan-theme-mode", themeMode);
+    remember(THEME_KEY, themeId);
   }, [themeId, themeMode, light]);
 
   useEffect(() => {
-    localStorage.setItem(AUTOSCROLL_KEY, autoScroll ? "1" : "0");
+    remember(AUTOSCROLL_KEY, autoScroll ? "1" : "0");
   }, [autoScroll]);
 
   useEffect(() => {
-    localStorage.setItem(COMPACT_KEY, compact ? "1" : "0");
+    remember(COMPACT_KEY, compact ? "1" : "0");
   }, [compact]);
 
   useEffect(() => {
-    localStorage.setItem(MOTION_KEY, motion ? "1" : "0");
+    remember(MOTION_KEY, motion ? "1" : "0");
   }, [motion]);
 
   useEffect(() => {
-    localStorage.setItem(FONT_SIZE_KEY, String(fontSize));
+    remember(FONT_SIZE_KEY, String(fontSize));
     document.documentElement.style.setProperty("--chat-size", `${fontSize}px`);
   }, [fontSize]);
 
@@ -443,19 +466,19 @@ function Shell() {
   // Access belongs to the chat and its folder. Changing the model keeps it.
   const accessOf = (project: ProjectItem | undefined, sid: string): PermissionMode => {
     const saved = project?.sessions.find(s => s.id === sid)?.permission;
-    return saved?.scope === JSON.stringify([project?.root, provider.local]) && (saved.mode === "edits" || saved.mode === "autoaccept") ? saved.mode : "prompt";
+    return saved?.scope === JSON.stringify([project?.root, useCodexEngine ? "codex" : provider.local]) && (saved.mode === "edits" || saved.mode === "autoaccept") ? saved.mode : "prompt";
   };
   const access = accessOf(activeProject, activeSessionId);
   const chooseAccess = (mode: PermissionMode, sid = activeSessionId) => {
     setProjects(ps => ps.map(p => !p.sessions.some(s => s.id === sid) ? p : { ...p,
       sessions: p.sessions.map(s => s.id !== sid ? s : { ...s,
-        permission: mode === "prompt" ? undefined : {scope: JSON.stringify([p.root, provider.local]), mode} })
+        permission: mode === "prompt" ? undefined : {scope: JSON.stringify([p.root, useCodexEngine ? "codex" : provider.local]), mode} })
     }));
   };
   // Full access on a server reaches everything there, so it is confirmed for every chat.
   const [fullFor, setFullFor] = useState("");
   const fullDialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => { if (fullFor) fullDialog.current?.showModal(); }, [fullFor]);
+  useEffect(() => { if (fullFor) return openModal(fullDialog.current); }, [fullFor]);
   useEffect(() => { setFullFor(""); setAwayAsk(false); }, [activeSessionId]);
   // Sending one message as a task that goes on without this computer. Asked and confirmed for each one.
   const [awayAsk, setAwayAsk] = useState(false);
@@ -465,7 +488,7 @@ function Shell() {
   useEffect(() => { if (awayAsk) awayDialog.current?.showModal(); }, [awayAsk]);
   const setAway = (hours?: number) => setAwayNext(prev => { const next = { ...prev }; if (hours) next[activeSessionId] = hours; else delete next[activeSessionId]; return next; });
   const askAccess = (mode: PermissionMode) => {
-    if (mode === "autoaccept" && access !== mode && place(root)) setFullFor(activeSessionId);
+    if (mode === "autoaccept" && access !== mode && (place(root) || useCodexEngine)) setFullFor(activeSessionId);
     else chooseAccess(mode);
   };
   // A run keeps the access it started with, even while another chat is open.
@@ -513,7 +536,7 @@ function Shell() {
   const meters = {
     provider, userTokens: counts.userTokens, tokens: counts.tokens,
     messages: (agentBlocks ?? blocks).length,
-    modelName: viewed ? viewed.model ?? t("agentsLabel") : provider.selected?.name,
+    modelName: viewed ? viewed.model ?? t("agentsLabel") : useCodexEngine ? "Codex" : provider.selected?.name,
     onLimits: () => setSettingsPage("limits"),
   };
   const setLastAssistantText = (sid: string, value: string) => {
@@ -540,7 +563,7 @@ function Shell() {
   const sessionIds = projects.flatMap(p => p.sessions.map(s => s.id)).join("\n");
   useEffect(() => { 
     const ids = new Set(sessionIds.split("\n"));
-    for (const prune of [pruneUndo, pruneJournals, pruneFiles, pruneShots, pruneDraftFiles, pruneQueue]) void prune(ids).catch(() => {});
+    if (!held) for (const prune of [pruneUndo, pruneJournals, pruneFiles, pruneShots, pruneDraftFiles, pruneQueue]) void prune(ids).catch(() => {});
     // What is kept in memory for a chat goes away with it too.
     setQueued(prev => onlyChats(prev, ids));
     setSuggestions(prev => onlyChats(prev, ids));
@@ -564,6 +587,7 @@ function Shell() {
     patchReply(sid, at, { undone: !block.undone });
     // The live engine session still believes in the old files. The next message starts from the history.
     forgetCursor(scope => scope[2] === sid);
+    forgetCodexThread(sid);
     return skipped.length ? t("undoSkipped", { files: skipped.join(", ") }) : undefined;
   };
 
@@ -702,8 +726,9 @@ function Shell() {
     if (gone) { patchReply(sid, gone.at, { away: { ...gone.away, stop: true } }); return; }
     stoppedSessions.current.add(sid);
     approval.dismiss(sid);
+    stopCodex(codexRuns.current, sid);
     const slot = leadSlots.current.get(sid);
-    if (provider.local) {
+    if (provider.local && !useCodexEngine) {
       if (slot !== undefined && teamSessions.current.has(sid)) stopTeam(slot); else stopLocal(undefined, slot);
     }
     provider.store.stopChat(sid);
@@ -725,19 +750,21 @@ function Shell() {
       clearSuggestion(sid);
       return true;
     }
-    if (updates.installing || !provider.selected?.ready) return false;
+    if (updates.installing || !readyEngine) return false;
     if (restoring) return false;
     if (root && !connected) { void (place(root) ? reconnect(projectId, root) : pickFolder(projectId)); return false; }
     const host = place(root)?.host;
-    if (host && provider.local && !freeModel(provider.selected.id)) { setFolderError(t("serverFreeOnly")); return false; }
+    if (useCodexEngine && (!root || host)) { setFolderError(host ? codexLabels(lang)[4] : t("openFolder")); return false; }
+    if (useCodexEngine && images?.some(i => !/^image\/(png|jpeg|webp)$/.test(i.mediaType))) { setFolderError(t("badImage")); return false; }
+    if (host && provider.local && !useCodexEngine && !freeModel(provider.selected!.id)) { setFolderError(t("serverFreeOnly")); return false; }
     // No mode picker: the request itself decides plan-only, team, or plain chat.
     const command = expand(text);
-    const decided = resume ? "team" : reviewer ? "plan" : repairs ? "chat" : command?.mode ?? decideMode(text);
-    if (away && !(host && provider.local)) return false;
+    const decided = useCodexEngine ? "chat" : resume ? "team" : reviewer ? "plan" : repairs ? "chat" : command?.mode ?? decideMode(text);
+    if (away && (useCodexEngine || !(host && provider.local))) return false;
     const agent = decided === "plan" ? "Plan" : "Build";
-    const coordinatedRun = !!root && provider.local && decided === "team" && !away;
+    const coordinatedRun = !useCodexEngine && !!root && provider.local && decided === "team" && !away;
     let slot: number | undefined;
-    if (provider.local && !away) {
+    if (!useCodexEngine && provider.local && !away) {
       const used = new Set(leadSlots.current.values());
       slot = Array.from({ length: LEAD_SLOTS }, (_, i) => i + 1).find(n => !used.has(n));
       if (slot === undefined) { setFolderError(t("slotsBusy")); return false; }
@@ -745,6 +772,7 @@ function Shell() {
     stoppedSessions.current.delete(sid);
     // The engine session of the author has not seen the review. The next message starts from the history.
     if (reviewer) forgetCursor(scope => scope[2] === sid);
+    if (useCodexEngine) forgetCursor(scope => scope[2] === sid); else forgetCodexThread(sid);
     clearSuggestion(sid);
     provider.store.stopChat(sid + ":suggestion");
     if (!projectId) createProject(t("chats"), sid);
@@ -807,7 +835,7 @@ function Shell() {
       { role: "user", content: withQuotes(expand(historyText ?? text)?.text ?? historyText ?? text, quotes), ...(images?.length && { images }) },
     ];
     if (away && root) {
-      const run = crypto.randomUUID(), model = provider.selected.id;
+      const run = crypto.randomUUID(), model = provider.selected!.id;
       const task: Away = { run, root, at: Date.now(), hours: away, model };
       followed.current.add(run);
       setBlocksBySession(m => ({ ...m, [sid]: [...(m[sid] ?? []),
@@ -818,7 +846,7 @@ function Shell() {
         .map(([key, until]) => [key.slice(key.indexOf(":") + 1), until / 1000]));
       void (async () => {
         try {
-          const notes = memoryText(await readMemory(path => invoke<string | null>("project_action", { root, action: { tool: "read", path } })), agent === "Build");
+          const notes = memoryText(await readMemory((path, end) => invoke<string | null>("project_action", { root, action: { tool: "peek", path, end } })), agent === "Build");
           await invoke("away_start", { root, run, task: { models: [...new Set([model, ...spare])].slice(0, 8), held, prompt: wholePrompt(history, notes),
             images: recentImages(history), build: agent === "Build", hours: away } });
         } catch (error) {
@@ -851,7 +879,7 @@ function Shell() {
     if (resume) patchReply(sid, resume.at!, { journal: journalId, stale: false, failed: false, cut: false });
 
     let textSoFar = "";
-    const model = reviewer ?? crew?.lead ?? provider.selected;
+    const model = useCodexEngine ? { id: "codex", name: "Codex", value: "codex", provider: "openai", kind: "chat" } : reviewer ?? crew?.lead ?? provider.selected!;
     let mode: PermissionMode = access;
     const isStopped = () => stoppedSessions.current.has(sid);
     const held = () => !!root && !isStopped() && grantedNow.current.includes(root);
@@ -887,7 +915,7 @@ function Shell() {
       cause = "";
     };
     // The notes are read once, when the message is sent, and compared after the work.
-    const readNotes = () => readMemory(path => invoke<string | null>("project_action", { root, action: { tool: "read", path } }));
+    const readNotes = () => readMemory((path, end) => invoke<string | null>("project_action", { root, action: { tool: "peek", path, end } }));
     const notes = root && connected ? readNotes() : undefined;
     const memory = async () => notes ? memoryText(await notes, agent === "Build") : "";
     let edited = false;
@@ -947,7 +975,11 @@ function Shell() {
     const picture = (data: string) => patchReply(sid, replyAt, { shots: shots = [...shots, keepShot(sid, data)] });
     let step = 0;
     const carry = carrier(history, value => display(value));
-    const request = (onText: (value: string) => void) =>
+    const request = (onText: (value: string) => void): Promise<Outcome> =>
+      useCodexEngine && root ? memory().then(notes => codexChat({ sid, root, profile: codex.profile, cliPath: codex.cliPath, mode, runs: codexRuns.current,
+        stopped: isStopped, display: onText, approve: action => held() ? asked("Codex", action, false) : Promise.resolve(false), prompt: history[history.length - 1].content,
+        images: images?.map(imageDataUrl), change: files => { landed(files); setRevision(n => n + 1); },
+        freshPrompt: wholePrompt(history, notes), fresh: !!resume || !!reviewer, errorLabel: codexLabels(lang)[3] })) :
       provider.local ? withCandidates(
         profileCandidates([model.id, ...spare], rotationOrder(profile, profiles)),
         provider.limitsOf(), isStopped,
@@ -1000,9 +1032,9 @@ function Shell() {
       automatic: action => held() && (automatic(mode, "Build", action, root) || remembered(action)),
       changes: files => landed([...priorChanges.filter(old => !files.some(f => f.path === old.path)), ...files]),
       dismiss: () => approval.dismiss(sid), refresh: () => setRevision(n => n + 1), touch, step: onStep, question, picture,
-    }) : root && !provider.local ? runAgent({
+    }) : root && !provider.local && !useCodexEngine ? runAgent({
       root, history, request, display, build: agent === "Build", lang,
-      rules: async () => await projectRules(path => invoke<string | null>("project_action", { root, action: { tool: "read", path } })) + "\n" + await memory(),
+      rules: async () => await projectRules(path => invoke<string | null>("project_action", { root, action: { tool: "peek", path, end: false } })) + "\n" + await memory(),
       stopped: isStopped,
       wait: waiting,
       approve,
@@ -1048,7 +1080,7 @@ function Shell() {
         if (!provider.local && result !== "cancelled") trace("model", typeof result === "object" ? "limit" : String(result), model.name);
       }
       if (result === "ok") {
-        suggestAfter = !isStopped() && !repairing;
+        suggestAfter = !useCodexEngine && hints && !isStopped() && !repairing;
         if (!textSoFar) setLastAssistantText(sid, t("emptyResponse"));
       } else if (result === "interrupted") {
         setLastAssistantText(sid, [textSoFar, t("interruptedReply")].filter(Boolean).join("\n\n"));
@@ -1061,6 +1093,7 @@ function Shell() {
             time: new Date(result.until).toLocaleString(lang),
           }) + (crew ? " " + t("teamLimit") : "")
           : provider.local && result === 429 ? t("profileRateLimit") + (crew ? " " + t("teamLimit") : "")
+          : useCodexEngine && result === "localError" ? (textSoFar ? "" : codexLabels(lang)[3])
           : result === "stalled" ? t("modelStalled")
           : result === "engineTimeout" || result === "engineDisconnected" ? t(result) + " " + t("checkBeforeRetry")
           : serverFailure(result) ? trouble(result)
@@ -1069,6 +1102,7 @@ function Shell() {
           : result === "toolDenied" ? t("toolDenied")
           : result === "badImage" ? t("badImage")
           : result === "emptyReply" ? t("emptyReply")
+          : result === "cutReply" ? t("cutReply")
           : result === 403 ? t("deniedModel")
           : result === 401 ? t("invalidKey")
           : refusalText(failed.name, result, failed.why) ?? t("keysUnavailable");
@@ -1097,11 +1131,11 @@ function Shell() {
     if (!ready.length) return;
     const attached = ready.flatMap(r => filesIn(blocksBySession[r.where.sid]));
     if (!filesReady(attached)) { void loadFiles(attached).then(() => setFilesRead(n => n + 1)); return; }
-    setRepairs(all => all.filter(r => !ready.includes(r)));
-    for (const { text, prompt, where } of ready) {
-      if (projects.some(p => p.sessions.some(s => s.id === where.sid))) sendNow.current(text, prompt, undefined, undefined, [], where);
-    }
-  }, [repairs, workingSessions, filesRead]);
+    // One that cannot start now, because all places are taken for example, is tried again later.
+    const done = ready.filter(({ text, prompt, where }) => !projects.some(p => p.sessions.some(s => s.id === where.sid))
+      || sendNow.current(text, prompt, undefined, undefined, [], where));
+    if (done.length) setRepairs(all => all.filter(r => !done.includes(r)));
+  }, [repairs, workingSessions, filesRead, updates.installing, provider.selected]);
   const [checkFor, setCheckFor] = useState("");
   const checked = projects.find(p => p.id === checkFor);
 
@@ -1147,17 +1181,17 @@ function Shell() {
   const startTask = async (task: Task, slot?: number): Promise<string | undefined> => {
     // One place stays free, so a task never keeps the user from writing.
     const places = LEAD_SLOTS - (slot === undefined ? 0 : 1);
-    if (starting.current || updates.installing || !provider.selected?.ready ||
+    if (starting.current || updates.installing || !readyEngine ||
         (provider.local && leadSlots.current.size >= places) || task.runs.some(run => run.sid && workingRef.current.has(run.sid))) return t("taskBusy");
     const project = projects.find(p => p.id === task.projectId);
     if (!project) return t("taskNoProject");
     const { root } = project;
     const record = (run: { sid?: string; problem?: string }) =>
       setTasks(all => all.map(old => old.id === task.id ? afterRun(old, { at: Date.now(), ...run }, slot) : old));
-    const fail = (problem: string) => { record({ problem }); return problem; };
+    const fail = (problem: string) => { unreachable.current.delete(task.id); record({ problem }); return problem; };
     starting.current = true;
     try {
-      if (place(root) && provider.local && !freeModel(provider.selected.id)) return fail(t("serverFreeOnly"));
+      if (place(root) && provider.local && !useCodexEngine && !freeModel(provider.selected!.id)) return fail(t("serverFreeOnly"));
       if (root) {
         try {
           if (!await invoke<boolean>("restore_project", { root })) return fail(t("taskNoFolder"));
@@ -1206,6 +1240,7 @@ function Shell() {
       !known.has(sid) || sid === activeSessionId || workingRef.current.has(sid) || drafts[sid] ? Infinity : blocksBySession[sid]?.length ?? 0)));
     if (!old.size) return;
     forgetCursor(scope => old.has(String(scope[2])));
+    for (const sid of old) forgetCodexThread(sid);
     setRuns(prev => prev.filter(run => !old.has(run.sid)));
     setBlocksBySession(prev => Object.fromEntries(Object.entries(prev).filter(([sid]) => !old.has(sid))));
     setProjects(ps => ps.map(p => ({ ...p, sessions: p.sessions.filter(s => !old.has(s.id)) }))
@@ -1227,7 +1262,7 @@ function Shell() {
   // Send the oldest queued message of every chat once it is idle again, also of one that is not open.
   // An item leaves the queue only when send actually starts it.
   useEffect(() => {
-    if (restoring || !provider.selected?.ready) return;
+    if (restoring || !readyEngine) return;
     for (const sid of readyQueues(queued, id => workingSessions.includes(id) || workingRef.current.has(id), activeSessionId)) {
       // Those left from before a restart wait for the user.
       const at = queued[sid].findIndex(item => !item.held);
@@ -1244,7 +1279,7 @@ function Shell() {
       }
       if (send(head.text, head.historyText, undefined, head.images, head.quotes ?? [], where, head.files)) setQueued(prev => removeQueued(prev, sid, at));
     }
-  }, [queued, activeSessionId, workingSessions, restoring, granted, provider.selected, filesRead]);
+  }, [queued, activeSessionId, workingSessions, restoring, granted, provider.selected, readyEngine, filesRead]);
   // Back into the message box, in front of what is already there.
   const editQueued = (index: number) => {
     const item = queued[activeSessionId]?.[index];
@@ -1376,6 +1411,7 @@ function Shell() {
     setQueued(prev => { const next = { ...prev }; delete next[sid]; return next; });
     setRuns(prev => prev.filter(run => run.sid !== sid));
     forgetCursor(scope => scope[2] === sid);
+    forgetCodexThread(sid);
     setBlocksBySession((m) => {
       const next = { ...m };
       delete next[sid];
@@ -1393,6 +1429,7 @@ function Shell() {
     setRuns(prev => prev.filter(run => run.sid !== sid));
     const wasActive = sid === activeSessionId;
     forgetCursor(scope => scope[2] === sid);
+    forgetCodexThread(sid);
     if (wasActive) setDraft("");
     setBlocksBySession((m) => {
       const next = { ...m };
@@ -1424,6 +1461,7 @@ function Shell() {
   const confirmRemoval = () => {
     if (!removing || blocked) return;
     const next = removeProject({projects, activeProjectId, activeSessionId, blocksBySession, drafts, quoteDrafts, runs}, removing.id);
+    for (const session of removing.sessions) forgetCodexThread(session.id);
     if (removing.id === activeProjectId) {
       if (removing.root) forgetCursor(scope => scope[3] === removing.root);
       setPanelOpen(false);
@@ -1461,7 +1499,7 @@ function Shell() {
     { label: t("tasksPage"), run: () => setSettingsPage("tasks") },
     ...projects.flatMap(p => p.sessions.map(s => ({ label: s.title, hint: p.name, found: true, run: () => openSession(p, s.id) }))),
     ...provider.models.filter(m => m.ready).map(m => ({ label: plainName(m.name), hint: t("paletteModel"), found: true, run: () => provider.selectModel(m.value) })),
-    ...THEMES.map(theme => ({ label: theme.name, hint: t("paletteTheme"), found: true, run: () => setThemeId(theme.id) })),
+    ...THEMES.map(theme => ({ label: theme.id === "white" ? t(light ? "whiteTheme" : "graphiteTheme") : theme.name, hint: t("paletteTheme"), found: true, run: () => setThemeId(theme.id) })),
   ];
 
   const viewingAgent = !!viewed;
@@ -1501,7 +1539,7 @@ function Shell() {
 
   return (
     <div
-      className={`app${sideOpen ? "" : " no-side"}${compact ? " compact" : ""}${motion ? "" : " no-motion"}`}
+      className={`app${sideOpen ? "" : " no-side"}${compact ? " compact" : ""}${motion && !calm ? "" : " no-motion"}`}
     >
       <Titlebar onMenu={() => setPaletteOpen(true)} sideOpen={sideOpen} onToggleSide={() => setSideOpen((v) => !v)} />
       <Sidebar
@@ -1588,7 +1626,7 @@ function Shell() {
 
               <Activity mode={viewed ? "hidden" : "visible"}>
                 <MessageList key={activeSessionId} blocks={blocks}
-                  onResume={workingSessions.includes(activeSessionId) || !connected || !provider.team ? undefined : resumeRun}
+                  onResume={useCodexEngine || workingSessions.includes(activeSessionId) || !connected || !provider.team ? undefined : resumeRun}
                   runs={chatRuns} onOpenAgent={openAgent} onQuote={addQuote}
                   working={workingSessions.includes(activeSessionId)}
                   step={steps[activeSessionId]}
@@ -1596,10 +1634,10 @@ function Shell() {
                   onBranch={activeProject ? branchChat : undefined}
                   onNotes={connected ? () => { send(t("notesRequest")); } : undefined}
                   onCheckSetup={connected && activeProject && !activeProject.check ? () => setCheckFor(activeProject.id) : undefined}
-                  onReview={connected ? reviewReply : undefined} reviewer={reviewer?.name}
-                  onFix={connected ? fixFound : undefined}
-                  onRetry={provider.selected?.ready ? retryReply : undefined}
-                  onConnect={provider.selected?.ready || connectionStage ? undefined : () => setSettingsPage("providers")}
+                  onReview={connected && !useCodexEngine ? reviewReply : undefined} reviewer={useCodexEngine ? undefined : reviewer?.name}
+                  onFix={connected && !useCodexEngine ? fixFound : undefined}
+                  onRetry={readyEngine ? retryReply : undefined}
+                  onConnect={readyEngine || connectionStage ? undefined : () => setSettingsPage(useCodexEngine ? "general" : "providers")}
                   undoBusy={!!activeProject?.sessions.some(s => workingSessions.includes(s.id))}
                   startedAt={starts[activeSessionId] ?? 0} autoScroll={autoScroll} />
               </Activity>
@@ -1613,6 +1651,7 @@ function Shell() {
               </div></div> : null}
               <Activity mode={viewed ? "hidden" : "visible"}>
                 <Composer
+                  codex={useCodexEngine ? { name: codex.profiles.find(p => p.id === codex.profile)?.name, open: () => setSettingsPage("general") } : undefined}
                   key={activeSessionId}
                   answering={answering} limitUntil={limitUntil}
                   history={counts.history}
@@ -1628,7 +1667,7 @@ function Shell() {
                   access={access}
                   onAccessChange={askAccess}
                   away={awayNext[activeSessionId]}
-                  onAway={root && place(root) && connected && provider.local ? () => { if (awayNext[activeSessionId]) setAway(); else setAwayAsk(true); } : undefined}
+                  onAway={!useCodexEngine && root && place(root) && connected && provider.local ? () => { if (awayNext[activeSessionId]) setAway(); else setAwayAsk(true); } : undefined}
                   provider={provider}
                   busy={workingSessions.includes(activeSessionId) || restoring || updates.installing}
                   working={workingSessions.includes(activeSessionId)}
@@ -1692,10 +1731,10 @@ function Shell() {
       </dialog>}
       {server && <ServerDialog start={server.start} onClose={() => setServer(undefined)}
         onPick={picked => { setServer(undefined); void pickFolder(server.target, picked); }} />}
-      {fullFor && root && place(root) && <dialog className="remove-project" ref={fullDialog} aria-labelledby="full-title"
+      {fullFor && root && (place(root) || useCodexEngine) && <dialog className="remove-project" ref={fullDialog} aria-labelledby="full-title"
         onCancel={() => setFullFor("")}>
-        <h3 id="full-title">{t("fullServerTitle", { host: place(root)!.host })}</h3>
-        <p>{t("fullServerText")}</p>
+        <h3 id="full-title">{useCodexEngine ? codexFullTitle(lang) : t("fullServerTitle", { host: place(root)!.host })}</h3>
+        <p>{useCodexEngine ? codexAccessHelp(lang)[2] : t("fullServerText")}</p>
         <footer>
           <button className="set-btn" autoFocus onClick={() => setFullFor("")}>{t("cancel")}</button>
           <button className="set-btn danger" onClick={() => { chooseAccess("autoaccept", fullFor); setFullFor(""); }}>{t("fullServerYes")}</button>
@@ -1719,6 +1758,7 @@ function Shell() {
       {approval.dialog}
       {settingsPage && (
         <SettingsDialog
+          codex={codex} engineLocked={working}
           themeMode={themeMode} light={light} onModeChange={setThemeMode}
           themeId={themeId}
           onThemeChange={setThemeId}
@@ -1740,13 +1780,18 @@ function Shell() {
           compact={compact}
           onCompactChange={setCompact}
           motion={motion}
+          hints={hints}
+          onHintsChange={on => { setHintChoice(on); remember("neovan-hints", on ? "1" : "0"); }}
           onMotionChange={setMotion}
           sidebarOn={sideOpen}
           onSidebarChange={setSideOpen}
           skills={{ onChange: refreshCommands,
             project: activeProject && root ? { name: activeProject.name, skills: custom.filter(c => c.skill === "project") } : undefined }}
           tasks={{ tasks, working: workingSessions, onRun: startTask,
-            onSave: task => setTasks(all => all.some(old => old.id === task.id) ? all.map(old => old.id === task.id ? { ...task, runs: old.runs } : old) : [...all, task]),
+            // The task may have run while its form was open, so the change is made to the task as it is now.
+            onSave: (task, form) => setTasks(all => all.some(old => old.id === task.id) ? all.map(old => old.id !== task.id ? old : form
+              ? edited(old, { title: task.title, prompt: task.prompt, projectId: task.projectId, access: task.access, when: task.when })
+              : { ...task, runs: old.runs }) : [...all, task]),
             onDelete: id => setTasks(all => all.filter(task => task.id !== id)),
             onOpen: (project, sid) => { openSession(project, sid); setSettingsPage(null); } }}
           onClose={() => setSettingsPage(null)}

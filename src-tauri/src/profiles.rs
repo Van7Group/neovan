@@ -3,7 +3,7 @@ use std::{
     env, fs,
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     sync::{atomic::{AtomicBool, Ordering}, Mutex},
     thread,
     time::Duration,
@@ -183,7 +183,7 @@ pub async fn profile_emails() -> BTreeMap<u8, String> {
 }
 
 static LOGIN: AtomicBool = AtomicBool::new(false);
-static LOGIN_CHILD: Mutex<Option<Child>> = Mutex::new(None);
+static LOGIN_CHILD: Mutex<Option<crate::job::Tree>> = Mutex::new(None);
 
 #[derive(Clone, serde::Serialize)]
 struct LoginEvent {
@@ -273,7 +273,12 @@ fn login(app: AppHandle, profile: u8) -> Result<(), String> {
         if let Some(value) = env::var_os(key) { cmd.env(key, value); }
     }
     apply_env(&mut cmd, profile, &dir)?;
-    let mut child = cmd.spawn().map_err(|_| "launch")?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    let mut child = crate::job::Tree::new(cmd.spawn().map_err(|_| "launch")?);
     let stdout = child.stdout.take().ok_or("launch")?;
     let stderr = child.stderr.take().ok_or("launch")?;
     let out_thread = spawn_reader(stdout, app.clone(), profile);
@@ -328,7 +333,7 @@ pub async fn login_profile(app: AppHandle, profile: u8) -> Result<(), String> {
 #[tauri::command]
 pub fn cancel_login_profile() {
     let mut guard = LOGIN_CHILD.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(child) = guard.as_mut() { let _ = child.kill(); }
+    if let Some(child) = guard.as_mut() { child.kill(); }
 }
 
 

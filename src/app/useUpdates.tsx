@@ -84,7 +84,7 @@ export function UpdateBanner({ notice, lang, working, onInstall, onDismiss }: {
     available: t("updateAvailable", { version }) + (desktop ? "." : ""),
     ready: s.ready,
     checking: t("checking"),
-    downloading: `${s.downloading} ${version}…${percent == null ? "" : ` ${percent}%`}` + size,
+    downloading: `${s.downloading} ${version}…`,
     preparing: ({ru:"Подготовка пакета…", en:"Preparing update…", uk:"Підготовка оновлення…", ro:"Se pregătește actualizarea…"})[lang],
     installing: s.installing,
     failed: s.failed,
@@ -92,10 +92,12 @@ export function UpdateBanner({ notice, lang, working, onInstall, onDismiss }: {
   }[phase];
 
   return (
-    <div className="update-banner release-notice" role="status">
+    <div className="update-banner release-notice">
       <Download size={17} />
       {phase === "downloading" && percent != null && <progress value={percent} max={100} />}
-      <span>{message} {desktop && working && (offer || restart) && s.wait}</span>
+      <span><span role="status">{message} {desktop && working && (offer || restart) && s.wait}</span>
+        {/* Not read out: it changes many times a second. */}
+        {phase === "downloading" && <span aria-hidden="true">{percent == null ? "" : `${percent}%`}{size}</span>}</span>
       {(offer || restart) && (desktop ? (
         <button type="button" className="set-btn primary" disabled={working}
           onClick={onInstall}>

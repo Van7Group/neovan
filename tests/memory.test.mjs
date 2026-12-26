@@ -16,6 +16,13 @@ test("the agent gets the state and the last ten lines of the journal", async () 
   assert.ok(memoryText(await readMemory(disk({ "STATE.md": "x".repeat(50_000) })), true).length < 14_000);
 });
 
+test("the start of the state and the end of the journal are asked for", async () => {
+  const asked = [];
+  await readMemory(async (path, end) => { asked.push([path, end]); return null; });
+  assert.ok(asked.some(([path, end]) => path === "STATE.md" && !end));
+  assert.ok(asked.some(([path, end]) => path.includes("journal") && end));
+});
+
 test("projects without notes stay as they are, a broken file is skipped", async () => {
   assert.equal(memoryText(await readMemory(disk({})), true), "");
   const memory = await readMemory(async path => { if (path === "STATE.md") throw "Expected UTF-8 text"; return "- one"; });

@@ -25,6 +25,10 @@ export function focusBack(from?: Element | null): RefCallback<HTMLElement> {
       queueMicrotask(() => {
         // Something else may have taken the focus already.
         if (el.isConnected || document.activeElement !== document.body) return;
+        // The button itself comes back after a question that stood in its place.
+        const label = opener?.getAttribute("aria-label");
+        const same = label && [...parent?.querySelectorAll("button") ?? []].find(b => b.getAttribute("aria-label") === label);
+        if (same) return same.focus();
         const next = parent?.children[at];
         const button = next instanceof HTMLButtonElement ? next
           : [...next?.querySelectorAll("button") ?? []].find(b => b.textContent === opener?.textContent);

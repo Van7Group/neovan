@@ -11,6 +11,8 @@ test("the check is guessed from the files of the project", async () => {
   assert.equal(await guess({ "package.json": pkg({ test: "vitest run" }) }, true), "npm test");
   assert.equal(await guess({ "package.json": pkg({ test: 'echo "Error: no test specified" && exit 1', build: "tsc" }) }), "npm.cmd run build");
   assert.equal(await guess({ "package.json": pkg({ test: "x" }), "pnpm-lock.yaml": "x" }, true), "pnpm test");
+  const big = async path => { if (path === "pnpm-lock.yaml") throw "Expected UTF-8 text up to 128 KiB"; return path === "package.json" ? pkg({ test: "x" }) : null; };
+  assert.equal(await suggestCheck(big, true), "pnpm test");
   assert.equal(await guess({ "Cargo.toml": "[package]" }), "cargo test");
   assert.equal(await guess({ "pyproject.toml": "[tool.pytest.ini_options]" }), "python -m pytest -q");
   assert.equal(await guess({ "pyproject.toml": "[tool.pytest.ini_options]" }, true), "python3 -m pytest -q");

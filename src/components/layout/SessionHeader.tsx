@@ -6,6 +6,7 @@ import { ProjectIconMenu, ProjectTile } from "../ui/controls";
 import { SessionMeters, type MeterProps } from "./SessionMeters";
 import { useLang } from "../../app/i18n";
 
+const SETTLE = 400;
 type MenuView = "actions" | "clear" | "delete";
 
 export default function SessionHeader({
@@ -46,6 +47,8 @@ export default function SessionHeader({
     }
   }, [editing]);
 
+  const asked = useRef(0);
+  const ask = (view: MenuView) => { asked.current = Date.now(); setMenu(now => now && { ...now, view }); };
   const closeMenu = () => {
     setMenu(null);
     trigger.current?.focus();
@@ -138,12 +141,12 @@ export default function SessionHeader({
                       <Download size={14} />
                       {t("exportChat")}
                     </button>}
-                    <button type="button" role="menuitem" disabled={working} onClick={() => setMenu({ ...menu, view: "clear" })}>
+                    <button type="button" role="menuitem" disabled={working} onClick={() => ask("clear")}>
                       <Eraser size={14} />
                       {t("clearMessages")}
                     </button>
                     <button type="button" role="menuitem" disabled={working} className="danger"
-                      onClick={() => setMenu({ ...menu, view: "delete" })}>
+                      onClick={() => ask("delete")}>
                       <Trash2 size={14} />
                       {t("deleteSession")}
                     </button>
@@ -154,6 +157,8 @@ export default function SessionHeader({
                     <div className="confirm-actions">
                       <button type="button" autoFocus onClick={closeMenu}>{t("cancel")}</button>
                       <button type="button" disabled={working} className="danger" onClick={() => {
+                        // The second half of a double click on the menu item is not an answer.
+                        if (Date.now() - asked.current < SETTLE) return;
                         closeMenu();
                         if (menu.view === "clear") onClearSession();
                         else onDeleteSession();

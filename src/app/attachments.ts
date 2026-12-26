@@ -3,16 +3,32 @@ import type { ImagePart } from "./protocols";
 // A file of a message. Only its name is known when the content is not text.
 export interface AttachedFile { name: string; text?: string }
 
-const TEXT_EXT = /\.(txt|md|json|ts|tsx|js|jsx|css|csv|html|xml|yml|yaml|toml|py|rs|go|java|c|cpp|h|sh|ps1|log|ini|cfg|conf|sql|php|rb|kt|swift|cs|lua|vue|svelte|scss|bat|cmd|tsv|srt)$/i;
+const TEXT_EXT = /\.(txt|md|json|ts|tsx|js|jsx|css|csv|html|xml|yml|yaml|toml|py|rs|go|java|c|cpp|h|sh|ps1|log|ini|cfg|conf|sql|php|rb|kt|swift|cs|lua|vue|svelte|scss|bat|cmd|tsv|srt|jsonl|ndjson|ipynb|mjs|cjs|mts|cts|less|sass|dart|r|rmd|hpp|hh|cc|cxx|m|mm|scala|pl|pm|ex|exs|erl|hs|clj|zig|nim|groovy|gradle|tf|hcl|proto|graphql|gql|prisma|astro|svg|rst|adoc|tex|bib|diff|patch|properties|editorconfig|gitignore|gitattributes|dockerignore|psm1|psd1|csproj|sln|vtt|po)$/i;
+const TEXT_NAME = /^(Dockerfile|Containerfile|Makefile|CMakeLists\.txt|Jenkinsfile|Procfile|Gemfile|Rakefile|LICENSE|README|CHANGELOG)$/i;
 
 export function canReadAttachment(file: File) {
-  return file.size <= 200_000 && (file.type.startsWith("text/") || TEXT_EXT.test(file.name));
+  return file.size <= 200_000 && (file.type.startsWith("text/") || TEXT_EXT.test(file.name) || TEXT_NAME.test(file.name));
+}
+
+// Old Windows programs still save text without Unicode. Cyrillic letters stand next to each other there,
+// accents of western languages stand alone. Undefined when it is not text at all.
+export function decodeText(data: Uint8Array): string | undefined {
+  const mark = data[0] === 0xff && data[1] === 0xfe ? "utf-16le" : data[0] === 0xfe && data[1] === 0xff ? "utf-16be" : undefined;
+  let text: string;
+  if (mark) text = new TextDecoder(mark).decode(data);
+  else try { text = new TextDecoder("utf-8", { fatal: true }).decode(data); }
+  catch {
+    let high = 0, together = 0;
+    for (let i = 0; i < data.length; i++) if (data[i] >= 0xc0) { high++; if (data[i - 1] >= 0xc0 || data[i + 1] >= 0xc0) together++; }
+    text = new TextDecoder(together * 2 > high ? "windows-1251" : "windows-1252").decode(data);
+  }
+  return text.includes("\0") ? undefined : text;
 }
 
 export async function readAttachments(files: readonly File[]): Promise<AttachedFile[]> {
   return Promise.all(files.map(async file => {
     // The file may have been moved after selection. Its name still goes along.
-    const text = canReadAttachment(file) ? await file.text().catch(() => "") : "";
+    const text = canReadAttachment(file) ? await file.arrayBuffer().then(data => decodeText(new Uint8Array(data)) ?? "", () => "") : "";
     return { name: file.name, ...(text && { text }) };
   }));
 }
@@ -60,6 +76,20 @@ function readAsDataUrl(file: File): Promise<string> {
   });
 }
 
+// JPEG has no transparency. Dark drawings get white behind them, light ones black.
+export function backdrop(pixels: Uint8ClampedArray): string | undefined {
+  let seen = 0, light = 0, clear = false;
+  for (let i = 0; i < pixels.length; i += 4) {
+    const alpha = pixels[i + 3] / 255;
+    if (alpha < 0.98) clear = true;
+    seen += alpha;
+    light += alpha * (0.299 * pixels[i] + 0.587 * pixels[i + 1] + 0.114 * pixels[i + 2]);
+  }
+  return clear ? seen && light / seen > 160 ? "#000" : "#fff" : undefined;
+}
+
+export const MAX_IMAGES = 4;
+
 // Downscale large photos so a chat does not carry multi-megabyte originals.
 async function shrink(file: File): Promise<string> {
   let bitmap: ImageBitmap | undefined;
@@ -74,6 +104,12 @@ async function shrink(file: File): Promise<string> {
     const ctx = canvas.getContext("2d");
     if (!ctx) return readAsDataUrl(file);
     ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const behind = file.type === "image/jpeg" ? undefined : backdrop(ctx.getImageData(0, 0, canvas.width, canvas.height).data);
+    if (behind) {
+      ctx.globalCompositeOperation = "destination-over";
+      ctx.fillStyle = behind;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
     return canvas.toDataURL("image/jpeg", 0.85);
   } catch {
     return readAsDataUrl(file);
@@ -93,7 +129,7 @@ export async function attachmentImages(files: readonly File[]): Promise<ImagePar
     } catch {
       // Moved file: the name in the label is all that remains.
     }
-    if (images.length >= 4) break;
+    if (images.length >= MAX_IMAGES) break;
   }
   return images;
 }

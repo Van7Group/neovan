@@ -4,19 +4,21 @@ import { type RefObject, useEffect, useRef, useState, useSyncExternalStore } fro
 import { menuKeys } from "../ui/menuKeys";
 import { Paperclip, Pencil, Quote as Quotation, ArrowUp, Check, ShieldCheck, ShieldAlert, FileText, ListPlus, MoonStar, Plus, Search, Square, X } from "lucide-react";
 import { Lightbox } from "./Lightbox";
-import { type AttachedFile, attachmentImages, attachmentPrompt, asFile, canReadAttachment, imageFile, isImageAttachment, readAttachments } from "../../app/attachments";
+import { type AttachedFile, attachmentImages, attachmentPrompt, asFile, canReadAttachment, imageFile, isImageAttachment, MAX_IMAGES, readAttachments } from "../../app/attachments";
 import type { ImagePart } from "../../app/protocols";
 import { appCommand, type AppCommand, type CustomCommand, COMMANDS, complete, completion, matchFiles } from "../../app/commands";
+import { Confirm } from "../ui/Confirm";
 import { DropMenu, PickButton } from "../ui/controls";
 import { useLang } from "../../app/i18n";
 
 import { navigateHistory } from "../../app/sessions";
 import { drafting } from "../../app/draftStore";
-import { plainName, sourceName, effortOptions } from "../../app/provider";
+import { plainName, sourceName, effortName, effortOptions } from "../../app/provider";
 import { byProvider } from "../../app/providerList";
 import type { Provider } from "../../app/useProvider";
 
 import type { PermissionMode } from "../../app/access";
+import { codexAccessHelp, codexAccessNames } from "../../app/codex";
 
 const RECENT_KEY = "neovan.recentModels";
 function readRecent(): string[] {
@@ -38,8 +40,8 @@ function AttachmentThumb({ file, onZoom, large }: { file: File; onZoom?: (file: 
   if (!src) return <FileText size={13} />;
   const cls = large ? "attach-photo" : "attach-thumb";
   return onZoom
-    ? <button type="button" className="thumb-btn" onClick={() => onZoom(file)}><img className={cls} src={src} alt="" /></button>
-    : <img className={cls} src={src} alt="" />;
+    ? <button type="button" className="thumb-btn" onClick={() => onZoom(file)}><img className={cls} src={src} alt={file.name} /></button>
+    : <img className={cls} src={src} alt={file.name} />;
 }
 
 // Full-size preview of a pending photo, closed by the backdrop, the button or Escape.
@@ -50,7 +52,7 @@ function FileView({ file, onClose, closeLabel }: { file: File; onClose: () => vo
     setSrc(url);
     return () => URL.revokeObjectURL(url);
   }, [file]);
-  return <Lightbox src={src} onClose={onClose} closeLabel={closeLabel} />;
+  return <Lightbox src={src} alt={file.name} onClose={onClose} closeLabel={closeLabel} />;
 }
 
 interface ComposerProps {
@@ -76,6 +78,7 @@ interface ComposerProps {
   away?: number;
   onAway?: () => void;
   provider: Provider;
+  codex?: { name?: string; open: () => void };
   busy: boolean;
   // This chat is generating: the send button becomes Stop for it, and a
   // submitted message is queued for when the current reply finishes.
@@ -112,7 +115,7 @@ export default function Composer({
   projectOpen, listFiles, onCommand, canUndo, custom, onCommands,
   access,
   onAccessChange, away, onAway,
-  provider,
+  provider, codex,
   busy, working, answering, limitUntil, onStop, queued, onClearQueue, onRemoveQueued, onEditQueued, onRaiseQueued,
   openProviders,
   variant,
@@ -121,9 +124,9 @@ export default function Composer({
 }: ComposerProps) {
   const { t, lang } = useLang();
   const modes = {
-    prompt: [t("askFirst"), t("askDesc")],
-    edits: [t("autoEdit"), t("autoDesc")],
-    autoaccept: [t("allowEverything"), t("fullDesc")],
+    prompt: [codex ? codexAccessNames(lang)[0] : t("askFirst"), codex ? codexAccessHelp(lang)[0] : t("askDesc")],
+    edits: [codex ? codexAccessNames(lang)[1] : t("autoEdit"), codex ? codexAccessHelp(lang)[1] : t("autoDesc")],
+    autoaccept: [codex ? codexAccessNames(lang)[2] : t("allowEverything"), codex ? codexAccessHelp(lang)[2] : t("fullDesc")],
   };
   const showAccess = projectOpen;
   const unavailable = (pause?: { until: number; estimated?: boolean }) => pause
@@ -271,6 +274,8 @@ export default function Composer({
     requestAnimationFrame(() => { taRef.current?.focus(); taRef.current?.setSelectionRange(next.caret, next.caret); });
   };
 
+  // Several waiting messages are not thrown away by one press.
+  const [clearing, setClearing] = useState(false);
   const [dragging, setDragging] = useState(false);
   const empty = !draft.trim() && !files.length && !quotes.some(q => q.comment.trim());
   const send = async () => {
@@ -287,7 +292,8 @@ export default function Composer({
 
     // While this chat works, the message is queued and sent when the reply
     // ends; the model is only checked again at that point.
-    if (!working && !selected?.ready) {
+    if (!working && codex && !codex.name) { codex.open(); return; }
+    if (!working && !codex && !selected?.ready) {
       if (!hasSource || !models.length) openProviders();
       else { setQuery(""); setMenu("model"); }
       return;
@@ -326,7 +332,9 @@ export default function Composer({
           <div className="queue-head">
             <span>{t("queuedMessages", { count: queued.length })}</span>
             {held && <button type="button" onClick={onReleaseQueue}>{t("sendQueued")}</button>}
-            {onClearQueue && <button type="button" onClick={onClearQueue}>{t("clearQueue")}</button>}
+            {onClearQueue && (clearing && queued.length > 1
+              ? <Confirm label={t("clearQueue")} onCancel={() => setClearing(false)} onConfirm={() => { setClearing(false); onClearQueue(); }} />
+              : <button type="button" onClick={() => queued.length > 1 ? setClearing(true) : onClearQueue()}>{t("clearQueue")}</button>)}
           </div>
           {held && <p className="queue-note">{t("queueHeld")}</p>}
           <ul className="queue-list">
@@ -378,6 +386,7 @@ export default function Composer({
               ) : null)}
             </div>
           )}
+          {files.filter(isImageAttachment).length > MAX_IMAGES && <p className="queue-note" role="status">{t("imagesLimit", { count: MAX_IMAGES })}</p>}
           {files.some(f => !isImageAttachment(f)) && (
             <div className="attach-row">
               {files.map((f, i) => !isImageAttachment(f) && (
@@ -483,17 +492,17 @@ export default function Composer({
             >
               <Plus size={17} />
             </button>
-            {hasSource && <button type="button" className="connection-chip" onClick={openProviders} title={t("providers")}>
+            {codex ? <button type="button" className="connection-chip" onClick={codex.open}>Codex</button> : hasSource && <button type="button" className="connection-chip" onClick={openProviders} title={t("providers")}>
               {provider.local ? provider.profile ? "ACP " + provider.profile : "ACP" : "API"}
             </button>}
-            <PickButton model popup="dialog" label={answering && !provider.engineStage ? answering.name : modelName} instead={!!answering && !provider.engineStage}
+            {codex ? <PickButton model open={false} label={codex.name ?? "Codex"} onClick={codex.open} /> : <PickButton model popup="dialog" label={answering && !provider.engineStage ? answering.name : modelName} instead={!!answering && !provider.engineStage}
               note={!answering && !provider.engineStage && selected?.ready && limitUntil ? t("limitShort", { time: new Date(limitUntil).toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit" }) }) : undefined}
               title={answering?.why ?? (limitUntil && selected ? t("limitNext", { model: modelName }) : undefined)} open={menu === "model"} onClick={() => {
               setQuery("");
               if (!hasSource) openProviders();
               else toggle("model");
-            }} />
-            {!provider.local && variants.length > 1 && <PickButton label={variant} open={menu === "variant"} onClick={() => toggle("variant")} />}
+            }} />}
+            {!codex && !provider.local && variants.length > 1 && <PickButton label={t(effortName(variant))} open={menu === "variant"} onClick={() => toggle("variant")} />}
             {onAway && !busy && <button type="button" className="pick-btn away-toggle" aria-pressed={!!away} title={t("awayHint")} onClick={onAway}>
               <MoonStar size={14} />
               <span>{t("away")}{away ? ", " + t("awayHours", { n: away }) : ""}</span>
@@ -542,8 +551,8 @@ export default function Composer({
               type="button"
               className="send-btn"
               onClick={() => void send()}
-              aria-label={t(selected?.ready ? "send" : hasSource ? "chooseModel" : "missingKey")}
-              title={t(selected?.ready ? "send" : hasSource ? "chooseModel" : "missingKey")}
+              aria-label={t((codex ? codex.name : selected?.ready) ? "send" : hasSource || codex ? "chooseModel" : "missingKey")}
+              title={t((codex ? codex.name : selected?.ready) ? "send" : hasSource || codex ? "chooseModel" : "missingKey")}
               disabled={busy || preparing || empty}
             >
               <ArrowUp size={16} strokeWidth={2.4} />
@@ -587,7 +596,7 @@ export default function Composer({
             )}
             {menu === "variant" && (
               <DropMenu aria-label={t("variantLabel")} onKeyDown={e => menuKeys(e)} ref={el => { el?.querySelector("button")?.focus(); }}
-                items={variants.map((v) => ({ label: v, active: v === variant }))}
+                items={variants.map((v) => ({ label: t(effortName(v)), active: v === variant }))}
                 onPick={(label) => { onVariantChange(label); setMenu(null); }}
               />
             )}

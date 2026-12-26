@@ -14,6 +14,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
+import { FocusHome } from "../ui/Confirm";
 import { useLang, type Lang } from "../../app/i18n";
 import { THEMES } from "../../themes/themes";
 import type { CustomCommand } from "../../app/commands";
@@ -22,6 +23,7 @@ import { APP_VERSION, isTauri, type UpdateCheck } from "../../app/updates";
 import { copyText } from "../../app/copyText";
 import { report } from "../../app/diagnostics";
 import type { Provider } from "../../app/useProvider";
+import { codexLabels, codexPathLabel, type useCodex } from "../../app/codex";
 import { McpPage } from "./McpPage";
 import { SkillsPage } from "./SkillsPage";
 import { TasksPage, type TasksPageProps } from "./TasksPage";
@@ -77,6 +79,8 @@ function Autostart() {
 }
 
 interface SettingsDialogProps {
+  codex: ReturnType<typeof useCodex>;
+  engineLocked: boolean;
   themeMode: "system" | "light" | "dark";
   light: boolean;
   onModeChange: (mode: "system" | "light" | "dark") => void;
@@ -101,6 +105,8 @@ interface SettingsDialogProps {
   compact: boolean;
   onCompactChange: (v: boolean) => void;
   motion: boolean;
+  hints: boolean;
+  onHintsChange: (v: boolean) => void;
   onMotionChange: (v: boolean) => void;
   sidebarOn: boolean;
   onSidebarChange: (v: boolean) => void;
@@ -110,6 +116,7 @@ interface SettingsDialogProps {
 }
 
 export default function SettingsDialog({
+  codex, engineLocked,
   themeMode, light, onModeChange, themeId,
   onThemeChange,
   initialPage,
@@ -124,7 +131,7 @@ export default function SettingsDialog({
   onFontSizeChange,
   compact,
   onCompactChange,
-  motion,
+  motion, hints, onHintsChange,
   onMotionChange,
   sidebarOn,
   onSidebarChange,
@@ -190,7 +197,7 @@ export default function SettingsDialog({
   const leave = (go: () => void) => { if (dialog.current?.querySelector("[data-unsaved]")) setLeaving({ go }); else go(); };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.isComposing || e.defaultPrevented || document.querySelector("dialog[open]")) return;
+      if (e.isComposing || e.defaultPrevented || document.querySelector("dialog[open], .approval-backdrop")) return;
       if (e.key === "Escape" && e.target instanceof HTMLInputElement && e.target.type === "search" && e.target.value) return;
       if (e.key === "Escape") { e.preventDefault(); if (asking) setLeaving(undefined); else leave(onClose); return; }
       if (e.key !== "Tab" || !dialog.current) return;
@@ -251,11 +258,11 @@ export default function SettingsDialog({
         </nav>
 
         <div className="settings-body">
-          {asking && <div className="settings-leave" role="alertdialog" aria-label={t("unsavedForm")}>
+          {asking && <FocusHome className="settings-leave" role="alertdialog" aria-label={t("unsavedForm")}>
             <span>{t("unsavedForm")}</span>
             <button type="button" className="set-btn" autoFocus onClick={() => setLeaving(undefined)}>{t("keepEditing")}</button>
             <button type="button" className="set-btn danger" onClick={() => { leaving?.go(); setLeaving(undefined); }}>{t("dropForm")}</button>
-          </div>}
+          </FocusHome>}
           <div className="settings-body-head">
             <button type="button" className="x" onClick={() => leave(onClose)} aria-label={t("close")}>
               <X size={16} />
@@ -268,6 +275,26 @@ export default function SettingsDialog({
                   <h3>{t("general")}</h3>
                   <p className="sub">{t("generalSub")}</p>
                   <div className="set-group">
+                    {isTauri() && <>
+                      <Row name={codexLabels(lang)[0]}>
+                        <select className="set-select" aria-label={codexLabels(lang)[0]} disabled={engineLocked}
+                          value={codex.engine} onChange={e => codex.setEngine(e.target.value as "opencode" | "codex")}>
+                          <option value="opencode">OpenCode</option><option value="codex">Codex</option>
+                        </select>
+                      </Row>
+                      {codex.engine === "codex" && <Row name={codexLabels(lang)[1]}>
+                        <div className="source-switch">{codex.profiles.length ? <select className="set-select" aria-label={codexLabels(lang)[1]}
+                          disabled={engineLocked} value={codex.profile} onChange={e => codex.setProfile(e.target.value)}>
+                          {codex.profiles.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+                        </select> : <span className="set-note">{codexLabels(lang)[2]}</span>}
+                          <button type="button" disabled={engineLocked} onClick={codex.refreshProfiles}>{t("refresh")}</button>
+                        </div>
+                      </Row>}
+                      {codex.engine === "codex" && <Row name={codexPathLabel(lang)}>
+                        <input className="set-select" aria-label={codexPathLabel(lang)} value={codex.cliPath}
+                          disabled={engineLocked} placeholder="C:\\...\\codex.exe" onChange={e => codex.setCliPath(e.target.value)} />
+                      </Row>}
+                    </>}
                     <Row name={t("language")} desc={t("languageDesc")}>
                       <select aria-label={t("language")}
                         className="set-select"
@@ -282,6 +309,9 @@ export default function SettingsDialog({
                     </Row>
                     <Row name={t("autoScroll")} desc={t("autoScrollDesc")}>
                       <Toggle label={t("autoScroll")} on={autoScroll} onClick={() => onAutoScrollChange(!autoScroll)} />
+                    </Row>
+                    <Row name={t("hintsRow")} desc={t("hintsDesc")}>
+                      <Toggle label={t("hintsRow")} on={hints} onClick={() => onHintsChange(!hints)} />
                     </Row>
                     {isTauri() && <Autostart />}
                   </div>
@@ -375,11 +405,11 @@ export default function SettingsDialog({
               )}
 
               {provider.saveFailed && <p role="alert" className="set-note">{t("storageFailed")}</p>}
-              {page === "providers" && <KeysPage provider={provider} onLimits={() => setPage("limits")} />}
-              {page === "limits" && <LimitsPage provider={provider} onAdd={() => setPage("providers")} />}
+              {page === "providers" && <KeysPage provider={provider} onLimits={() => leave(() => setPage("limits"))} />}
+              {page === "limits" && <LimitsPage provider={provider} onAdd={() => leave(() => setPage("providers"))} />}
               {page === "models" && (
                 <ModelsPage provider={provider} variant={variant} onVariantChange={onVariantChange}
-                  onAdd={() => setPage("providers")} />
+                  onAdd={() => leave(() => setPage("providers"))} />
               )}
 
               {page === "mcp" && <McpPage busy={provider.working} />}

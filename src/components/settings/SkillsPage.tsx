@@ -5,6 +5,7 @@ import type { CustomCommand } from "../../app/commands";
 import { useLang } from "../../app/i18n";
 import { type PersonalSkill, readSkill } from "../../app/skills";
 import { isTauri } from "../../app/updates";
+import { Confirm } from "../ui/Confirm";
 
 const ORIGIN = { neovan: "NeoVan", claude: "Claude Code", agents: "Codex", opencode: "OpenCode" };
 
@@ -35,10 +36,9 @@ export function SkillsPage({ busy: working, project, onChange }: { busy: boolean
         <div className="name">/{skill.name.toLowerCase()}<small className="skill-origin">{ORIGIN[skill.source]}</small></div>
         <div className="desc">{readSkill(skill.name, skill.text)?.description ?? t("skillEmpty")}</div>
       </div>
-      {confirm === skill.name ? <>
-        <button type="button" className="set-btn" onClick={() => setConfirm("")}>{t("cancel")}</button>
-        <button type="button" className="set-btn danger" disabled={busy} onClick={() => void change("skills_change", { name: skill.name, enabled: null })}>{t("delete")}</button>
-      </> : <>
+      {confirm === skill.name
+        ? <Confirm label={t("delete")} disabled={busy} onCancel={() => setConfirm("")} onConfirm={() => void change("skills_change", { name: skill.name, enabled: null })} />
+        : <>
         <button type="button" aria-label={t("taskOn") + " " + skill.name} aria-pressed={skill.enabled} disabled={busy}
           className={`switch${skill.enabled ? " on" : ""}`} onClick={() => void change("skills_change", { name: skill.name, enabled: !skill.enabled })} />
         {skill.source === "neovan" && <button type="button" className="pv-icon" disabled={busy} title={t("delete")} aria-label={t("delete") + " " + skill.name}

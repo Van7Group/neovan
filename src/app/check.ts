@@ -8,6 +8,8 @@ const OUTPUT = 4000;
 
 export async function suggestCheck(read: (path: string) => Promise<string | null>, server: boolean): Promise<string> {
   const look = async (path: string) => await read(path).catch(() => null) ?? "";
+  // A lock file is often too large to be read, and that says it is there.
+  const there = (path: string) => read(path).then(text => text !== null, error => /128 KiB/.test(String(error)));
   // One after another: on a server every read may be a login.
   const pack = await look("package.json");
   if (pack) {
@@ -16,7 +18,7 @@ export async function suggestCheck(read: (path: string) => Promise<string | null
     const usable = (name: string) => typeof scripts[name] === "string" && !/no test specified/.test(scripts[name] as string);
     const name = ["test", "typecheck", "build", "lint"].find(usable);
     if (name) {
-      const tool = await look("pnpm-lock.yaml") ? "pnpm" : await look("yarn.lock") ? "yarn" : "npm";
+      const tool = await there("pnpm-lock.yaml") ? "pnpm" : await there("yarn.lock") ? "yarn" : "npm";
       // PowerShell may refuse the .ps1 twins of these tools.
       return tool + (server ? "" : ".cmd") + (name === "test" ? " test" : " run " + name);
     }

@@ -25,7 +25,7 @@ function Bubble({ text, quotes, images, files }: { text: string; quotes?: Quote[
       {q.comment && <div>{q.comment}</div>}
     </div>)}
     {!!images?.length && <div className="bubble-images">{images.map((src, i) =>
-      <img key={i} src={src} alt="" />)}</div>}
+      <img key={i} src={src} alt={t("pictureOf", { n: i + 1 })} />)}</div>}
     {!!files?.length && <div className="bubble-files">{files.map((name, i) =>
       <span key={i} className="attach-chip" title={name}><FileText size={13} /><span className="attach-name">{name}</span></span>)}</div>}
     <div className={long && !open ? "clipped" : undefined}>{text}</div>
@@ -49,6 +49,15 @@ function WorkingIndicator({startedAt, step}: {startedAt:number; step?: Step}) {
     {t("working", { seconds: formatElapsed(elapsed) })}
     {step && Icon && <span className="working-step" title={step.text}><Icon size={13} />{t(stepName[step.kind])}<code>{step.text}</code></span>}
   </div>;
+}
+
+// Heard, not seen: a screen reader learns that an answer has begun and ended. Silent until something changes.
+function ReplyState({ working }: { working: boolean }) {
+  const { t } = useLang();
+  const first = useRef(working);
+  const [changed, setChanged] = useState(false);
+  useEffect(() => { if (working !== first.current) setChanged(true); }, [working]);
+  return <div role="status" className="sr-only">{changed && t(working ? "replyStarted" : "replyEnded")}</div>;
 }
 
 const noRuns: TeamRun[] = [];
@@ -120,6 +129,7 @@ function MessageList({
       follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
     }}>
       <SelectionReply root={ref} source={quoteSource} onQuote={onQuote} />
+      <ReplyState working={working} />
       <div className="chat-col">
         {blocks.length === 0 && !working && (
           <div className="empty-chat">{t(onConnect ? "emptyConnect" : "emptySession")}

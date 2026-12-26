@@ -6,6 +6,9 @@ import { freeModel } from "./remote.ts";
 export type Limits = Map<string, number>;
 const UNKNOWN_PAUSE = 5 * 60_000;
 
+// Half a minute after the first failed start of the engine, up to ten minutes later on.
+export const retryDelay = (misses: number) => Math.min(10 * 60_000, 30_000 * 2 ** Math.max(0, misses - 1));
+
 export function limitedUntil(outcome: Outcome, now = Date.now()): number | undefined {
   if (outcome === 429) return now + UNKNOWN_PAUSE;
   return typeof outcome === "object" ? outcome.until : undefined;

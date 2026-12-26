@@ -6,7 +6,9 @@ export type ImagePart = { mediaType: string; data: string };
 export type ChatMessage = { role: "system" | "user" | "assistant"; content: string; images?: ImagePart[] };
 
 const dataUrl = (image: ImagePart) => `data:${image.mediaType};base64,${image.data}`;
-export type ReplyUsage = { input?: number; output?: number; };
+export type ReplyUsage = { input?: number; output?: number;
+  // The model stopped at its length limit.
+  cut?: boolean; };
 
 export function buildRequest(
   protocol: Protocol,
@@ -105,7 +107,7 @@ function mergeUsage(result: ReplyUsage, raw?: WireUsage) {
   if (count(output)) result.output = output;
 }
 
-type Part = { type?: string; text?: string; thought?: boolean; refusal?: string };
+type Part = { stop_reason?: string; type?: string; text?: string; thought?: boolean; refusal?: string };
 type ChatDelta = { content?: string; refusal?: string };
 type WireReply = {
   type?: string;
@@ -114,6 +116,8 @@ type WireReply = {
   choices?: { delta?: ChatDelta; message?: ChatDelta; finish_reason?: string }[];
   delta?: string | Part;
   status?: string;
+  stop_reason?: string;
+  incomplete_details?: { reason?: string };
   response?: WireReply;
   output?: { type: string; content?: Part[] }[];
   message?: { usage?: WireUsage };
@@ -181,15 +185,20 @@ export async function readReply(
         append(part?.content || part?.refusal);
         if (choice?.finish_reason === "error") throw new Error();
         if (choice?.finish_reason || choice?.message) completed = true;
+        if (choice?.finish_reason === "length") usage.cut = true;
         mergeUsage(usage, event.usage);
         break;
       }
       case "responses": {
         const result = event.response ?? event;
-        if (
-          event.type === "response.failed" || event.type === "response.incomplete" ||
-          result.error || result.status === "failed" || result.status === "incomplete"
-        ) throw new Error();
+        const incomplete = event.type === "response.incomplete" || result.status === "incomplete";
+        const cut = incomplete && !result.error && !!text && result.incomplete_details?.reason === "max_output_tokens";
+        if (cut) {
+          completed = usage.cut = true;
+          mergeUsage(usage, result.usage);
+          break;
+        }
+        if (event.type === "response.failed" || incomplete || result.error || result.status === "failed") throw new Error();
         if (event.type === "response.output_text.delta" || event.type === "response.refusal.delta") {
           if (typeof event.delta === "string") append(event.delta);
         }
@@ -213,6 +222,7 @@ export async function readReply(
           for (const part of event.content ?? []) if (part.type === "text") append(part.text);
         }
         if (event.type === "message_stop" || event.type === "message") completed = true;
+        if (event.stop_reason === "max_tokens" || (typeof event.delta === "object" && event.delta?.stop_reason === "max_tokens")) usage.cut = true;
         mergeUsage(usage, event.usage);
         break;
       }
@@ -221,6 +231,7 @@ export async function readReply(
         if (event.promptFeedback?.blockReason) throw new Error();
         for (const part of candidate?.content?.parts ?? []) if (!part.thought) append(part.text);
         if (candidate?.finishReason) completed = true;
+        if (candidate?.finishReason === "MAX_TOKENS") usage.cut = true;
         mergeUsage(usage, event.usageMetadata);
         break;
       }

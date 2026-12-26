@@ -4,14 +4,48 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, WindowEvent};
+use tauri_plugin_window_state::{AppHandleExt, StateFlags};
 
 const ID: &str = "main";
 // Windows starts the app with this word, then only the icon appears.
 pub const QUIET: &str = "--tray";
+// What is remembered about the window.
+pub const KEPT: StateFlags = StateFlags::SIZE.union(StateFlags::POSITION).union(StateFlags::MAXIMIZED);
 static QUITTING: AtomicBool = AtomicBool::new(false);
 
 pub fn quiet(args: impl IntoIterator<Item = String>) -> bool {
     args.into_iter().skip(1).any(|arg| arg == QUIET)
+}
+
+// An update and a restart pass on the words of the first start. A window the user has open must
+// come back all the same, so a file with a short life asks for it.
+const SHOW: &str = "show-window";
+const FRESH: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+fn asked(file: &std::path::Path) -> bool {
+    let fresh = std::fs::metadata(file).and_then(|m| m.modified()).is_ok_and(|at| at.elapsed().is_ok_and(|age| age < FRESH));
+    let _ = std::fs::remove_file(file);
+    fresh
+}
+
+pub fn asked_to_show(app: &AppHandle) -> bool {
+    app.path().app_local_data_dir().is_ok_and(|dir| asked(&dir.join(SHOW)))
+}
+
+// The installer ends the app without the usual goodbye, so the place of the window is kept now.
+#[tauri::command]
+pub fn before_restart(app: AppHandle) {
+    let _ = app.save_window_state(KEPT);
+    if let Ok(dir) = app.path().app_local_data_dir() {
+        let _ = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(dir.join(SHOW), ""));
+    }
+}
+
+// Before the installer starts, the app gives up its icon, its window and its place as the only
+// copy. When Windows then refuses the installer, only a new start brings all of them back.
+#[tauri::command]
+pub fn after_failed_install(app: AppHandle) {
+    if app.tray_by_id(ID).is_none() { app.request_restart(); } else { asked_to_show(&app); }
 }
 
 pub fn show(app: &AppHandle) {
@@ -56,6 +90,7 @@ pub fn on_window(window: &tauri::Window, event: &WindowEvent) {
     let WindowEvent::CloseRequested { api, .. } = event else { return };
     // Without an icon a hidden window could not be opened again.
     if QUITTING.load(Ordering::Acquire) || window.app_handle().tray_by_id(ID).is_none() { return; }
+    let _ = window.app_handle().save_window_state(KEPT);
     if window.hide().is_ok() { api.prevent_close(); }
 }
 
@@ -140,6 +175,19 @@ mod tests {
         let args = |list: &[&str]| super::quiet(list.iter().map(|s| s.to_string()));
         assert!(args(&["neovan.exe", "--tray"]));
         assert!(!args(&["neovan.exe"]) && !args(&["--tray"]) && !args(&["neovan.exe", "--trays"]));
+    }
+
+    #[test]
+    fn a_restart_asks_for_the_window_once_and_not_for_long() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("show");
+        assert!(!super::asked(&file));
+        std::fs::write(&file, "").unwrap();
+        assert!(super::asked(&file) && !super::asked(&file));
+        let old = std::fs::File::create(&file).unwrap();
+        old.set_modified(std::time::SystemTime::now() - super::FRESH * 2).unwrap();
+        drop(old);
+        assert!(!super::asked(&file) && !file.exists());
     }
 
     #[cfg(windows)]

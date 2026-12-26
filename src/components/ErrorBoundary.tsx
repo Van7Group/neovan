@@ -4,11 +4,12 @@ import { describe, record, report } from "../app/diagnostics";
 import { copyText } from "../app/copyText";
 
 // The dictionaries may be what failed, so this screen has its own words.
+// A failed save can be the reason for it, so it makes no promise about the chats.
 const words = {
-  en: ["Something went wrong", "NeoVan could not draw this window. Your chats are saved.", "Reload", "Copy details", "Copied", "Could not copy"],
-  ru: ["Что-то пошло не так", "NeoVan не смог показать окно. Чаты сохранены.", "Перезагрузить", "Скопировать сведения", "Скопировано", "Не удалось скопировать"],
-  uk: ["Щось пішло не так", "NeoVan не зміг показати вікно. Чати збережено.", "Перезавантажити", "Скопіювати відомості", "Скопійовано", "Не вдалося скопіювати"],
-  ro: ["Ceva nu a mers bine", "NeoVan nu a putut afișa fereastra. Conversațiile sunt salvate.", "Reîncarcă", "Copiază detaliile", "Copiat", "Nu s-a putut copia"],
+  en: ["Something went wrong", "NeoVan could not draw this window. Reload it to go on.", "Reload", "Copy details", "Copied", "Could not copy"],
+  ru: ["Что-то пошло не так", "NeoVan не смог показать окно. Перезагрузите его, чтобы продолжить.", "Перезагрузить", "Скопировать сведения", "Скопировано", "Не удалось скопировать"],
+  uk: ["Щось пішло не так", "NeoVan не зміг показати вікно. Перезавантажте його, щоб продовжити.", "Перезавантажити", "Скопіювати відомості", "Скопійовано", "Не вдалося скопіювати"],
+  ro: ["Ceva nu a mers bine", "NeoVan nu a putut afișa fereastra. Reîncarc-o ca să continui.", "Reîncarcă", "Copiază detaliile", "Copiat", "Nu s-a putut copia"],
 };
 
 export class ErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean; copied?: boolean }> {

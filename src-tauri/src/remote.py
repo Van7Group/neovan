@@ -1,11 +1,11 @@
 # File access inside one granted folder of a server. The app sends this text over ssh and
 # nothing is installed. One JSON request per line, one JSON answer per line.
 # The rules are the same as in project.rs.
-import fcntl, json, os, re, select, shutil, signal, stat, subprocess, sys, tempfile, time
+import codecs, fcntl, json, os, re, select, shutil, signal, stat, subprocess, sys, tempfile, time
 
 LIMIT = 128 * 1024
 SKIPPED = {"node_modules", "target", "dist", ".venv", "venv", "__pycache__"}
-SECRET = {".git", ".ssh", ".aws", ".npmrc", ".netrc", "id_rsa", "id_ed25519"}
+SECRET = {".git", ".ssh", ".aws", ".npmrc", ".netrc", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", ".git-credentials", ".pgpass"}
 
 
 class Refused(Exception):
@@ -15,7 +15,7 @@ class Refused(Exception):
 def allowed(name):
     low = name.lower()
     return bool(name) and name not in (".", "..") and "/" not in name and all(ord(c) > 31 and ord(c) != 127 for c in name) \
-        and low not in SECRET and not low.startswith(".env") and not low.endswith((".pem", ".key"))
+        and low not in SECRET and not low.startswith(".env") and not low.endswith((".pem", ".key", ".ppk", ".pfx", ".p12", ".kdbx"))
 
 
 def identity(root):
@@ -66,6 +66,22 @@ def read_text(path):
         text = "\0"
     if len(data) > LIMIT or "\0" in text:
         raise Refused("Expected UTF-8 text up to 128 KiB")
+    return text
+
+
+def peek(path, end):
+    # The start or the end of notes that may be too long. Whole letters only.
+    if not stat.S_ISREG(os.stat(path).st_mode):
+        raise Refused("Expected a file")
+    with open(path, "rb") as file:
+        size = os.fstat(file.fileno()).st_size
+        file.seek(max(0, size - LIMIT) if end else 0)
+        data = file.read(LIMIT)
+    while end and size > LIMIT and data and data[0] & 0xC0 == 0x80:
+        data = data[1:]
+    text = codecs.getincrementaldecoder("utf-8")("replace").decode(data)
+    if "\0" in text or "\ufffd" in text and b"\xef\xbf\xbd" not in data:
+        raise Refused("Expected UTF-8 text")
     return text
 
 
@@ -200,9 +216,12 @@ def listing(root, path):
     return "\n".join(sorted(names))
 
 
-def git(root, args, data=b"", limit=8 << 20):
+def git(root, args, data=b"", limit=8 << 20, look=True):
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(LC_ALL="C", GIT_TERMINAL_PROMPT="0", GIT_LITERAL_PATHSPECS="1", GIT_OPTIONAL_LOCKS="0")
+    if look:
+        # A repository without all of its objects would fetch them with a program it names itself.
+        env.update(GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="")
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err, tempfile.TemporaryFile() as given:
         given.write(data)
         given.seek(0)
@@ -300,7 +319,7 @@ def commit(root, message, paths):
     names = "\0".join(paths).encode()
     listed = ["--pathspec-from-file=-", "--pathspec-file-nul"]
     for args in (["add", "-A"] + listed, ["commit", "--quiet", "--only", "--message=" + message.strip()] + listed):
-        good, out, err = git(root, args, names)
+        good, out, err = git(root, args, names, look=False)
         if not good:
             raise Refused(err or out.decode("utf-8", "replace").strip()[:4000])
     return git(root, ["rev-parse", "--short", "HEAD"])[1].decode().strip()
@@ -313,6 +332,11 @@ def act(root, action):
     if tool == "read":
         try:
             return read_text(resolve(root, action["path"]))
+        except FileNotFoundError:
+            return None
+    if tool == "peek":
+        try:
+            return peek(resolve(root, action["path"]), action["end"])
         except FileNotFoundError:
             return None
     if tool == "search":

@@ -20,6 +20,6 @@ export function Shots({ ids }: { ids: string[] }) {
   return <><div className="shots">
     {ready.map(id => <button key={id} type="button" title={t("shotOpen")} aria-label={t("shotOpen")} onClick={() => setOpen(id)}><img src={shots[id]} alt="" /></button>)}
   </div>
-  {open && <Lightbox src={shots[open]} onClose={close} closeLabel={t("close")} />}
+  {open && <Lightbox src={shots[open]} alt={t("pictureOf", { n: ready.indexOf(open) + 1 })} onClose={close} closeLabel={t("close")} />}
   </>;
 }

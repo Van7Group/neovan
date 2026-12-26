@@ -440,7 +440,7 @@ export function ProjectForm({ name = "", onSave, onCancel }: {
   const { t } = useLang();
   const back = useFocusBack();
   const [value, setValue] = useState(name);
-  return <form ref={back} className="project-form" onSubmit={e => {
+  return <form ref={back} className="project-form" data-unsaved={value.trim() !== name || undefined} onSubmit={e => {
     e.preventDefault();
     if (value.trim()) onSave(value.trim());
   }} onKeyDown={e => {

@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import { X } from "lucide-react";
 
-export function Lightbox({ src, onClose, closeLabel }: { src: string; onClose: () => void; closeLabel: string }) {
+export function Lightbox({ src, alt, onClose, closeLabel }: { src: string; alt: string; onClose: () => void; closeLabel: string }) {
   const close = useRef<HTMLButtonElement>(null);
   // The focus goes to the only button and comes back where it was.
   useEffect(() => {
@@ -14,8 +14,8 @@ export function Lightbox({ src, onClose, closeLabel }: { src: string; onClose: (
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [onClose]);
-  return <div className="lightbox" role="dialog" aria-modal="true" onClick={onClose}>
+  return <div className="lightbox" role="dialog" aria-modal="true" aria-label={alt} onClick={onClose}>
     <button ref={close} type="button" className="lightbox-close" aria-label={closeLabel} onClick={onClose}><X size={20} /></button>
-    {src && <img src={src} alt="" onClick={e => e.stopPropagation()} />}
+    {src && <img src={src} alt={alt} onClick={e => e.stopPropagation()} />}
   </div>;
 }

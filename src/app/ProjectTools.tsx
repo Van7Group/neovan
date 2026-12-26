@@ -2,56 +2,38 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Search, ArrowLeft, FileText, Folder, RefreshCw } from "lucide-react";
 import type { Approval } from "./agent";
+import { AskQueue } from "./askQueue";
 import { useLang } from "./i18n";
 import { diffFile, type FileChange } from "./diff";
 import { fileProblem, place, serverProblem } from "./remote";
 import { Counts, DiffView } from "../components/chat/Changes";
+import { FocusHome } from "../components/ui/Confirm";
 import { QuestionDialog } from "../components/chat/QuestionDialog";
 import type { Question, Reply } from "./questions";
 
 type Prompt = Approval & { root: string; model: string; always?: () => void };
 type Form = { kind: "question"; id: string; questions: Question[]; chat: string };
-type Queued = { resolve: (allow: boolean, reply?: Reply) => void; owner?: string; prompt: Prompt | Form };
 
 export function useApproval() {
-  const [shown, setPrompt] = useState<Queued["prompt"] | null>(null);
+  const [{ shown, turn }, setShown] = useState<{ shown: Prompt | Form | null; turn: number }>({ shown: null, turn: 0 });
   const form = shown?.kind === "question" ? shown : null, prompt = shown?.kind === "question" ? null : shown;
-  const queue = useRef<Queued[]>([]);
-  // Kept for presence checks in App shortcuts: the resolve of the shown question.
-  const pending = useRef<((allow: boolean) => void) | null>(null);
-  const showNext = () => {
-    const next = queue.current[0];
-    pending.current = next ? next.resolve : null;
-    setPrompt(next ? next.prompt : null);
-  };
-  const decide = (allow: boolean, reply?: Reply) => {
-    const head = queue.current.shift();
-    head?.resolve(allow, reply);
-    showNext();
-  };
+  // Kept for presence checks in App shortcuts.
+  const pending = useRef(false);
+  const queue = useState(() => new AskQueue<Prompt | Form, Reply>(next => {
+    pending.current = !!next;
+    // Every question gets buttons of its own, so a second press cannot land on the next one.
+    setShown(old => ({ shown: next, turn: old.turn + 1 }));
+  }))[0];
+  const answer = (allow: boolean, reply?: Reply) => queue.answer(allow, reply);
   // "always" raises the access of this chat, so the same question is not asked again.
-  // Parallel chats queue their questions instead of overwriting each other.
   const ask = (root: string, model: string, action: Approval, always?: () => void, owner?: string) =>
-    new Promise<boolean>(resolve => {
-      queue.current.push({ resolve, owner, prompt: { ...action, root, model, always } });
-      if (queue.current.length === 1) showNext();
-    });
+    new Promise<boolean>(resolve => queue.ask({ ...action, root, model, always }, resolve, owner));
   // Questions of the agent wait in the same queue. No reply means the chat was stopped.
   const askUser = (questions: Question[], chat: string, owner?: string) =>
-    new Promise<Reply | undefined>(resolve => {
-      queue.current.push({ resolve: (allow, reply) => resolve(allow ? reply ?? {} : undefined), owner,
-        prompt: { kind: "question", id: crypto.randomUUID(), questions, chat } });
-      if (queue.current.length === 1) showNext();
-    });
+    new Promise<Reply | undefined>(resolve => queue.ask({ kind: "question", id: crypto.randomUUID(), questions, chat },
+      (allow, reply) => resolve(allow ? reply ?? {} : undefined), owner));
   // Deny every queued question of one chat (its Stop button or a finished run).
-  const dismiss = (owner?: string) => {
-    if (!owner) { decide(false); return; }
-    const mine = queue.current.filter(q => q.owner === owner);
-    if (!mine.length) return;
-    queue.current = queue.current.filter(q => q.owner !== owner);
-    for (const q of mine) q.resolve(false);
-    showNext();
-  };
+  const dismiss = (owner?: string) => queue.dismiss(owner);
   const { t } = useLang();
   const title = {
     read: t("allowRead"),
@@ -71,9 +53,10 @@ export function useApproval() {
     mcp: t("once"),
     site: t("once"),
   };
-  const dialog = form ? <QuestionDialog key={form.id} questions={form.questions} chat={form.chat} onReply={reply => decide(true, reply)} onStop={() => decide(false)} /> : prompt && <div className="approval-backdrop">
-    <section className="approval" role="alertdialog" aria-modal="true" aria-labelledby="approval-title"
-      onKeyDown={e => { if (e.key === "Escape") decide(false);
+  const card = form ? <QuestionDialog key={form.id} questions={form.questions} chat={form.chat} onReply={reply => answer(true, reply)} onStop={() => answer(false)} /> : prompt && <section key={turn} className="approval" role="alertdialog" aria-modal="true" aria-labelledby="approval-title"
+      onKeyDown={e => {
+        if (e.repeat && (e.key === "Enter" || e.key === " " || e.key === "Escape")) return e.preventDefault();
+        if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); answer(false); }
         if (e.key === "Tab") {
           e.preventDefault();
           const all = [...e.currentTarget.querySelectorAll("button")];
@@ -95,14 +78,14 @@ export function useApproval() {
           : <pre>{prompt.text || (t("blank"))}</pre>}
       </div>
       <footer>
-        <button className="set-btn" autoFocus onClick={() => decide(false)}>{t("stop")}</button>
+        <button className="set-btn" autoFocus onClick={() => answer(false)}>{t("stop")}</button>
         {prompt.always && ["write", "run", "web", "mcp", "site"].includes(prompt.kind) && <button className="set-btn"
           title={prompt.kind === "write" ? t("autoDesc") : prompt.kind === "run" ? t("fullDesc") : undefined}
-          onClick={() => { prompt.always?.(); decide(true); }}>{t(prompt.kind === "write" ? "allowEdits" : prompt.kind === "run" ? "allowEverything" : "allowInChat")}</button>}
-        <button className="set-btn primary" onClick={() => decide(true)}>{confirm[prompt.kind]}</button>
+          onClick={() => { const always = prompt.always; if (answer(true)) always?.(); }}>{t(prompt.kind === "write" ? "allowEdits" : prompt.kind === "run" ? "allowEverything" : "allowInChat")}</button>}
+        <button className="set-btn primary" onClick={() => answer(true)}>{confirm[prompt.kind]}</button>
       </footer>
-    </section>
-  </div>;
+    </section>;
+  const dialog = card && <FocusHome className="approval-backdrop">{card}</FocusHome>;
   return { ask, askUser, dialog, pending, dismiss };
 }
 
@@ -125,6 +108,17 @@ export const FileBrowser = memo(function FileBrowser({ root, revision, changes =
       .catch(e => { const known = serverProblem(e) ?? fileProblem(e); if (active) setError(known ? t(known) : String(e)); });
     return () => { active = false; };
   }, [root, path, file, refresh, revision]);
+  // A pressed row is gone once the folder or the file opens. The focus goes to "back", and on the way back
+  // to the row it came from. Undefined means there is nothing to move.
+  const box = useRef<HTMLElement>(null), from = useRef<string>(undefined);
+  const open = (name: string) => { from.current = ""; if (name.endsWith("/")) setPath(path + name); else setFile(name); };
+  const leave = () => { from.current = path + file; if (file) setFile(""); else setPath(path.split("/").slice(0, -2).map(p => p + "/").join("")); };
+  useEffect(() => {
+    if (from.current === undefined || (from.current && content === undefined && !error)) return;
+    const row = from.current && [...box.current?.querySelectorAll<HTMLElement>(".file-entry") ?? []].find(el => el.title === from.current);
+    from.current = undefined;
+    (row || box.current?.querySelector<HTMLElement>(".file-nav button:enabled"))?.focus();
+  }, [content, error]);
   const sorted = useMemo(() => {
     if (file || !content) return [];
     const byName = new Intl.Collator(lang, {numeric:true});
@@ -135,10 +129,10 @@ export const FileBrowser = memo(function FileBrowser({ root, revision, changes =
     const filter = query.trim().toLowerCase();
     return filter ? sorted.filter(name => name.toLowerCase().includes(filter)) : sorted;
   }, [sorted,query]);
-  return <section className="file-browser">
+  return <section className="file-browser" ref={box}>
     <div className="file-nav">
       <button type="button" className="tb-icon" disabled={!path && !file} aria-label={t("back")}
-        onClick={() => file ? setFile("") : setPath(path.split("/").slice(0, -2).map(p => p + "/").join(""))}>
+        onClick={leave}>
         <ArrowLeft size={15}/>
       </button>
       <span title={root}>{path + file || t("filesLabel")}</span>
@@ -154,7 +148,7 @@ export const FileBrowser = memo(function FileBrowser({ root, revision, changes =
       entries.map(name => {
         const folder = name.endsWith("/");
         const here = changes.filter(c => folder ? c.path.startsWith(path + name) : c.path === path + name);
-        return <button className="file-entry" title={path + name} key={name} onClick={() => folder ? setPath(path + name) : setFile(name)}>
+        return <button className="file-entry" title={path + name} key={name} onClick={() => open(name)}>
           {folder ? <Folder size={14}/> : <FileText size={14}/>}<span>{name}</span>
           {here.length > 0 && <Counts changes={here} />}
         </button>;

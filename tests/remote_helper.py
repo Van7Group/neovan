@@ -55,6 +55,14 @@ with tempfile.TemporaryDirectory() as temp:
     os.symlink(temp + "/outside", root + "/away")
     assert "error" in act("write", path="away/a", before=None, content="x")
     assert "error" in act("remove", path=path, before="hello")
+    # Long notes are read from either end, without half a letter at the edge.
+    with open(root + "/STATE.md", "w", encoding="utf-8") as file:
+        file.write("a" + "ж" * 131072 + "b")
+    assert "error" in act("read", path="STATE.md")
+    start, end = ok("peek", path="STATE.md", end=False), ok("peek", path="STATE.md", end=True)
+    assert start.startswith("aжж") and end.endswith("жжb") and "\ufffd" not in start + end
+    assert ok("peek", path="none.md", end=True) is None and "error" in act("peek", path=".env", end=False)
+    os.remove(root + "/STATE.md")
     # Names that differ only in case are different files here.
     ok("write", path="src/Test.txt", before=None, content="other")
     ok("remove", path="src/Test.txt", before="other")

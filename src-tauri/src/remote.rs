@@ -213,14 +213,21 @@ fn read(line: &str) -> Result<Result<Value, String>, String> {
 
 // Only a request that changes nothing may be sent twice.
 fn repeatable(request: &Value) -> bool {
-    request["op"] != "act" || matches!(request["action"]["tool"].as_str(), Some("read" | "list" | "search" | "files"))
+    request["op"] != "act" || matches!(request["action"]["tool"].as_str(), Some("read" | "peek" | "list" | "search" | "files"))
+}
+
+// Git gets 90 seconds for each of its three steps there, hooks included.
+fn own_link(request: &Value) -> Option<Duration> {
+    match request["action"]["tool"].as_str() {
+        Some("run") => Some(Duration::from_secs(120)),
+        Some("commit") => Some(Duration::from_secs(290)),
+        _ => None,
+    }
 }
 
 fn ask(host: &str, request: &Value) -> Result<Value, String> {
     // A command may take long. It gets its own connection, so files stay available.
-    if request["action"]["tool"] == "run" {
-        return Link::open(host)?.ask(request, Duration::from_secs(120))?;
-    }
+    if let Some(wait) = own_link(request) { return Link::open(host)?.ask(request, wait)?; }
     let slot = Arc::clone(LINKS.lock().map_err(|_| "busy")?.entry(host.into()).or_default());
     let mut link = slot.lock().unwrap_or_else(|broken| broken.into_inner());
     if link.as_mut().is_some_and(|l| !matches!(l.child.try_wait(), Ok(None))) { link.take(); }
@@ -458,6 +465,13 @@ mod tests {
         assert!(repeatable(&request), "the server starts a task once");
     }
 
+    #[test]
+    fn a_commit_may_take_longer_than_git_on_the_server() {
+        // remote.py gives each step of git 90 seconds.
+        assert!(include_str!("remote.py").contains("time.monotonic() + 90"));
+        assert!(own_link(&json!({"op":"act","action":{"tool":"commit"}})).is_some_and(|wait| wait > Duration::from_secs(3 * 90)));
+        assert!(own_link(&json!({"op":"act","action":{"tool":"read"}})).is_none());
+    }
     #[test]
     fn only_requests_that_change_nothing_are_repeated() {
         let act = |tool: &str| json!({"op":"act","action":{"tool":tool}});

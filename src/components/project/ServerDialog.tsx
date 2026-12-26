@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { ArrowUp, Folder, Server } from "lucide-react";
 import { useLang } from "../../app/i18n";
 import { place, serverProblem } from "../../app/remote";
+import { openModal } from "../ui/modal";
 
 const LAST = "neovan.serverFolder";
 const clean = (path: string) => "/" + path.split("/").filter(Boolean).join("/");
@@ -23,7 +24,7 @@ export function ServerDialog({ start, onPick, onClose }: { start?: string; onPic
   const go = (to: string) => { setPath(clean(to)); setTyped(clean(to)); };
 
   useEffect(() => {
-    dialog.current?.showModal();
+    const back = openModal(dialog.current);
     const saved = place(start) ?? place(localStorage.getItem(LAST) ?? "");
     let active = true;
     invoke<string[]>("remote_hosts").then(names => {
@@ -31,7 +32,7 @@ export function ServerDialog({ start, onPick, onClose }: { start?: string; onPic
       setHosts(names);
       if (saved && names.includes(saved.host)) { setHost(saved.host); go(start ? saved.dir : saved.dir.replace(/\/[^/]+$/, "")); }
     }, e => { if (active) { setHosts([]); setError(words(e)); } });
-    return () => { active = false; };
+    return () => { active = false; back(); };
   }, []);
 
   useEffect(() => {

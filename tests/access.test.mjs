@@ -33,11 +33,12 @@ test("files that usually hold secrets are asked about unless Full Access is on",
 test("only plainly harmless looking commands skip the question", () => {
   const root = "F:\\demo";
   const run = (text, label = "F:/demo") => onlyLooks({kind:"run", label, text}, root);
-  for (const ok of ["Get-ChildItem -Recurse -File | Select-Object FullName", "ls src", "git status --short", "git diff --stat", "git log --oneline -5",
+  for (const ok of ["Get-ChildItem -Recurse -File | Select-Object FullName", "ls src",
     "Get-Content src/a.ts", "Get-Content \"src/my file.ts\"; Test-Path README.md"]) assert.equal(run(ok), true, ok);
   for (const bad of ["node check.mjs", "npm test", "Remove-Item a", "ls; Remove-Item a", "ls > out.txt", "ls | Set-Content a", "Get-Content ../a", "Get-Content C:/x", "ls C:\\",
     "Get-Content /etc/x", "Get-Content \\\\server\\share", "Get-Content .env", "Get-Content *", "ls $(rm a)", "ls & calc", "ls\nRemove-Item a", "ls | % { rm $_ }", "Get-ChildItem Env:",
-    "git diff --output=a", "git log --output a", "git push", "git -c core.pager=x log", "lsof", "catalog x", "Get-Content id_rsa", "ls ~", ""]) assert.equal(run(bad), false, bad);
+    // Git starts programs named in the settings of the repository, even to show the status.
+    "git status", "git status --short", "git diff --stat", "git log --oneline -5", "git diff --output=a", "git log --output a", "git push", "git -c core.pager=x log", "lsof", "catalog x", "Get-Content id_rsa", "ls ~", ""]) assert.equal(run(bad), false, bad);
   assert.equal(run("ls", "C:/Users"), false);
   assert.equal(run("ls", "PowerShell"), true);
   assert.equal(onlyLooks({kind:"write", label:root, text:"ls"}, root), false);

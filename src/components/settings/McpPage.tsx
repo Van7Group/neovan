@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Trash2 } from "lucide-react";
 import { useLang } from "../../app/i18n";
+import { Confirm, FocusForm } from "../ui/Confirm";
 import { isTauri } from "../../app/updates";
 import { parseSecrets, type McpServer } from "../../app/mcp";
 
@@ -64,10 +65,9 @@ export function McpPage({ busy: working }: { busy: boolean }) {
         <div className="name">{server.name}</div>
         <div className="desc" role="status">{status(server)}</div>
       </div>
-      {confirm === server.name ? <>
-        <button type="button" className="set-btn" onClick={() => setConfirm("")}>{t("cancel")}</button>
-        <button type="button" className="set-btn danger" disabled={busy} onClick={() => void change("mcp_change", { name: server.name, enabled: null })}>{t("mcpRemove")}</button>
-      </> : <>
+      {confirm === server.name
+        ? <Confirm label={t("mcpRemove")} disabled={busy} onCancel={() => setConfirm("")} onConfirm={() => void change("mcp_change", { name: server.name, enabled: null })} />
+        : <>
         <button type="button" className="set-btn" disabled={checks[server.name] === "running"} onClick={() => void check(server.name)}>{t("mcpCheck")}</button>
         <button type="button" aria-label={t("mcpEnabled") + " " + server.name} aria-pressed={server.enabled} disabled={busy}
           className={`switch${server.enabled ? " on" : ""}`} onClick={() => void change("mcp_change", { name: server.name, enabled: !server.enabled })} />
@@ -75,7 +75,7 @@ export function McpPage({ busy: working }: { busy: boolean }) {
           onClick={() => setConfirm(server.name)}><Trash2 size={15} /></button>
       </>}
     </div>)}</div>}
-    {adding ? <form className="mcp-form" data-unsaved={!!(name || target || secrets) || undefined} onSubmit={e => { e.preventDefault(); if (!busy) void save(); }}>
+    {adding ? <FocusForm className="mcp-form" data-unsaved={!!(name || target || secrets) || undefined} onSubmit={e => { e.preventDefault(); if (!busy) void save(); }}>
       <label>{t("mcpName")}<input autoFocus className="key-input" value={name} disabled={busy} spellCheck={false} maxLength={30}
         placeholder="github" onChange={e => setName(e.target.value.toLowerCase())} /></label>
       <label>{t("mcpTarget")}<input className="key-input" value={target} disabled={busy} spellCheck={false}
@@ -87,7 +87,7 @@ export function McpPage({ busy: working }: { busy: boolean }) {
         <button type="button" className="set-btn" onClick={close}>{t("cancel")}</button>
         <button className="set-btn primary" disabled={busy || !name.trim() || !target.trim()}>{t("save")}</button>
       </div>
-    </form> : <button type="button" className="set-btn mcp-add" disabled={busy || !isTauri()} onClick={() => { setProblem(""); setAdding(true); }}>{t("mcpAdd")}</button>}
+    </FocusForm> : <button type="button" className="set-btn mcp-add" disabled={busy || !isTauri()} onClick={() => { setProblem(""); setAdding(true); }}>{t("mcpAdd")}</button>}
     {problem && <p className="set-note" role="alert">{problem}</p>}
   </>;
 }

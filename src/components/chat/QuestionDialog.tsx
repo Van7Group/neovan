@@ -9,8 +9,7 @@ export function QuestionDialog({ questions, chat, onReply, onStop }: { questions
   const change = (id: string, next: Partial<Picked[string]>) =>
     setPicked(prev => ({ ...prev, [id]: { ...(prev[id] ?? { picked: [], own: "" }), ...next } }));
   const answers = reply(questions, picked);
-  return <div className="approval-backdrop">
-    <form className="approval question" role="dialog" aria-modal="true" aria-labelledby="question-title"
+  return <form className="approval question" role="dialog" aria-modal="true" aria-labelledby="question-title"
       onSubmit={e => { e.preventDefault(); if (Object.keys(answers).length) onReply(answers); }}
       onKeyDown={e => {
         if (e.key !== "Tab") return;
@@ -37,6 +36,5 @@ export function QuestionDialog({ questions, chat, onReply, onStop }: { questions
         <button type="button" className="set-btn" onClick={() => onReply({})}>{t("questionSkip")}</button>
         <button className="set-btn primary" disabled={!Object.keys(answers).length}>{t("questionSend")}</button>
       </footer>
-    </form>
-  </div>;
+    </form>;
 }

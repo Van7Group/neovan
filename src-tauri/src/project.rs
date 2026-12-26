@@ -1,4 +1,4 @@
-use crate::remote;
+use crate::{job::Job, remote};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -155,6 +155,8 @@ pub async fn pick_project(app: tauri::AppHandle, folders: tauri::State<'_, Folde
 pub enum Action {
     List { path: String },
     Read { path: String },
+    // The start or the end of notes and rules that may be too long to be read whole.
+    Peek { path: String, end: bool },
     Search { path: String, query: String },
     // Paths for the file picker of the message box.
     Files {},
@@ -210,8 +212,9 @@ pub(crate) fn allowed(name: &str) -> bool {
         && !n.chars().any(char::is_control)
         && !matches!(stem, "aux" | "con" | "nul" | "prn" | "conin$" | "conout$")
         && !(stem.len() == 4 && (stem.starts_with("lpt") || stem.starts_with("com")))
-        && !matches!(n.as_str(), ".git" | ".ssh" | ".aws" | ".npmrc" | ".netrc" | "id_rsa" | "id_ed25519")
-        && !n.starts_with(".env") && !n.ends_with(".pem") && !n.ends_with(".key")
+        && !matches!(n.as_str(), ".git" | ".ssh" | ".aws" | ".npmrc" | ".netrc" | "id_rsa" | "id_dsa" | "id_ecdsa" | "id_ed25519"
+            | ".git-credentials" | ".pgpass")
+        && !n.starts_with(".env") && ![".pem", ".key", ".ppk", ".pfx", ".p12", ".kdbx"].iter().any(|end| n.ends_with(end))
 }
 
 pub(crate) fn linked(meta: &fs::Metadata) -> bool {
@@ -259,6 +262,25 @@ fn read_text(path: &Path) -> io::Result<Option<String>> {
     fs::File::open(path)?.take(LIMIT as u64 + 1).read_to_string(&mut text)?;
     if text.len() > LIMIT || text.contains('\0') { return Err(io::Error::other("Expected UTF-8 text up to 128 KiB")); }
     Ok(Some(text))
+}
+
+// Whole letters only: a cut one at the edge is dropped.
+fn peek(path: &Path, end: bool) -> io::Result<Option<String>> {
+    if !path.try_exists()? { return Ok(None); }
+    if !path.is_file() { return Err(io::Error::other("Expected a file")); }
+    let mut file = fs::File::open(path)?;
+    let from = if end { file.metadata()?.len().saturating_sub(LIMIT as u64) } else { 0 };
+    file.seek(io::SeekFrom::Start(from))?;
+    let mut data = Vec::new();
+    file.take(LIMIT as u64).read_to_end(&mut data)?;
+    let skip = if from > 0 { data.iter().take_while(|b| **b & 0xc0 == 0x80).count().min(3) } else { 0 };
+    let text = match std::str::from_utf8(&data[skip..]) {
+        Ok(text) => text,
+        Err(e) if e.error_len().is_none() => std::str::from_utf8(&data[skip..skip + e.valid_up_to()]).unwrap_or(""),
+        Err(_) => "\0",
+    };
+    if text.contains('\0') { return Err(io::Error::other("Expected UTF-8 text")); }
+    Ok(Some(text.to_owned()))
 }
 
 // Visits files in name order until the visitor returns false. Links, restricted names,
@@ -344,6 +366,12 @@ fn perform(root: &Path, action: Action) -> io::Result<Option<String>> {
             };
             return read_text(&file);
         }
+        Action::Peek { path, end } => {
+            return match resolve(root, &path, false) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+                result => peek(&result?, end),
+            };
+        }
         Action::Write { path, before, content } => {
             if content.len() > LIMIT || content.contains('\0') { return Err(io::Error::other("Invalid file content")); }
             let file = resolve(root, &path, before.is_none())?;
@@ -386,8 +414,13 @@ pub(crate) fn finish(child: std::process::Child, log: &fs::File, time: Duration,
 
 fn finish_unless(mut child: std::process::Child, log: &fs::File, time: Duration, size: u64, stopped: impl Fn() -> bool) -> io::Result<std::process::ExitStatus> {
     let started = Instant::now();
+    // Leaving NeoVan ends the program too. One that ended by itself may leave others running.
+    let job = Job::of(&child);
     loop {
-        if let Some(status) = child.try_wait()? { return Ok(status); }
+        if let Some(status) = child.try_wait()? {
+            if let Some(job) = job { job.release(); }
+            return Ok(status);
+        }
         let stop = stopped();
         if stop || started.elapsed() > time || log.metadata()?.len() > size {
             #[cfg(windows)]
@@ -456,6 +489,20 @@ fn run(root: &Path, command: &str) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn long_notes_are_read_from_either_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("STATE.md");
+        assert_eq!(peek(&file, false).unwrap(), None);
+        // Letters of two bytes, moved by one, so the cut falls into the middle of one at both edges.
+        fs::write(&file, format!("a{}b", "ж".repeat(LIMIT))).unwrap();
+        let (start, end) = (peek(&file, false).unwrap().unwrap(), peek(&file, true).unwrap().unwrap());
+        assert!(start.starts_with("aжж") && end.ends_with("жжb"));
+        assert!(start.len() + 1 == LIMIT && end.len() + 1 == LIMIT);
+        assert!(read_text(&file).is_err());
+        fs::write(&file, [b'a', 0xff, b'b']).unwrap();
+        assert!(peek(&file, false).is_err());
+    }
     #[test]
     fn folder_access_survives_restart_and_can_be_revoked() {
         let temp = tempfile::tempdir().unwrap();

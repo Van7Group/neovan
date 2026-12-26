@@ -275,14 +275,20 @@ export function navigateHistory(history: string[], index: number, dir: "up" | "d
 // Lowercased searchable text of a chat: every message body, plus the quoted
 // text and comments of selection replies. Used to find a chat by what was said,
 // not just its title.
+// A chat is a new array after every change, so only a changed one is read again.
+const searched = new WeakMap<Block[], string>();
 export function chatSearchText(blocks: Block[] | undefined): string {
   if (!blocks) return "";
+  const known = searched.get(blocks);
+  if (known !== undefined) return known;
   const parts: string[] = [];
   for (const b of blocks) {
     if ("text" in b && b.text) parts.push(b.text);
     if (b.type === "user" && b.quotes) for (const q of b.quotes) parts.push(q.text, q.comment);
   }
-  return parts.join(" ").toLowerCase();
+  const text = parts.join(" ").toLowerCase();
+  searched.set(blocks, text);
+  return text;
 }
 
 // The start of another talk from this place. After a reply the talk goes on from it, from the

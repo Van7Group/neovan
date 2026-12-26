@@ -11,8 +11,9 @@ export function useRunLabels() {
 }
 
 export function JobIcon({ status }: { status: string }) {
+  const labels: Record<string, string> = useRunLabels();
   const Icon = status === "done" ? Check : status === "running" ? LoaderCircle : status === "queued" ? Circle : X;
-  return <Icon size={14} className="job-icon" data-status={status} />;
+  return <Icon size={14} className="job-icon" data-status={status} role="img" aria-label={labels[status]} />;
 }
 
 // The whole run at a glance: plan, parallel agents, final check. Every agent opens its own chat.

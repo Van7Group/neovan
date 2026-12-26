@@ -60,7 +60,7 @@ export function splitTools(text: string): Part[] {
 function Tools({ items }: { items: { ok: boolean; name: string }[] }) {
   const { t } = useLang();
   const row = (item: { ok: boolean; name: string }, i: number) => <li key={i} data-ok={item.ok}>
-    {item.ok ? <Check size={13} /> : <X size={13} />}<span title={item.name}>{item.name}</span></li>;
+    {item.ok ? <Check size={13} role="img" aria-label={t("runDone")} /> : <X size={13} role="img" aria-label={t("runFailed")} />}<span title={item.name}>{item.name}</span></li>;
   if (items.length <= 3) return <ul className="tool-lines">{items.map(row)}</ul>;
   return <details className="tool-group"><summary><ChevronRight size={13} />{t("actionsLabel")}<small>{items.length}</small></summary>
     <ul className="tool-lines">{items.map(row)}</ul></details>;
