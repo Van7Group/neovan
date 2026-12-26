@@ -4,11 +4,43 @@ import { AskQueue, SETTLE } from "../src/app/askQueue.ts";
 import { backdrop, canReadAttachment, decodeText } from "../src/app/attachments.ts";
 import { automatic, sensitive } from "../src/app/access.ts";
 import { retryDelay } from "../src/app/fallback.ts";
+import { applyReplacement, codexOrder, readProposals, runCodexTeam } from "../src/app/codexTeam.ts";
 import { fill } from "../src/app/fill.ts";
 import { orchestrate } from "../src/app/orchestrator.ts";
 import { copiesHeld, holdCopies, remember } from "../src/app/prefs.ts";
 import { readReply } from "../src/app/protocols.ts";
 import { edited, type Task } from "../src/app/schedule.ts";
+
+test("Codex profiles rotate only when enabled", () => {
+  assert.deepEqual(codexOrder("acc2", ["acc2", "acc3"], false), ["acc2"]);
+  assert.deepEqual(codexOrder("acc2", ["acc2", "acc3"], true, 1), ["acc3", "acc2"]);
+});
+
+test("Codex worker proposals stay within scope and require unique matches", () => {
+  const json = (path: string) => JSON.stringify({ report: "done", edits: [{ path, find: "old", replace: "new" }] });
+  const edit = readProposals(json("src/a.ts"), ["src"]).edits[0];
+  assert.equal(applyReplacement("old text", edit), "new text");
+  assert.throws(() => applyReplacement("old old", edit));
+  for (const path of ["../outside", "src/../outside", ".git/config", "other/a.ts"]) assert.throws(() => readProposals(json(path), ["src"]));
+});
+
+test("Codex team applies proposals after read-only work", async () => {
+  const calls: { inspect: boolean; profile: string }[] = [];
+  const applied: string[] = [];
+  const result = await runCodexTeam({ request: "edit", historyContext: "", profiles: ["acc2", "acc3"], limits: new Map(),
+    stopped: () => false, progress: () => {}, display: () => {}, cancel: () => {}, wait: async () => false,
+    call: async (profile, prompt, inspect, slot, show) => {
+      calls.push({ inspect, profile });
+      if (slot === 0 && inspect) show('{"jobs":[{"title":"Edit","kind":"edit","files":["src/a.ts"],"task":"Change old"}]}');
+      else if (slot === 1) show('{"report":"changed","edits":[{"path":"src/a.ts","find":"old","replace":"new"}]}');
+      else show("verified");
+      return "ok";
+    }, apply: async edits => { applied.push(...edits.map(e => e.path)); return true; } });
+  assert.equal(result, "ok");
+  assert.deepEqual(applied, ["src/a.ts"]);
+  assert.ok(calls.some(c => c.inspect && c.profile === "acc3"));
+  assert.ok(calls.some(c => !c.inspect));
+});
 
 test("a second press right after a question does not answer the next one", () => {
   let now = 1000, shown: string | null = null;

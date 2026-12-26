@@ -13,7 +13,7 @@ import type { ImagePart } from "./protocols";
 import { useRunLabels } from "../components/chat/RunCard";
 import { SessionMeters } from "../components/layout/SessionMeters";
 import { ChangeList } from "../components/chat/Changes";
-import { automatic, chatGrant, type PermissionMode } from "./access";
+import { automatic, chatGrant, sensitive, type PermissionMode } from "./access";
 import { projectRules, runAgent, type Approval } from "./agent";
 import { openModal } from "../components/ui/modal";
 import { useApproval, FileBrowser } from "./ProjectTools";
@@ -41,6 +41,7 @@ import { afterRun, damagedTasks, due, edited, oldChats, readTasks, taskAccess, t
 import { branchAt, damaged, onlyChats, raiseQueued, readyQueues, removeProject, recordRun, removeQueued, restoreWorkspace, saveWorkspace, chatSearchText, SESSION_KEY, type TeamRun } from "./sessions";
 import { useProvider } from "./useProvider";
 import { codexAccessHelp, codexChat, codexFullTitle, codexLabels, forgetCodexThread, stopCodex, useCodex } from "./codex";
+import { applyReplacement, codexOrder, runCodexTeam, type Proposal } from "./codexTeam";
 import { withQuotes, type Quote } from "./quotes";
 import type { ChatMessage } from "./protocols";
 import type { Block, ProjectIcon, ProjectItem } from "../types";
@@ -174,6 +175,7 @@ function Shell() {
   // A local hint request is still running on the reserved suggestion pool.
   const suggestionLive = useRef(false);
   const clearSuggestion = (sid: string) => {
+    stopCodex(codexRuns.current, sid + ":suggestion");
     if (suggestionLive.current) {
       suggestionLive.current = false;
       stopLocal(undefined, SUGGESTION_SLOT);
@@ -353,7 +355,7 @@ function Shell() {
   const [effort, setVariant] = useState(() => localStorage.getItem("neovan-effort") ?? "Auto");
   // A hint is one more request after every reply. For a paid model it starts only when switched on.
   const [hintChoice, setHintChoice] = useState(() => { const v = localStorage.getItem("neovan-hints"); return v === null ? undefined : v === "1"; });
-  const hints = !useCodexEngine && (hintChoice ?? (!!provider.selected && (provider.local ? provider.selected.free !== false : freeModel(provider.selected.provider + "/" + provider.selected.id))));
+  const hints = useCodexEngine ? hintChoice ?? false : (hintChoice ?? (!!provider.selected && (provider.local ? provider.selected.free !== false : freeModel(provider.selected.provider + "/" + provider.selected.id))));
   const variant = effortOptions(provider.selected).includes(effort) ? effort : "Auto";
   useEffect(() => { remember("neovan-effort", effort); }, [effort]);
   const [themeMode, setThemeMode] = useState<"system" | "light" | "dark">(() => {
@@ -625,7 +627,13 @@ function Shell() {
       const text = cleanSuggestion(out);
       if (text) setSuggestions(prev => ({ ...prev, [sid]: text }));
     };
-    if (provider.local) {
+    if (useCodexEngine) {
+      if (!root || (codex.limitsOf().get(codex.profile) ?? 0) > Date.now()) return;
+      void codexChat({ sid: target, root, profile: codex.profile, cliPath: codex.cliPath, scope: "hint", persist: false,
+        mode: "inspect", runs: codexRuns.current, stopped, display, approve: async () => false,
+        prompt: "", freshPrompt: ask.map(m => m.role + ": " + m.content).join("\n"), fresh: true,
+        errorLabel: codexLabels(lang)[3], change: () => {} }).then(finish).catch(() => {});
+    } else if (provider.local) {
       // Dedicated hint pool (slot, not a worker): workers reject project-less
       // prompts, and chat slots must stay free for the next real message.
       suggestionLive.current = true;
@@ -759,10 +767,10 @@ function Shell() {
     if (host && provider.local && !useCodexEngine && !freeModel(provider.selected!.id)) { setFolderError(t("serverFreeOnly")); return false; }
     // No mode picker: the request itself decides plan-only, team, or plain chat.
     const command = expand(text);
-    const decided = useCodexEngine ? "chat" : resume ? "team" : reviewer ? "plan" : repairs ? "chat" : command?.mode ?? decideMode(text);
+    const decided = resume ? "team" : reviewer ? "plan" : repairs ? "chat" : command?.mode ?? decideMode(text);
     if (away && (useCodexEngine || !(host && provider.local))) return false;
     const agent = decided === "plan" ? "Plan" : "Build";
-    const coordinatedRun = !useCodexEngine && !!root && provider.local && decided === "team" && !away;
+    const coordinatedRun = !!root && (useCodexEngine || provider.local) && decided === "team" && !away;
     let slot: number | undefined;
     if (!useCodexEngine && provider.local && !away) {
       const used = new Set(leadSlots.current.values());
@@ -793,7 +801,7 @@ function Shell() {
         return next;
       });
     };
-    const teamCrew = decided === "team" ? provider.team : undefined;
+    const teamCrew = decided === "team" && !useCodexEngine ? provider.team : undefined;
     // A saved lead choice wins; otherwise the chat model the user picked leads.
     const crew = teamCrew ? {
       lead: provider.teamChoice.lead ? teamCrew.lead : provider.selected ?? teamCrew.lead,
@@ -975,11 +983,34 @@ function Shell() {
     const picture = (data: string) => patchReply(sid, replyAt, { shots: shots = [...shots, keepShot(sid, data)] });
     let step = 0;
     const carry = carrier(history, value => display(value));
+    const codexProfiles = codexOrder(codex.profile, codex.profiles.map(p => p.id), codex.rotation);
+    const codexLimits = codex.limitsOf();
+    const limitCodex = (profile: string, result: Outcome): Outcome => {
+      if (typeof result !== "object") return result;
+      codex.recordLimit(profile, result.until);
+      codexLimits.set(profile, result.until);
+      return result.partial ? "cutReply" : result;
+    };
+    const codexSingle = async (onText: (value: string) => void): Promise<Outcome> => {
+      if (!root) return "localError";
+      const notes = await memory();
+      return withCandidates(codexProfiles.map(id => ({ key: id, label: id, value: id })), codexLimits, isStopped,
+        async (profile, retry) => {
+          const label = codex.profiles.find(p => p.id === profile)?.name ?? "Codex";
+          patchReply(sid, replyAt, { by: profile === codex.profile ? undefined : label,
+            swap: profile === codex.profile ? undefined : t("swapOther", { model: label, chosen: codex.profiles.find(p => p.id === codex.profile)?.name ?? "Codex" }) });
+          const result = await codexChat({ sid, root, profile, cliPath: codex.cliPath,
+            mode: decided === "plan" ? "inspect" : mode, runs: codexRuns.current, stopped: isStopped, display: onText,
+            approve: action => held() ? asked("Codex", action, false) : Promise.resolve(false),
+            prompt: history[history.length - 1].content, freshPrompt: wholePrompt(history, notes) +
+              (retry ? "\nAn earlier profile reached its limit. Check the current files before continuing." : ""),
+            fresh: retry || !!resume || !!reviewer, images: images?.map(imageDataUrl), errorLabel: codexLabels(lang)[3],
+            change: files => { landed(files); setRevision(n => n + 1); } });
+          return limitCodex(profile, result);
+        });
+    };
     const request = (onText: (value: string) => void): Promise<Outcome> =>
-      useCodexEngine && root ? memory().then(notes => codexChat({ sid, root, profile: codex.profile, cliPath: codex.cliPath, mode, runs: codexRuns.current,
-        stopped: isStopped, display: onText, approve: action => held() ? asked("Codex", action, false) : Promise.resolve(false), prompt: history[history.length - 1].content,
-        images: images?.map(imageDataUrl), change: files => { landed(files); setRevision(n => n + 1); },
-        freshPrompt: wholePrompt(history, notes), fresh: !!resume || !!reviewer, errorLabel: codexLabels(lang)[3] })) :
+      useCodexEngine && root ? codexSingle(onText) :
       provider.local ? withCandidates(
         profileCandidates([model.id, ...spare], rotationOrder(profile, profiles)),
         provider.limitsOf(), isStopped,
@@ -1005,6 +1036,46 @@ function Shell() {
       onStep(undefined);
       return go;
     };
+    const codexTeam = async (): Promise<Outcome> => {
+      if (!root) return "localError";
+      forgetCodexThread(sid);
+      const notes = await memory();
+      const changes = new Map<string, FileChange>();
+      const addChanges = (files: FileChange[]) => {
+        for (const file of files) changes.set(file.path.toLowerCase(), file);
+        landed([...changes.values()]);
+        setRevision(n => n + 1);
+      };
+      let approvals = Promise.resolve();
+      const apply = async (edits: Proposal[]) => {
+        for (const edit of edits) {
+          if (!held() || sensitive({ kind: "write", label: edit.path, text: "" })) return false;
+          const before = await invoke<string | null>("project_action", { root, action: { tool: "read", path: edit.path } });
+          const after = applyReplacement(before, edit);
+          const action: Approval = { kind: "write", label: edit.path, text: after, before };
+          const decision = approvals.then(() => approve(action));
+          approvals = decision.then(() => {}, () => {});
+          if (!await decision || !held()) return false;
+          await copies?.before([edit.path]);
+          try { await invoke("project_action", { root, action: { tool: "write", path: edit.path, before, content: after } }); }
+          finally { await copies?.after([edit.path]); }
+          if (log) addChanges(log(edit.path, before ?? "", after));
+        }
+        return true;
+      };
+      return runCodexTeam({ request: history[history.length - 1].content, historyContext: wholePrompt(history, notes) + "\n\n",
+        resume: resume?.jobs, profiles: codexProfiles, limits: codexLimits, stopped: isStopped, wait: waiting,
+        nameOf: id => codex.profiles.find(p => p.id === id)?.name ?? "Codex",
+        cancel: () => stopCodex(codexRuns.current, sid), display, apply,
+        progress: state => { if (run) setRuns(prev => recordRun(prev, { ...run, ...state })); },
+        call: async (profile, prompt, inspect, worker, show) => {
+          const result = await codexChat({ sid, root, profile, cliPath: codex.cliPath, scope: worker + "-" + crypto.randomUUID(), persist: false,
+            mode: inspect ? "inspect" : mode, runs: codexRuns.current, stopped: isStopped, display: show,
+            approve: action => held() ? asked("Codex", action, false) : Promise.resolve(false), prompt, freshPrompt: prompt, fresh: true,
+            images: worker === 0 ? images?.map(imageDataUrl) : undefined, errorLabel: codexLabels(lang)[3], change: addChanges });
+          return limitCodex(profile, result);
+        } });
+    };
     let stalled = false;
     const single = async () => {
       let last: Awaited<ReturnType<typeof request>> = "localError";
@@ -1022,7 +1093,7 @@ function Shell() {
     const coordinated = coordinatedRun;
     if (coordinated) teamSessions.current.add(sid);
     const run = coordinated ? resume ? { id: resume.id, sid, at: resume.at, startedAt: resume.startedAt, title: resume.title } : { id: crypto.randomUUID(), sid, at: (blocksBySession[sid]?.length ?? 0) + 1, startedAt: Date.now(), title: requestTitle.slice(0, 100) } : null;
-    const task = coordinated ? runTeam({
+    const task = coordinated && useCodexEngine ? codexTeam() : coordinated ? runTeam({
       waiting, root, model: model.id, workerModel: crew?.worker.id ?? model.id, spare, limits: provider.limitsOf(), resume: resume?.jobs, profile, profiles, history, display,
       slot, record: (attemptProfile, attemptModel, outcome) => attempted(attemptModel, attemptProfile, outcome),
       stopped: isStopped,
@@ -1080,7 +1151,7 @@ function Shell() {
         if (!provider.local && result !== "cancelled") trace("model", typeof result === "object" ? "limit" : String(result), model.name);
       }
       if (result === "ok") {
-        suggestAfter = !useCodexEngine && hints && !isStopped() && !repairing;
+        suggestAfter = hints && !isStopped() && !repairing;
         if (!textSoFar) setLastAssistantText(sid, t("emptyResponse"));
       } else if (result === "interrupted") {
         setLastAssistantText(sid, [textSoFar, t("interruptedReply")].filter(Boolean).join("\n\n"));
@@ -1141,11 +1212,14 @@ function Shell() {
 
   // The catalog of a direct key has no prices. The providers' own pages say which models are free.
   const priced = provider.local ? provider.models : provider.models.map(m => ({ ...m, free: freeModel(m.provider + "/" + m.id) }));
-  const reviewer = provider.selected && reviewerFor(place(root) && provider.local ? priced.filter(m => freeModel(m.id)) : priced, provider.selected, provider.ratings.scores);
+  const reviewer = useCodexEngine && root ? { id: "codex", name: "Codex", value: "codex", provider: "openai", kind: "chat" as const, ready: 1 }
+    : provider.selected && reviewerFor(place(root) && provider.local ? priced.filter(m => freeModel(m.id)) : priced, provider.selected, provider.ratings.scores);
   const reviewReply = (at: number) => {
     const all = blocksBySession[activeSessionId] ?? [], reply = all[at], asked = all.slice(0, at).filter(b => b.type === "user").pop();
     if (reply?.type !== "assistant" || !reviewer) return;
-    send(t("reviewRequest"), reviewPrompt(asked?.type === "user" ? asked.text : "", reply), undefined, undefined, [], { ...here, reviewer });
+    const prompt = reviewPrompt(asked?.type === "user" ? asked.text : "", reply);
+    send(t("reviewRequest"), useCodexEngine ? prompt.replace("Another model did the work below.", "A previous session did the work below.") : prompt,
+      undefined, undefined, [], { ...here, reviewer });
   };
   // The same message again, with everything that came with it.
   const retryReply = async (at: number) => {
@@ -1182,7 +1256,7 @@ function Shell() {
     // One place stays free, so a task never keeps the user from writing.
     const places = LEAD_SLOTS - (slot === undefined ? 0 : 1);
     if (starting.current || updates.installing || !readyEngine ||
-        (provider.local && leadSlots.current.size >= places) || task.runs.some(run => run.sid && workingRef.current.has(run.sid))) return t("taskBusy");
+        (!useCodexEngine && provider.local && leadSlots.current.size >= places) || task.runs.some(run => run.sid && workingRef.current.has(run.sid))) return t("taskBusy");
     const project = projects.find(p => p.id === task.projectId);
     if (!project) return t("taskNoProject");
     const { root } = project;
@@ -1215,7 +1289,7 @@ function Shell() {
       }
       postponed.current.delete(task.id);
       setProjects(ps => ps.map(p => p.id === task.projectId ? { ...p, sessions: [...p.sessions, { id: sid, title: task.title, letter: "T",
-        ...(access !== "prompt" && { permission: { scope: JSON.stringify([root, provider.local]), mode: access } }) }] } : p));
+        ...(access !== "prompt" && { permission: { scope: JSON.stringify([root, useCodexEngine ? "codex" : provider.local]), mode: access } }) }] } : p));
       record({ sid });
     } finally { starting.current = false; }
   };
@@ -1634,7 +1708,7 @@ function Shell() {
                   onBranch={activeProject ? branchChat : undefined}
                   onNotes={connected ? () => { send(t("notesRequest")); } : undefined}
                   onCheckSetup={connected && activeProject && !activeProject.check ? () => setCheckFor(activeProject.id) : undefined}
-                  onReview={connected && !useCodexEngine ? reviewReply : undefined} reviewer={useCodexEngine ? undefined : reviewer?.name}
+                  onReview={connected ? reviewReply : undefined} reviewer={reviewer?.name}
                   onFix={connected && !useCodexEngine ? fixFound : undefined}
                   onRetry={readyEngine ? retryReply : undefined}
                   onConnect={readyEngine || connectionStage ? undefined : () => setSettingsPage(useCodexEngine ? "general" : "providers")}

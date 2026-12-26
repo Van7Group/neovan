@@ -23,7 +23,7 @@ import { APP_VERSION, isTauri, type UpdateCheck } from "../../app/updates";
 import { copyText } from "../../app/copyText";
 import { report } from "../../app/diagnostics";
 import type { Provider } from "../../app/useProvider";
-import { codexLabels, codexPathLabel, type useCodex } from "../../app/codex";
+import { codexLabels, codexPathLabel, codexProfileWords, type CodexWindow, type useCodex } from "../../app/codex";
 import { McpPage } from "./McpPage";
 import { SkillsPage } from "./SkillsPage";
 import { TasksPage, type TasksPageProps } from "./TasksPage";
@@ -75,6 +75,63 @@ function Autostart() {
       <Toggle label={t("autostart")} on={!!on} onClick={change} />
     </Row>
     {failed && <p className="set-note" role="alert">{t("autostartFailed")}</p>}
+  </>;
+}
+
+function CodexProfiles({ codex, locked }: { codex: ReturnType<typeof useCodex>; locked: boolean }) {
+  const { t, lang } = useLang();
+  const w = codexProfileWords(lang);
+  const [name, setName] = useState("");
+  const [creating, setCreating] = useState(false);
+  const login = codex.loginState;
+  const busy = login?.status === "starting" || login?.status === "pending";
+  const create = async () => {
+    if (creating || !name.trim()) return;
+    setCreating(true);
+    try { if (await codex.createProfile(name)) setName(""); } finally { setCreating(false); }
+  };
+  const windowRow = (label: string, value: CodexWindow | null | undefined) => value && <Row name={label}
+    desc={value.resetsAt && Number.isFinite(value.resetsAt) ? w.reset + " " + new Date(value.resetsAt * 1000).toLocaleString(lang) : undefined}>
+    <span className="kbd">{Math.round(value.usedPercent)}%</span>
+  </Row>;
+  return <>
+    <Row name={codexLabels(lang)[1]}>
+      <div className="source-switch">{codex.profiles.length ? <select className="set-select" aria-label={codexLabels(lang)[1]}
+        disabled={locked || busy} value={codex.profile} onChange={e => codex.setProfile(e.target.value)}>
+        {codex.profiles.map(p => <option key={p.id} value={p.id}>{p.name}{codex.limits[p.id] > Date.now()
+          ? " (" + w.reset + " " + new Date(codex.limits[p.id]).toLocaleString(lang) + ")" : ""}</option>)}
+      </select> : <span className="set-note">{codexLabels(lang)[2]}</span>}
+        <button type="button" disabled={locked || busy} onClick={codex.refreshProfiles}>{t("refresh")}</button>
+      </div>
+    </Row>
+    <Row name={w.newProfile}>
+      <form className="source-switch" onSubmit={e => { e.preventDefault(); void create(); }}>
+        <input className="set-select" aria-label={w.name} placeholder={w.name} maxLength={40} value={name}
+          disabled={locked || busy || creating} onChange={e => setName(e.target.value)} />
+        <button type="submit" disabled={locked || busy || creating || !name.trim()}>{w.create}</button>
+      </form>
+    </Row>
+    {codex.profile && <Row name={w.account} desc={codex.accountLoading ? t("checking") : codex.account ? codex.account.signedIn ? w.signedIn : w.signedOut : undefined}>
+      <div className="source-switch">
+        <button type="button" disabled={locked || busy || codex.accountLoading} onClick={() => void codex.refreshAccount()}>{t("refresh")}</button>
+        {/^nv\d+$/.test(codex.profile) && <button type="button" disabled={locked || busy} onClick={() => void codex.startLogin()}>{w.signIn}</button>}
+      </div>
+    </Row>}
+    {windowRow(w.primary, codex.account?.primary)}
+    {windowRow(w.secondary, codex.account?.secondary)}
+    {login && <div className="set-note" role="status">
+      {busy ? <>
+        <p>{w.waiting}</p>
+        {login.verificationUrl && <p><a href={login.verificationUrl} target="_blank" rel="noopener noreferrer">{w.open}</a></p>}
+        {login.userCode && <p>{w.code} <code>{login.userCode}</code></p>}
+        <button type="button" onClick={() => void codex.cancelLogin()}>{w.cancel}</button>
+      </> : <p>{login.status === "completed" ? w.complete : login.status === "cancelled" ? w.cancelled : w.failed}</p>}
+    </div>}
+    {codex.profileProblem && <p className="set-note" role="alert">{codex.profileProblem === "create" ? w.createFailed : codex.profileProblem === "account" ? w.accountFailed : w.loginFailed}</p>}
+    <Row name={w.rotation} desc={w.rotationHelp}>
+      <button type="button" className={`switch${codex.rotation ? " on" : ""}`} aria-label={w.rotation}
+        aria-pressed={codex.rotation} disabled={locked || busy} onClick={() => codex.setRotation(!codex.rotation)} />
+    </Row>
   </>;
 }
 
@@ -277,19 +334,12 @@ export default function SettingsDialog({
                   <div className="set-group">
                     {isTauri() && <>
                       <Row name={codexLabels(lang)[0]}>
-                        <select className="set-select" aria-label={codexLabels(lang)[0]} disabled={engineLocked}
+                        <select className="set-select" aria-label={codexLabels(lang)[0]} disabled={engineLocked || codex.loginState?.status === "starting" || codex.loginState?.status === "pending"}
                           value={codex.engine} onChange={e => codex.setEngine(e.target.value as "opencode" | "codex")}>
                           <option value="opencode">OpenCode</option><option value="codex">Codex</option>
                         </select>
                       </Row>
-                      {codex.engine === "codex" && <Row name={codexLabels(lang)[1]}>
-                        <div className="source-switch">{codex.profiles.length ? <select className="set-select" aria-label={codexLabels(lang)[1]}
-                          disabled={engineLocked} value={codex.profile} onChange={e => codex.setProfile(e.target.value)}>
-                          {codex.profiles.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-                        </select> : <span className="set-note">{codexLabels(lang)[2]}</span>}
-                          <button type="button" disabled={engineLocked} onClick={codex.refreshProfiles}>{t("refresh")}</button>
-                        </div>
-                      </Row>}
+                      {codex.engine === "codex" && <CodexProfiles codex={codex} locked={engineLocked} />}
                       {codex.engine === "codex" && <Row name={codexPathLabel(lang)}>
                         <input className="set-select" aria-label={codexPathLabel(lang)} value={codex.cliPath}
                           disabled={engineLocked} placeholder="C:\\...\\codex.exe" onChange={e => codex.setCliPath(e.target.value)} />

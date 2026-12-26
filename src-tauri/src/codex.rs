@@ -12,10 +12,12 @@ use std::{
     sync::{mpsc, Arc, Mutex},
     time::{Duration, Instant},
 };
+use tauri::Emitter;
 
 #[derive(Default)]
 pub struct Runs {
     active: Arc<Mutex<HashMap<String, mpsc::Sender<Message>>>>,
+    logins: Arc<Mutex<HashMap<String, mpsc::Sender<Message>>>>,
 }
 
 enum Message {
@@ -32,6 +34,14 @@ pub struct Profile {
 }
 
 fn profile_path(id: &str) -> Option<PathBuf> {
+    if let Some(n) = id.strip_prefix("nv") {
+        let number: u16 = n.parse().ok()?;
+        if number == 0 || number.to_string() != n { return None; }
+        let base = PathBuf::from(env::var_os("LOCALAPPDATA")?)
+            .join("group.van7.neovan/codex-profiles").join(id);
+        let home = base.join("home");
+        return (base.join("profile.name").is_file() && home.is_dir()).then_some(home);
+    }
     if id == "default" {
         let path = PathBuf::from(env::var_os("USERPROFILE")?).join(".codex");
         return path.is_dir().then_some(path);
@@ -51,18 +61,54 @@ pub fn codex_profiles() -> Vec<Profile> {
         profiles.push(Profile { id: "default".into(), name: "Codex".into() });
     }
     if let Some(local) = env::var_os("LOCALAPPDATA") {
-        if let Ok(entries) = fs::read_dir(PathBuf::from(local).join("Codex-profiles")) {
+        let local = PathBuf::from(local);
+        if let Ok(entries) = fs::read_dir(local.join("Codex-profiles")) {
             for entry in entries.flatten() {
                 let id = entry.file_name().to_string_lossy().into_owned();
-                if profile_path(&id).is_some() {
+                if id.starts_with("acc") && profile_path(&id).is_some() {
                     let number = id.trim_start_matches("acc");
                     profiles.push(Profile { name: format!("Codex {number}"), id });
+                }
+            }
+        }
+        if let Ok(entries) = fs::read_dir(local.join("group.van7.neovan/codex-profiles")) {
+            for entry in entries.flatten() {
+                let id = entry.file_name().to_string_lossy().into_owned();
+                if id.starts_with("nv") && profile_path(&id).is_some() {
+                    if let Ok(name) = fs::read_to_string(entry.path().join("profile.name")) {
+                        profiles.push(Profile { id, name });
+                    }
                 }
             }
         }
     }
     profiles.sort_by(|a, b| a.id.cmp(&b.id));
     profiles
+}
+
+#[tauri::command]
+pub fn codex_profile_create(name: String) -> Result<Profile, String> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 40 || name.chars().any(char::is_control) {
+        return Err("Invalid profile name".into());
+    }
+    let base = PathBuf::from(env::var_os("LOCALAPPDATA").ok_or("Local storage unavailable")?)
+        .join("group.van7.neovan/codex-profiles");
+    fs::create_dir_all(&base).map_err(|_| "Cannot create profile directory")?;
+    for n in 1..=u16::MAX {
+        let id = format!("nv{n}");
+        let dir = base.join(&id);
+        match fs::create_dir(&dir) {
+            Ok(()) => {
+                fs::create_dir(dir.join("home")).map_err(|_| "Cannot create profile home")?;
+                fs::write(dir.join("profile.name"), name).map_err(|_| "Cannot save profile name")?;
+                return Ok(Profile { id, name: name.into() });
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return Err("Cannot create profile directory".into()),
+        }
+    }
+    Err("Profile limit reached".into())
 }
 
 #[derive(Deserialize)]
@@ -124,7 +170,7 @@ pub async fn codex_answer(
     let home = profile_path(&request.profile).ok_or("Codex profile not found")?;
     let root = dunce::canonicalize(Path::new(&request.root)).map_err(|_| "Project folder not found")?;
     if !root.is_dir() { return Err("Project folder not found".into()); }
-    if !matches!(request.mode.as_str(), "prompt" | "edits" | "autoaccept") {
+    if !matches!(request.mode.as_str(), "prompt" | "edits" | "autoaccept" | "inspect") {
         return Err("Invalid permission mode".into());
     }
     if !valid_images(&request.images) { return Err("Invalid or oversized images".into()); }
@@ -140,6 +186,7 @@ pub async fn codex_answer(
         let _registration = registration;
         let result = run(request, home, root, tx, rx, &on_event);
         if let Err(ref message) = result {
+            if message == "Codex usage limit reached" { return result; }
             let _ = on_event.send(json!({"type":"error", "message":message}));
         }
         result
@@ -192,8 +239,142 @@ fn send(input: &mut impl Write, message: Value) -> Result<(), String> {
     input.write_all(b"\n").and_then(|_| input.flush()).map_err(|_| "Cannot write to Codex".into())
 }
 
+// Only protocol results are returned. Account payloads and CLI output never
+// reach the UI in their original form.
+fn response(input: &mut impl Write, rx: &mpsc::Receiver<Message>, id: u64, timeout: Duration)
+    -> Result<Value, String> {
+    let end = Instant::now() + timeout;
+    loop {
+        let remaining = end.saturating_duration_since(Instant::now());
+        if remaining.is_zero() { return Err("Codex request timed out".into()); }
+        match rx.recv_timeout(remaining.min(Duration::from_millis(200))) {
+            Ok(Message::Wire(wire)) if wire["id"].as_u64() == Some(id) && wire.get("method").is_none() => {
+                return wire.get("result").cloned().ok_or_else(|| "Codex request failed".into());
+            }
+            Ok(Message::Wire(wire)) if wire.get("id").is_some() && wire.get("method").is_some() => {
+                send(input, json!({"id":wire["id"],"error":{"code":-32601,"message":"Unsupported request"}}))?;
+            }
+            Ok(Message::Stop) => return Err("Codex request cancelled".into()),
+            Ok(Message::Closed) | Err(mpsc::RecvTimeoutError::Disconnected) => return Err("Codex connection closed".into()),
+            _ => {}
+        }
+    }
+}
+
+fn initialized(input: &mut impl Write, rx: &mpsc::Receiver<Message>) -> Result<(), String> {
+    response(input, rx, 1, Duration::from_secs(60))?;
+    send(input, json!({"method":"initialized"}))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoginInfo {
+    verification_url: String,
+    user_code: String,
+}
+
+#[tauri::command]
+pub async fn codex_login_start(app: tauri::AppHandle, state: tauri::State<'_, Runs>, profile: String,
+                               cli_path: Option<String>) -> Result<LoginInfo, String> {
+    // Never write to a profile managed by another application.
+    if !profile.starts_with("nv") { return Err("Create a NeoVan profile to sign in".into()); }
+    let home = profile_path(&profile).ok_or("Codex profile not found")?;
+    let (tx, rx) = mpsc::channel();
+    let logins = state.logins.clone();
+    {
+        let mut active = logins.lock().map_err(|_| "Codex state unavailable")?;
+        if active.contains_key(&profile) { return Err("Sign-in already active".into()); }
+        active.insert(profile.clone(), tx.clone());
+    }
+    let registration = Registration { active: logins, id: profile.clone() };
+    let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+    tauri::async_runtime::spawn_blocking(move || {
+        let _registration = registration;
+        let mut ready = Some(ready_tx);
+        let result = (|| -> Result<(), String> {
+            let (_process, mut input) = server(home, cli_path.as_deref(), None, false, true, tx)?;
+            initialized(&mut input, &rx)?;
+            send(&mut input, json!({"id":2,"method":"account/login/start","params":{"type":"chatgptDeviceCode"}}))?;
+            let login = response(&mut input, &rx, 2, Duration::from_secs(60))
+                .map_err(|_| "Device login failed. Check the CLI version and sign-in availability.")?;
+            if login["type"] != "chatgptDeviceCode" { return Err("Device login is unavailable".into()); }
+            let login_id = login["loginId"].as_str().ok_or("Invalid Codex login response")?.to_string();
+            let url = login["verificationUrl"].as_str().ok_or("Invalid Codex login response")?;
+            let code = login["userCode"].as_str().ok_or("Invalid Codex login response")?;
+            // The UI may open only official HTTPS verification pages.
+            let parsed: tauri::Url = url.parse().map_err(|_| "Invalid verification URL")?;
+            if parsed.scheme() != "https" || !matches!(parsed.host_str(), Some("auth.openai.com" | "openai.com")) {
+                return Err("Invalid verification URL".into());
+            }
+            if let Some(sender) = ready.take() {
+                let _ = sender.send(Ok(LoginInfo { verification_url: url.into(), user_code: code.into() }));
+            }
+            loop {
+                match rx.recv() {
+                    Ok(Message::Stop) => {
+                        let _ = send(&mut input, json!({"id":3,"method":"account/login/cancel","params":{"loginId":login_id}}));
+                        let _ = response(&mut input, &rx, 3, Duration::from_secs(3));
+                        let _ = app.emit("codex-login", json!({"profile":profile,"status":"cancelled"}));
+                        return Ok(());
+                    }
+                    Ok(Message::Wire(wire)) if wire["method"] == "account/login/completed" => {
+                        let params = &wire["params"];
+                        if params["loginId"].as_str().is_some_and(|id| id != login_id) { continue; }
+                        let status = if params["success"] == true { "completed" } else { "failed" };
+                        let _ = app.emit("codex-login", json!({"profile":profile,"status":status}));
+                        return Ok(());
+                    }
+                    Ok(Message::Closed) | Err(_) => return Err("Codex connection closed".into()),
+                    _ => {}
+                }
+            }
+        })();
+        if let Err(message) = result {
+            if let Some(sender) = ready.take() { let _ = sender.send(Err(message)); }
+            else { let _ = app.emit("codex-login", json!({"profile":profile,"status":"failed"})); }
+        }
+    });
+    tauri::async_runtime::spawn_blocking(move || ready_rx.recv_timeout(Duration::from_secs(130))
+        .map_err(|_| "Codex sign-in timed out".to_string())?).await.map_err(|_| "Codex sign-in failed".to_string())?
+}
+
+#[tauri::command]
+pub fn codex_login_cancel(state: tauri::State<'_, Runs>, profile: String) -> bool {
+    state.logins.lock().ok().and_then(|runs| runs.get(&profile).cloned())
+        .is_some_and(|tx| tx.send(Message::Stop).is_ok())
+}
+
+fn account_summary(account: &Value, limits: &Value) -> Value {
+    let window = |key: &str| -> Value {
+        let value = &limits["rateLimits"][key];
+        if value.is_null() { return Value::Null; }
+        json!({"usedPercent":value["usedPercent"],"windowDurationMins":value["windowDurationMins"],"resetsAt":value["resetsAt"]})
+    };
+    json!({"signedIn":!account["account"].is_null(),"ordinaryUsageAllowed":limits["ordinaryUsageAllowed"],
+        "primary":window("primary"),"secondary":window("secondary")})
+}
+
+#[tauri::command]
+pub async fn codex_account(profile: String, cli_path: Option<String>) -> Result<Value, String> {
+    let home = profile_path(&profile).ok_or("Codex profile not found")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let (tx, rx) = mpsc::channel();
+        let (_process, mut input) = server(home, cli_path.as_deref(), None, false, profile.starts_with("nv"), tx)?;
+        initialized(&mut input, &rx)?;
+        send(&mut input, json!({"id":2,"method":"account/read","params":{"refreshToken":false}}))?;
+        let account = response(&mut input, &rx, 2, Duration::from_secs(30))?;
+        let mut limits = Value::Null;
+        if !account["account"].is_null() {
+            send(&mut input, json!({"id":3,"method":"account/rateLimits/read","params":null}))?;
+            limits = response(&mut input, &rx, 3, Duration::from_secs(20)).unwrap_or(Value::Null);
+        }
+        Ok(account_summary(&account, &limits))
+    }).await.map_err(|_| "Codex account check failed".to_string())?
+}
+
 fn policy(mode: &str) -> (Value, Value) {
     match mode {
+        "inspect" => (json!("never"), json!({"type":"readOnly","networkAccess":false})),
         "prompt" => (json!("on-request"), json!({"type":"readOnly","networkAccess":false})),
         "edits" => (json!("on-request"), json!({"type":"workspaceWrite","writableRoots":[],"networkAccess":false,
             "excludeTmpdirEnvVar":true,"excludeSlashTmp":true})),
@@ -201,13 +382,30 @@ fn policy(mode: &str) -> (Value, Value) {
     }
 }
 
-fn run(request: Request, home: PathBuf, root: PathBuf, tx: mpsc::Sender<Message>,
-       rx: mpsc::Receiver<Message>, events: &tauri::ipc::Channel<Value>) -> Result<(), String> {
-    let exe = executable(request.cli_path.as_deref()).ok_or("Codex CLI not found. Select codex.exe in settings.")?;
+fn limit_reason(error: &Value) -> Option<&str> {
+    let reason = error["codexErrorInfo"].as_str()?;
+    matches!(reason, "rateLimitExceeded" | "usageLimitExceeded" | "sessionBudgetExceeded" |
+        "apiKeySpendLimitExceeded" | "projectSpendLimitExceeded" | "organizationSpendLimitExceeded" |
+        "gatewaySpendLimitExceeded").then_some(reason)
+}
+
+fn server(home: PathBuf, cli: Option<&str>, root: Option<&Path>, inspect: bool, managed: bool, tx: mpsc::Sender<Message>)
+    -> Result<(Process, std::process::ChildStdin), String> {
+    let exe = executable(cli).ok_or("Codex CLI not found. Select codex.exe in settings.")?;
     let mut command = Command::new(exe);
-    command.args(["app-server", "--stdio"]).current_dir(&root)
+    command.args(["app-server", "--stdio"])
         .env("CODEX_HOME", home).env_remove("OPENAI_API_KEY").env_remove("CODEX_API_KEY")
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    if inspect {
+        command.args(["--disable", "hooks", "--disable", "plugins", "--disable", "remote_plugin",
+            "--disable", "multi_agent", "--disable", "multi_agent_v2"]);
+    }
+    if managed {
+        // Keep each managed login in its own CODEX_HOME even when a global
+        // configuration prefers an OS credential store.
+        command.args(["-c", "cli_auth_credentials_store=\"file\""]);
+    }
+    if let Some(root) = root { command.current_dir(root); }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -227,9 +425,16 @@ fn run(request: Request, home: PathBuf, root: PathBuf, tx: mpsc::Sender<Message>
     });
     send(&mut input, json!({"id":1,"method":"initialize","params":{"clientInfo":{
         "name":"neovan","title":"NeoVan","version":env!("CARGO_PKG_VERSION")},"capabilities":null}}))?;
+    Ok((process, input))
+}
+
+fn run(request: Request, home: PathBuf, root: PathBuf, tx: mpsc::Sender<Message>,
+       rx: mpsc::Receiver<Message>, events: &tauri::ipc::Channel<Value>) -> Result<(), String> {
+    let (_process, mut input) = server(home, request.cli_path.as_deref(), Some(&root),
+        request.mode == "inspect", request.profile.starts_with("nv"), tx)?;
     let (approval, sandbox_policy) = policy(&request.mode);
     let sandbox = match request.mode.as_str() {
-        "prompt" => "read-only", "edits" => "workspace-write", _ => "danger-full-access",
+        "prompt" | "inspect" => "read-only", "edits" => "workspace-write", _ => "danger-full-access",
     };
     let mut stage = 1;
     let mut deadline = Instant::now() + Duration::from_secs(90);
@@ -238,6 +443,8 @@ fn run(request: Request, home: PathBuf, root: PathBuf, tx: mpsc::Sender<Message>
     let mut streamed: HashSet<String> = HashSet::new();
     let mut sequence = 0u64;
     let mut thread_id = String::new();
+    let mut partial = false;
+    let mut resets_at = Value::Null;
     loop {
         let message = match rx.recv_timeout(Duration::from_millis(200)) {
             Ok(message) => message,
@@ -252,7 +459,9 @@ fn run(request: Request, home: PathBuf, root: PathBuf, tx: mpsc::Sender<Message>
                 let _ = events.send(json!({"type":"done","status":"interrupted"}));
                 return Ok(());
             }
-            Message::Closed => return Err("Codex exited before the turn completed. Check the profile and CLI.".into()),
+            Message::Closed => return Err(if request.mode == "inspect" {
+                "Codex inspection could not start. Check that the CLI supports inspection flags."
+            } else { "Codex exited before the turn completed. Check the profile and CLI." }.into()),
             Message::Decision(id, allow) => {
                 if let Some(wire_id) = pending.remove(&id) {
                     send(&mut input, json!({"id":wire_id,"result":{"decision":if allow {"accept"} else {"decline"}}}))?;
@@ -261,6 +470,11 @@ fn run(request: Request, home: PathBuf, root: PathBuf, tx: mpsc::Sender<Message>
             Message::Wire(wire) => {
                 if let Some(id) = wire.get("id") {
                     if let Some(method) = wire.get("method").and_then(Value::as_str) {
+                        if request.mode == "inspect" {
+                            send(&mut input, json!({"id":id,"error":{"code":-32601,"message":"Requests disabled in inspection mode"}}))?;
+                            continue;
+                        }
+                        partial = true;
                         let (kind, description) = match method {
                             "item/commandExecution/requestApproval" => ("run", wire["params"]["command"].as_str()
                                 .or_else(|| wire["params"]["reason"].as_str()).unwrap_or("Run command").to_string()),
@@ -320,7 +534,18 @@ fn run(request: Request, home: PathBuf, root: PathBuf, tx: mpsc::Sender<Message>
                 let params = &wire["params"];
                 if params["threadId"].as_str().is_some_and(|id| id != thread_id) { continue; }
                 match method {
+                    "account/rateLimits/updated" => {
+                        // A secondary window can be the one that exhausted usage.
+                        // Use only reported exhausted windows, and wait for all of them.
+                        resets_at = ["primary", "secondary"].iter()
+                            .filter_map(|key| {
+                                let window = &params["rateLimits"][*key];
+                                (window["usedPercent"].as_f64()? >= 100.0)
+                                    .then(|| window["resetsAt"].as_i64()).flatten()
+                            }).max().map_or(Value::Null, Value::from);
+                    }
                     "item/agentMessage/delta" => {
+                        partial = true;
                         if let Some(id) = params["itemId"].as_str() { streamed.insert(id.to_string()); }
                         if let Some(delta) = params["delta"].as_str() {
                             events.send(json!({"type":"delta","text":delta})).map_err(|_| "NeoVan connection closed")?;
@@ -328,6 +553,7 @@ fn run(request: Request, home: PathBuf, root: PathBuf, tx: mpsc::Sender<Message>
                     }
                     "item/started" => {
                         if let Some(item) = params.get("item") {
+                            if item["type"] != "userMessage" { partial = true; }
                             if let Some(id) = item["id"].as_str() {
                                 if item["type"] == "fileChange" {
                                     let paths: Vec<_> = item["changes"].as_array().into_iter().flatten()
@@ -339,6 +565,7 @@ fn run(request: Request, home: PathBuf, root: PathBuf, tx: mpsc::Sender<Message>
                     }
                     "item/completed" => {
                         let item = &params["item"];
+                        if item["type"] != "userMessage" { partial = true; }
                         if item["type"] == "agentMessage" && !item["id"].as_str().is_some_and(|id| streamed.contains(id)) {
                             if let Some(text) = item["text"].as_str() {
                                 events.send(json!({"type":"delta","text":text})).map_err(|_| "NeoVan connection closed")?;
@@ -357,7 +584,14 @@ fn run(request: Request, home: PathBuf, root: PathBuf, tx: mpsc::Sender<Message>
                     }
                     "turn/completed" => {
                         let status = params["turn"]["status"].as_str().unwrap_or("failed");
-                        if status == "failed" { return Err("Codex turn failed. Check the selected profile and its limits.".into()); }
+                        if status == "failed" {
+                            if let Some(reason) = limit_reason(&params["turn"]["error"]) {
+                                events.send(json!({"type":"limit","reason":reason,"partial":partial,"resetsAt":resets_at}))
+                                    .map_err(|_| "NeoVan connection closed")?;
+                                return Err("Codex usage limit reached".into());
+                            }
+                            return Err("Codex turn failed. Check the selected profile and its limits.".into());
+                        }
                         events.send(json!({"type":"done","status":status})).map_err(|_| "NeoVan connection closed")?;
                         return Ok(());
                     }
@@ -380,6 +614,8 @@ mod tests {
     }
     #[test]
     fn permission_modes_are_explicit() {
+        assert_eq!(policy("inspect").0, "never");
+        assert_eq!(policy("inspect").1["type"], "readOnly");
         assert_eq!(policy("prompt").1["type"], "readOnly");
         assert_eq!(policy("edits").1["type"], "workspaceWrite");
         assert_eq!(policy("autoaccept").1["type"], "dangerFullAccess");
@@ -390,5 +626,16 @@ mod tests {
         assert!(!valid_images(&["https://example.com/image.png".into()]));
         assert!(!valid_images(&["data:image/svg+xml;base64,YWJj".into()]));
         assert!(!valid_images(&vec!["data:image/png;base64,YWJj".into(); 9]));
+    }
+    #[test]
+    fn quota_and_account_results_do_not_expose_account_details() {
+        assert_eq!(limit_reason(&json!({"codexErrorInfo":"usageLimitExceeded"})), Some("usageLimitExceeded"));
+        assert_eq!(limit_reason(&json!({"codexErrorInfo":"unauthorized"})), None);
+        let summary = account_summary(&json!({"account":{"type":"chatgpt","email":"private"}}),
+            &json!({"ordinaryUsageAllowed":true,"rateLimits":{"primary":{"usedPercent":35,"resetsAt":123}}}));
+        assert_eq!(summary["signedIn"], true);
+        assert_eq!(summary["primary"]["usedPercent"], 35);
+        assert!(summary.get("account").is_none());
+        assert!(summary.get("email").is_none());
     }
 }
