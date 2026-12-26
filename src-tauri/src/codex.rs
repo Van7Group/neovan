@@ -4,7 +4,7 @@ use crate::job::Tree;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     env, fs,
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
@@ -82,8 +82,14 @@ pub fn codex_profiles() -> Vec<Profile> {
             }
         }
     }
-    profiles.sort_by(|a, b| a.id.cmp(&b.id));
+    profiles.sort_by_key(|p| order(&p.id));
     profiles
+}
+
+// Profile 10 comes after profile 2.
+fn order(id: &str) -> (String, u32) {
+    let name = id.trim_end_matches(|c: char| c.is_ascii_digit());
+    (name.into(), id[name.len()..].parse().unwrap_or(0))
 }
 
 #[tauri::command]
@@ -119,6 +125,9 @@ pub struct Request {
     root: String,
     thread_id: Option<String>,
     prompt: String,
+    // The whole conversation, for a thread that is no longer on the disk.
+    #[serde(default)]
+    fresh_prompt: String,
     mode: String,
     cli_path: Option<String>,
     #[serde(default)]
@@ -145,6 +154,14 @@ pub fn codex_stop(state: tauri::State<'_, Runs>, id: String) -> bool {
         .is_some_and(|tx| tx.send(Message::Stop).is_ok())
 }
 
+// A window that has just loaded shows no turn of Codex. One left from before the reload would work unseen.
+#[tauri::command]
+pub fn codex_reset(state: tauri::State<'_, Runs>) {
+    for runs in [&state.active, &state.logins] {
+        if let Ok(runs) = runs.lock() { for tx in runs.values() { let _ = tx.send(Message::Stop); } }
+    }
+}
+
 #[tauri::command]
 pub fn codex_respond(state: tauri::State<'_, Runs>, id: String, allow: bool) -> bool {
     let Some((run, _)) = id.rsplit_once(':') else { return false };
@@ -162,35 +179,44 @@ impl Drop for Registration {
     }
 }
 
+// Errors are short codes. The window has the words for them in every language.
 #[tauri::command]
 pub async fn codex_answer(
     state: tauri::State<'_, Runs>, request: Request, on_event: tauri::ipc::Channel<Value>,
 ) -> Result<(), String> {
-    if !valid_run_id(&request.run_id) { return Err("Invalid run identifier".into()); }
-    let home = profile_path(&request.profile).ok_or("Codex profile not found")?;
-    let root = dunce::canonicalize(Path::new(&request.root)).map_err(|_| "Project folder not found")?;
-    if !root.is_dir() { return Err("Project folder not found".into()); }
-    if !matches!(request.mode.as_str(), "prompt" | "edits" | "autoaccept" | "inspect") {
-        return Err("Invalid permission mode".into());
+    let result = answer(&state, request, &on_event).await;
+    if let Err(ref code) = result {
+        if code != LIMIT { let _ = on_event.send(json!({"type":"error", "code":code})); }
     }
-    if !valid_images(&request.images) { return Err("Invalid or oversized images".into()); }
+    // Events can arrive after the command itself has returned. The window waits for this last one.
+    let _ = on_event.send(json!({"type":"end"}));
+    result
+}
+
+const LIMIT: &str = "limit";
+
+async fn answer(state: &Runs, request: Request, on_event: &tauri::ipc::Channel<Value>) -> Result<(), String> {
+    if !valid_run_id(&request.run_id) { return Err("start".into()); }
+    let home = profile_path(&request.profile).ok_or("profile")?;
+    let root = dunce::canonicalize(Path::new(&request.root)).map_err(|_| "folder")?;
+    if !root.is_dir() { return Err("folder".into()); }
+    if !matches!(request.mode.as_str(), "prompt" | "edits" | "autoaccept" | "inspect") {
+        return Err("start".into());
+    }
+    if !valid_images(&request.images) { return Err("images".into()); }
     let (tx, rx) = mpsc::channel();
     let active = state.active.clone();
     {
-        let mut runs = active.lock().map_err(|_| "Codex state unavailable")?;
-        if runs.contains_key(&request.run_id) { return Err("Codex run already active".into()); }
+        let mut runs = active.lock().map_err(|_| "start")?;
+        if runs.contains_key(&request.run_id) { return Err("start".into()); }
         runs.insert(request.run_id.clone(), tx.clone());
     }
     let registration = Registration { active, id: request.run_id.clone() };
+    let events = on_event.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _registration = registration;
-        let result = run(request, home, root, tx, rx, &on_event);
-        if let Err(ref message) = result {
-            if message == "Codex usage limit reached" { return result; }
-            let _ = on_event.send(json!({"type":"error", "message":message}));
-        }
-        result
-    }).await.map_err(|_| "Codex task failed".to_string())?
+        run(request, home, root, tx, rx, &events)
+    }).await.map_err(|_| "closed".to_string())?
 }
 
 // Keep the child and its descendants contained even if a protocol error occurs.
@@ -199,10 +225,25 @@ impl Drop for Process {
     fn drop(&mut self) { self.0.kill(); let _ = self.0.wait(); }
 }
 
+// npm puts a script on the PATH. The program itself lies inside the package.
+#[cfg(windows)]
+fn npm(dir: &Path) -> Option<PathBuf> {
+    let (platform, triple) = if cfg!(target_arch = "aarch64") { ("codex-win32-arm64", "aarch64-pc-windows-msvc") }
+        else { ("codex-win32-x64", "x86_64-pc-windows-msvc") };
+    let scope = dir.join("node_modules/@openai");
+    [scope.join("codex/node_modules/@openai").join(platform), scope.join(platform), scope.join("codex")].iter()
+        .flat_map(|package| ["bin", "codex"].map(|folder| package.join("vendor").join(triple).join(folder).join("codex.exe")))
+        .find(|exe| exe.is_file())
+}
+
 fn executable(explicit: Option<&str>) -> Option<PathBuf> {
     let name = if cfg!(windows) { "codex.exe" } else { "codex" };
     if let Some(path) = explicit.filter(|s| !s.trim().is_empty()) {
         let path = Path::new(path);
+        #[cfg(windows)]
+        if path.is_absolute() && path.is_file() && path.file_name().is_some_and(|n| n.eq_ignore_ascii_case("codex.cmd")) {
+            return npm(path.parent()?);
+        }
         return (path.is_absolute() && path.is_file() &&
             path.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(name)))
             .then(|| path.to_owned());
@@ -212,6 +253,9 @@ fn executable(explicit: Option<&str>) -> Option<PathBuf> {
             .map(|p| p.join(name)).find(|p| p.is_file()) {
             return Some(exe);
         }
+        #[cfg(windows)]
+        if let Some(exe) = env::split_paths(&path).filter(|p| p.is_absolute() && p.join("codex.cmd").is_file())
+            .find_map(|p| npm(&p)) { return Some(exe); }
     }
     // The Store desktop app does not necessarily put its CLI on the user's
     // PATH. Ask Windows for the installed package location. No shell input
@@ -350,7 +394,8 @@ fn account_summary(account: &Value, limits: &Value) -> Value {
         if value.is_null() { return Value::Null; }
         json!({"usedPercent":value["usedPercent"],"windowDurationMins":value["windowDurationMins"],"resetsAt":value["resetsAt"]})
     };
-    json!({"signedIn":!account["account"].is_null(),"ordinaryUsageAllowed":limits["ordinaryUsageAllowed"],
+    // A provider with keys of its own needs no account of OpenAI.
+    json!({"signedIn":!account["account"].is_null() || account["requiresOpenaiAuth"] == false,"ordinaryUsageAllowed":limits["ordinaryUsageAllowed"],
         "primary":window("primary"),"secondary":window("secondary")})
 }
 
@@ -382,16 +427,88 @@ fn policy(mode: &str) -> (Value, Value) {
     }
 }
 
+// The name of an error, and the HTTP status where Codex knows one.
+fn error_info(error: &Value) -> (&str, Option<u64>) {
+    let info = &error["codexErrorInfo"];
+    match info.as_object().and_then(|o| o.iter().next()) {
+        Some((name, detail)) => (name, detail["httpStatusCode"].as_u64()),
+        None => (info.as_str().unwrap_or(""), None),
+    }
+}
+
 fn limit_reason(error: &Value) -> Option<&str> {
-    let reason = error["codexErrorInfo"].as_str()?;
+    let (reason, status) = error_info(error);
+    if status == Some(429) { return Some("rateLimitExceeded"); }
     matches!(reason, "rateLimitExceeded" | "usageLimitExceeded" | "sessionBudgetExceeded" |
         "apiKeySpendLimitExceeded" | "projectSpendLimitExceeded" | "organizationSpendLimitExceeded" |
         "gatewaySpendLimitExceeded").then_some(reason)
 }
 
+fn error_code(error: &Value) -> &'static str {
+    match error_info(error) {
+        ("unauthorized", _) | (_, Some(401 | 403)) => "signIn",
+        ("contextWindowExceeded", _) => "context",
+        ("serverOverloaded" | "internalServerError" | "policyCapacityUnavailable" | "flexUnavailable", _) | (_, Some(500..=599)) => "busy",
+        ("httpConnectionFailed" | "responseStreamConnectionFailed" | "responseStreamDisconnected" | "responseTooManyFailedAttempts", _) => "network",
+        ("modelNotFound", _) => "model",
+        ("cyberPolicy" | "bioPolicy" | "misalignmentPolicyViolation" | "tooManyDenials", _) => "policy",
+        ("sandboxError", _) => "sandbox",
+        _ => "turn",
+    }
+}
+
+// What the agent does right now, in the kinds the window knows.
+fn step(item: &Value) -> Option<(&'static str, String)> {
+    let text = |value: &Value| value.as_str().unwrap_or("").to_string();
+    match item["type"].as_str()? {
+        "commandExecution" => {
+            let actions: Vec<_> = item["commandActions"].as_array().into_iter().flatten().collect();
+            let all = |kinds: &[&str]| !actions.is_empty() && actions.iter().all(|a| a["type"].as_str().is_some_and(|t| kinds.contains(&t)));
+            let shown: Vec<_> = actions.iter().filter_map(|a| a["command"].as_str()).collect();
+            Some((if all(&["read"]) { "read" } else if all(&["read", "search", "listFiles"]) { "search" } else { "run" },
+                if shown.is_empty() { text(&item["command"]) } else { shown.join("; ") }))
+        }
+        "fileChange" => Some(("edit", paths(item).join(", "))),
+        "mcpToolCall" => Some(("use", format!("{} {}", text(&item["server"]), text(&item["tool"])))),
+        "webSearch" => Some(("web", text(&item["query"]))),
+        _ => None,
+    }
+}
+
+fn paths(item: &Value) -> Vec<&str> {
+    item["changes"].as_array().into_iter().flatten().filter_map(|change| change["path"].as_str()).collect()
+}
+
+// What stands where Codex is about to put a file. Its own report does not say that the file was there.
+// Null is no file. Nothing at all is returned for a file that undo could not bring back.
+fn replaced(change: &Value) -> Option<Value> {
+    let kind = &change["kind"];
+    let path = if kind["type"] == "add" { &change["path"] } else { &kind["move_path"] };
+    let path = Path::new(path.as_str()?);
+    match fs::metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Value::Null),
+        Ok(meta) if meta.is_file() && meta.len() <= 2 * 1024 * 1024 => fs::read_to_string(path).ok().map(Value::String),
+        _ => None,
+    }
+}
+
+// Settings of one thread. Servers of tools run outside the sandbox, so a turn that may only look has
+// none. Windows without a sandbox of Codex gives "read only" in place of the project, which would ask
+// about every edit: the sandbox that needs no administrator is used then.
+fn overrides(inspect: bool, servers: &Value, readiness: &Value) -> Value {
+    let mut config = serde_json::Map::new();
+    if inspect {
+        let off: serde_json::Map<_, _> = servers.as_object().into_iter().flatten()
+            .map(|(name, _)| (name.clone(), json!({"enabled":false}))).collect();
+        if !off.is_empty() { config.insert("mcp_servers".into(), Value::Object(off)); }
+    }
+    if readiness["status"] == "notConfigured" { config.insert("windows.sandbox".into(), json!("unelevated")); }
+    Value::Object(config)
+}
+
 fn server(home: PathBuf, cli: Option<&str>, root: Option<&Path>, inspect: bool, managed: bool, tx: mpsc::Sender<Message>)
     -> Result<(Process, std::process::ChildStdin), String> {
-    let exe = executable(cli).ok_or("Codex CLI not found. Select codex.exe in settings.")?;
+    let exe = executable(cli).ok_or("cli")?;
     let mut command = Command::new(exe);
     command.args(["app-server", "--stdio"])
         .env("CODEX_HOME", home).env_remove("OPENAI_API_KEY").env_remove("CODEX_API_KEY")
@@ -411,7 +528,7 @@ fn server(home: PathBuf, cli: Option<&str>, root: Option<&Path>, inspect: bool, 
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000);
     }
-    let mut process = Process(Tree::new(command.spawn().map_err(|_| "Cannot start Codex CLI")?));
+    let mut process = Process(Tree::new(command.spawn().map_err(|_| "cli")?));
     let mut input = process.0.stdin.take().ok_or("Codex stdin unavailable")?;
     let output = process.0.stdout.take().ok_or("Codex stdout unavailable")?;
     std::thread::spawn(move || {
@@ -430,174 +547,175 @@ fn server(home: PathBuf, cli: Option<&str>, root: Option<&Path>, inspect: bool, 
 
 fn run(request: Request, home: PathBuf, root: PathBuf, tx: mpsc::Sender<Message>,
        rx: mpsc::Receiver<Message>, events: &tauri::ipc::Channel<Value>) -> Result<(), String> {
+    let inspect = request.mode == "inspect";
+    let emit = |event: Value| events.send(event).map_err(|_| "closed".to_string());
     let (_process, mut input) = server(home, request.cli_path.as_deref(), Some(&root),
-        request.mode == "inspect", request.profile.starts_with("nv"), tx)?;
+        inspect, request.profile.starts_with("nv"), tx)?;
     let (approval, sandbox_policy) = policy(&request.mode);
     let sandbox = match request.mode.as_str() {
         "prompt" | "inspect" => "read-only", "edits" => "workspace-write", _ => "danger-full-access",
     };
-    let mut stage = 1;
-    let mut deadline = Instant::now() + Duration::from_secs(90);
+    // An old CLI does not know the flags of a turn that may only look, and ends at once.
+    initialized(&mut input, &rx).map_err(|_| if inspect { "inspect" } else { "closed" })?;
+    let mut readiness = Value::Null;
+    if cfg!(windows) && matches!(request.mode.as_str(), "edits" | "inspect") {
+        send(&mut input, json!({"id":2,"method":"windowsSandbox/readiness"}))?;
+        readiness = response(&mut input, &rx, 2, Duration::from_secs(20)).unwrap_or(Value::Null);
+    }
+    let mut servers = Value::Null;
+    if inspect {
+        // Without this list the servers could not be turned off, so the turn does not start.
+        send(&mut input, json!({"id":3,"method":"config/read","params":{"includeLayers":false,"cwd":root}}))?;
+        servers = response(&mut input, &rx, 3, Duration::from_secs(20)).map_err(|_| "inspect")?["config"]["mcp_servers"].take();
+    }
+    let params = json!({"cwd":root,"approvalPolicy":approval,"sandbox":sandbox,"approvalsReviewer":"user",
+        "config":overrides(inspect, &servers, &readiness)});
+    let mut thread = None;
+    let mut prompt = &request.prompt;
+    if let Some(id) = &request.thread_id {
+        let mut params = params.clone();
+        params["threadId"] = json!(id);
+        send(&mut input, json!({"id":4,"method":"thread/resume","params":params}))?;
+        thread = response(&mut input, &rx, 4, Duration::from_secs(90)).ok();
+        // The thread is gone. A new one gets the whole conversation.
+        if thread.is_none() && !request.fresh_prompt.is_empty() { prompt = &request.fresh_prompt; }
+    }
+    let thread = match thread {
+        Some(thread) => thread,
+        None => {
+            send(&mut input, json!({"id":5,"method":"thread/start","params":params}))?;
+            response(&mut input, &rx, 5, Duration::from_secs(90)).map_err(|_| "thread")?
+        }
+    };
+    let thread_id = thread["thread"]["id"].as_str().ok_or("thread")?.to_string();
+    emit(json!({"type":"thread","threadId":thread_id}))?;
+    if request.mode == "edits" && thread["sandbox"]["type"] == "readOnly" { emit(json!({"type":"access"}))?; }
+    let mut content = vec![json!({"type":"text","text":prompt,"text_elements":[]})];
+    content.extend(request.images.iter().map(|image| json!({"type":"image","url":image})));
+    send(&mut input, json!({"id":6,"method":"turn/start","params":{"threadId":thread_id,"input":content,
+        "cwd":root,"approvalPolicy":approval,"approvalsReviewer":"user","sandboxPolicy":sandbox_policy}}))?;
+
+    let mut deadline = Some(Instant::now() + Duration::from_secs(90));
     let mut pending: HashMap<String, Value> = HashMap::new();
-    let mut descriptions: HashMap<String, String> = HashMap::new();
-    let mut streamed: HashSet<String> = HashSet::new();
+    let mut edits: HashMap<String, Value> = HashMap::new();
+    // How much of a message has been sent. Its end is compared with the whole text.
+    let mut streamed: HashMap<String, usize> = HashMap::new();
     let mut sequence = 0u64;
-    let mut thread_id = String::new();
+    // Something was written or done that a second try would repeat. Thinking is not.
     let mut partial = false;
-    let mut resets_at = Value::Null;
+    let mut windows = [Value::Null, Value::Null];
+    let mut problem = Value::Null;
     loop {
         let message = match rx.recv_timeout(Duration::from_millis(200)) {
             Ok(message) => message,
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                if stage < 4 && Instant::now() >= deadline { return Err("Codex startup timed out".into()); }
+                if deadline.is_some_and(|end| Instant::now() >= end) { return Err("timeout".into()); }
                 continue;
             }
-            Err(_) => return Err("Codex connection closed".into()),
+            Err(_) => return Err("closed".into()),
         };
-        match message {
-            Message::Stop => {
-                let _ = events.send(json!({"type":"done","status":"interrupted"}));
-                return Ok(());
-            }
-            Message::Closed => return Err(if request.mode == "inspect" {
-                "Codex inspection could not start. Check that the CLI supports inspection flags."
-            } else { "Codex exited before the turn completed. Check the profile and CLI." }.into()),
+        let wire = match message {
+            Message::Stop => return emit(json!({"type":"done","status":"interrupted"})),
+            Message::Closed => return Err("closed".into()),
             Message::Decision(id, allow) => {
                 if let Some(wire_id) = pending.remove(&id) {
                     send(&mut input, json!({"id":wire_id,"result":{"decision":if allow {"accept"} else {"decline"}}}))?;
                 }
+                continue;
             }
-            Message::Wire(wire) => {
-                if let Some(id) = wire.get("id") {
-                    if let Some(method) = wire.get("method").and_then(Value::as_str) {
-                        if request.mode == "inspect" {
-                            send(&mut input, json!({"id":id,"error":{"code":-32601,"message":"Requests disabled in inspection mode"}}))?;
-                            continue;
-                        }
-                        partial = true;
-                        let (kind, description) = match method {
-                            "item/commandExecution/requestApproval" => ("run", wire["params"]["command"].as_str()
-                                .or_else(|| wire["params"]["reason"].as_str()).unwrap_or("Run command").to_string()),
-                            "item/fileChange/requestApproval" => ("write", wire["params"]["itemId"].as_str()
-                                .and_then(|id| descriptions.get(id)).cloned().unwrap_or_else(|| "Change project files".into())),
-                            _ => {
-                                send(&mut input, json!({"id":id,"error":{"code":-32601,"message":"Unsupported request"}}))?;
-                                continue;
-                            }
-                        };
-                        sequence += 1;
-                        let approval_id = format!("{}:{sequence}", request.run_id);
-                        pending.insert(approval_id.clone(), id.clone());
-                        if events.send(json!({"type":"approval","id":approval_id,"kind":kind,"description":description})).is_err() {
-                            return Err("NeoVan connection closed".into());
-                        }
-                    } else if let Some(response_id) = id.as_u64() {
-                        if response_id != stage { continue; }
-                        if wire.get("error").is_some() {
-                            return Err(match stage {
-                                1 => "Codex initialization failed",
-                                2 => "Codex could not open the thread. Check the selected profile.",
-                                _ => "Codex could not start the turn. Check the selected profile.",
-                            }.into());
-                        }
-                        match stage {
-                            1 => {
-                                send(&mut input, json!({"method":"initialized"}))?;
-                                let mut params = json!({"cwd":root,"approvalPolicy":approval,"sandbox":sandbox,
-                                    "approvalsReviewer":"user"});
-                                let method = if let Some(id) = &request.thread_id {
-                                    params["threadId"] = json!(id);
-                                    "thread/resume"
-                                } else { "thread/start" };
-                                send(&mut input, json!({"id":2,"method":method,"params":params}))?;
-                                stage = 2;
-                            }
-                            2 => {
-                                thread_id = wire["result"]["thread"]["id"].as_str().ok_or("Codex did not return a thread")?.to_string();
-                                events.send(json!({"type":"thread","threadId":thread_id})).map_err(|_| "NeoVan connection closed")?;
-                                let mut content = vec![json!({"type":"text","text":request.prompt,"text_elements":[]})];
-                                content.extend(request.images.iter().map(|image| json!({"type":"image","url":image})));
-                                send(&mut input, json!({"id":3,"method":"turn/start","params":{
-                                    "threadId":thread_id,"input":content,
-                                    "cwd":root,"approvalPolicy":approval,"approvalsReviewer":"user","sandboxPolicy":sandbox_policy
-                                }}))?;
-                                stage = 3;
-                            }
-                            3 => { stage = 4; }
-                            _ => {}
-                        }
-                        deadline = Instant::now() + Duration::from_secs(90);
-                    }
-                    continue;
+            Message::Wire(wire) => wire,
+        };
+        let params = &wire["params"];
+        if let Some(id) = wire.get("id") {
+            let Some(method) = wire.get("method").and_then(Value::as_str) else {
+                if id.as_u64() == Some(6) {
+                    if wire.get("error").is_some() { return Err("turn".into()); }
+                    deadline = None;
                 }
-                let method = wire["method"].as_str().unwrap_or("");
-                let params = &wire["params"];
-                if params["threadId"].as_str().is_some_and(|id| id != thread_id) { continue; }
-                match method {
-                    "account/rateLimits/updated" => {
-                        // A secondary window can be the one that exhausted usage.
-                        // Use only reported exhausted windows, and wait for all of them.
-                        resets_at = ["primary", "secondary"].iter()
-                            .filter_map(|key| {
-                                let window = &params["rateLimits"][*key];
-                                (window["usedPercent"].as_f64()? >= 100.0)
-                                    .then(|| window["resetsAt"].as_i64()).flatten()
-                            }).max().map_or(Value::Null, Value::from);
+                continue;
+            };
+            let edit = params["itemId"].as_str().and_then(|id| edits.get(id)).cloned().unwrap_or(Value::Null);
+            let question = match method {
+                _ if inspect => None,
+                "item/commandExecution/requestApproval" => Some(json!({"kind":"run","description":params["command"].as_str()
+                    .or_else(|| params["reason"].as_str()).unwrap_or("Run command")})),
+                "item/fileChange/requestApproval" => Some(json!({"kind":"write","changes":edit["changes"],
+                    "description":if edit.is_null() { "Change project files".into() } else { paths(&edit).join("\n") }})),
+                _ => None,
+            };
+            let Some(mut question) = question else {
+                send(&mut input, json!({"id":id,"error":{"code":-32601,"message":"Unsupported request"}}))?;
+                continue;
+            };
+            partial = true;
+            sequence += 1;
+            let approval_id = format!("{}:{sequence}", request.run_id);
+            pending.insert(approval_id.clone(), id.clone());
+            question["type"] = json!("approval");
+            question["id"] = json!(approval_id);
+            emit(question)?;
+            continue;
+        }
+        if params["threadId"].as_str().is_some_and(|id| id != thread_id) { continue; }
+        let item = &params["item"];
+        let id = item["id"].as_str().unwrap_or("");
+        let started = wire["method"] == "item/started";
+        match wire["method"].as_str().unwrap_or("") {
+            "account/rateLimits/updated" => for (window, key) in windows.iter_mut().zip(["primary", "secondary"]) {
+                // An update names only what has changed.
+                if !params["rateLimits"][key].is_null() { *window = params["rateLimits"][key].clone(); }
+            },
+            "error" if params["willRetry"] != true => problem = params["error"].clone(),
+            "item/agentMessage/delta" => if let (Some(id), Some(delta)) = (params["itemId"].as_str(), params["delta"].as_str()) {
+                partial = true;
+                *streamed.entry(id.into()).or_default() += delta.len();
+                emit(json!({"type":"delta","id":id,"text":delta}))?;
+            },
+            "item/started" | "item/completed" => {
+                if !matches!(item["type"].as_str(), Some("userMessage" | "hookPrompt" | "reasoning")) && (item["type"] != "agentMessage" || !started) {
+                    partial = true;
+                }
+                if started && item["type"] == "fileChange" {
+                    let mut item = item.clone();
+                    for change in item["changes"].as_array_mut().into_iter().flatten() {
+                        if let Some(old) = replaced(change) { change["old"] = old; }
                     }
-                    "item/agentMessage/delta" => {
-                        partial = true;
-                        if let Some(id) = params["itemId"].as_str() { streamed.insert(id.to_string()); }
-                        if let Some(delta) = params["delta"].as_str() {
-                            events.send(json!({"type":"delta","text":delta})).map_err(|_| "NeoVan connection closed")?;
-                        }
+                    edits.insert(id.into(), item);
+                }
+                if let Some((kind, text)) = step(item) {
+                    emit(if started { json!({"type":"step","id":id,"kind":kind,"text":text}) } else { json!({"type":"step","id":id}) })?;
+                }
+                if started { continue; }
+                if item["type"] == "agentMessage" {
+                    let text = item["text"].as_str().unwrap_or("");
+                    if let Some(rest) = text.get(streamed.get(id).copied().unwrap_or(0)..).filter(|rest| !rest.is_empty()) {
+                        emit(json!({"type":"delta","id":id,"text":rest}))?;
                     }
-                    "item/started" => {
-                        if let Some(item) = params.get("item") {
-                            if item["type"] != "userMessage" { partial = true; }
-                            if let Some(id) = item["id"].as_str() {
-                                if item["type"] == "fileChange" {
-                                    let paths: Vec<_> = item["changes"].as_array().into_iter().flatten()
-                                        .filter_map(|change| change["path"].as_str()).collect();
-                                    if !paths.is_empty() { descriptions.insert(id.into(), paths.join("\n")); }
-                                }
-                            }
-                        }
+                }
+                if item["type"] == "fileChange" && item["status"] == "completed" {
+                    let known = edits.get(id).map(|edit| &edit["changes"]);
+                    for (at, change) in item["changes"].as_array().into_iter().flatten().enumerate() {
+                        let mut change = change.clone();
+                        let seen = known.and_then(|all| all.get(at)).filter(|seen| seen["path"] == change["path"]);
+                        if let Some(old) = seen.and_then(|seen| seen.get("old")) { change["old"] = old.clone(); }
+                        emit(json!({"type":"change","change":change}))?;
                     }
-                    "item/completed" => {
-                        let item = &params["item"];
-                        if item["type"] != "userMessage" { partial = true; }
-                        if item["type"] == "agentMessage" && !item["id"].as_str().is_some_and(|id| streamed.contains(id)) {
-                            if let Some(text) = item["text"].as_str() {
-                                events.send(json!({"type":"delta","text":text})).map_err(|_| "NeoVan connection closed")?;
-                            }
-                        }
-                        if item["type"] == "fileChange" && item["status"] == "completed" {
-                            if let Some(changes) = item["changes"].as_array() {
-                                for change in changes {
-                                    if let (Some(path), Some(diff)) = (change["path"].as_str(), change["diff"].as_str()) {
-                                        events.send(json!({"type":"change","path":path,"diff":diff}))
-                                            .map_err(|_| "NeoVan connection closed")?;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    "turn/completed" => {
-                        let status = params["turn"]["status"].as_str().unwrap_or("failed");
-                        if status == "failed" {
-                            if let Some(reason) = limit_reason(&params["turn"]["error"]) {
-                                events.send(json!({"type":"limit","reason":reason,"partial":partial,"resetsAt":resets_at}))
-                                    .map_err(|_| "NeoVan connection closed")?;
-                                return Err("Codex usage limit reached".into());
-                            }
-                            return Err("Codex turn failed. Check the selected profile and its limits.".into());
-                        }
-                        events.send(json!({"type":"done","status":status})).map_err(|_| "NeoVan connection closed")?;
-                        return Ok(());
-                    }
-                    _ => {}
                 }
             }
+            "turn/completed" => {
+                let turn = &params["turn"];
+                if turn["status"].as_str().unwrap_or("failed") != "failed" {
+                    return emit(json!({"type":"done","status":turn["status"]}));
+                }
+                let error = if turn["error"].is_null() { &problem } else { &turn["error"] };
+                let Some(reason) = limit_reason(error) else { return Err(error_code(error).into()) };
+                // Only the windows that are used up count, and all of them have to come back.
+                let resets_at = windows.iter().filter(|w| w["usedPercent"].as_f64().is_some_and(|used| used >= 100.0))
+                    .filter_map(|w| w["resetsAt"].as_i64()).max();
+                emit(json!({"type":"limit","reason":reason,"partial":partial && !inspect,"resetsAt":resets_at}))?;
+                return Err(LIMIT.into());
+            }
+            _ => {}
         }
     }
 }
@@ -611,6 +729,59 @@ mod tests {
         assert!(!valid_run_id("../chat:1"));
         assert!(profile_path("acc../bad").is_none());
         assert!(profile_path("acc02").is_none());
+        let mut ids = ["nv10", "default", "acc10", "acc2", "nv2"];
+        ids.sort_by_key(|id| order(id));
+        assert_eq!(ids, ["acc2", "acc10", "default", "nv2", "nv10"]);
+    }
+    #[test]
+    fn a_turn_that_only_looks_starts_no_servers() {
+        let servers = json!({"git.hub":{"command":"x"},"b":{}});
+        let config = overrides(true, &servers, &json!({"status":"ready"}));
+        assert_eq!(config, json!({"mcp_servers":{"git.hub":{"enabled":false},"b":{"enabled":false}}}));
+        assert_eq!(overrides(false, &servers, &json!({"status":"notConfigured"})), json!({"windows.sandbox":"unelevated"}));
+        assert_eq!(overrides(true, &Value::Null, &Value::Null), json!({}));
+    }
+    #[test]
+    fn errors_keep_their_reason() {
+        assert_eq!(error_code(&json!({"codexErrorInfo":"unauthorized"})), "signIn");
+        assert_eq!(error_code(&json!({"codexErrorInfo":{"responseTooManyFailedAttempts":{"httpStatusCode":401}}})), "signIn");
+        assert_eq!(error_code(&json!({"codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":null}}})), "network");
+        assert_eq!(error_code(&json!({"codexErrorInfo":"contextWindowExceeded"})), "context");
+        assert_eq!(error_code(&Value::Null), "turn");
+        assert_eq!(limit_reason(&json!({"codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":429}}})), Some("rateLimitExceeded"));
+    }
+    #[test]
+    fn steps_say_what_runs() {
+        let run = |actions: Value| step(&json!({"type":"commandExecution","command":"powershell -Command 'x'","commandActions":actions})).unwrap();
+        assert_eq!(run(json!([{"type":"unknown","command":"npm test"}])), ("run", "npm test".into()));
+        assert_eq!(run(json!([{"type":"read","command":"Get-Content a"}])), ("read", "Get-Content a".into()));
+        assert_eq!(run(json!([])), ("run", "powershell -Command 'x'".into()));
+        assert!(step(&json!({"type":"reasoning"})).is_none());
+    }
+    #[test]
+    fn a_file_that_will_be_replaced_is_remembered() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        let add = json!({"path":path,"kind":{"type":"add"},"diff":"new"});
+        assert_eq!(replaced(&add), Some(Value::Null));
+        fs::write(&path, "old").unwrap();
+        assert_eq!(replaced(&add), Some(json!("old")));
+        fs::write(&path, [0xff, 0xfe, 0x00]).unwrap();
+        assert_eq!(replaced(&add), None);
+        assert_eq!(replaced(&json!({"path":path,"kind":{"type":"update","move_path":null}})), None);
+    }
+    #[cfg(windows)]
+    #[test]
+    fn a_codex_from_npm_is_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let triple = if cfg!(target_arch = "aarch64") { ("arm64", "aarch64") } else { ("x64", "x86_64") };
+        let bin = dir.path().join(format!("node_modules/@openai/codex/node_modules/@openai/codex-win32-{}/vendor/{}-pc-windows-msvc/bin", triple.0, triple.1));
+        let shim = dir.path().join("codex.cmd");
+        fs::write(&shim, "").unwrap();
+        assert!(executable(shim.to_str()).is_none());
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(bin.join("codex.exe"), "").unwrap();
+        assert_eq!(executable(shim.to_str()).unwrap(), bin.join("codex.exe"));
     }
     #[test]
     fn permission_modes_are_explicit() {

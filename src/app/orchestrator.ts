@@ -35,7 +35,8 @@ export function workerPrompt(job: Pick<Job, "kind" | "task" | "files">) {
 
 export type Phase = "planning" | "exploring" | "reviewing" | "done" | "failed" | "cancelled";
 export type Progress = { phase: Phase; jobs: Job[] };
-type Reply = { outcome: Outcome; text: string };
+// The note says more about a failure, for the lead.
+type Reply = { outcome: Outcome; text: string; note?: string };
 interface Options {
   request: string;
   // Continue an unfinished run: finished reports stay, the rest is done again.
@@ -72,9 +73,9 @@ export function conflicts(a: Job, b: Job) {
 }
 
 // Models like to add words, thoughts or a code fence around the plan. The last whole object
-// with jobs is the plan, whatever stands around it.
-function findPlan(text: string): { jobs: unknown[] } {
-  let found: { jobs: unknown[] } | undefined;
+// that fits is the answer, whatever stands around it.
+export function findObject<T>(text: string, fits: (value: any) => boolean): T {
+  let found: T | undefined;
   for (let from = text.indexOf("{"); from >= 0;) {
     let depth = 0, quoted = false, end = -1;
     for (let i = from; i < text.length && end < 0; i++) {
@@ -86,19 +87,20 @@ function findPlan(text: string): { jobs: unknown[] } {
     }
     let next = from + 1;
     if (end >= 0) try {
-      const plan = JSON.parse(text.slice(from, end + 1));
-      if (Array.isArray(plan?.jobs) && plan.jobs.length) found = plan;
+      const value = JSON.parse(text.slice(from, end + 1));
+      if (fits(value)) found = value;
       next = end + 1;
-    } catch { /* words in braces, not a plan */ }
+    } catch { /* words in braces, not the answer */ }
     from = text.indexOf("{", next);
   }
-  if (!found) throw Error("Invalid plan");
+  if (!found) throw Error("No answer found");
   return found;
 }
 
 function parsePlan(text: string): Job[] {
   if (text.length > 60_000) throw Error("Plan too large");
-  return findPlan(text).jobs.slice(0, MAX_JOBS).map((item: unknown) => {
+  const plan = findObject<{ jobs: unknown[] }>(text, value => Array.isArray(value?.jobs) && value.jobs.length > 0);
+  return plan.jobs.slice(0, MAX_JOBS).map((item: unknown) => {
     if (!item || typeof item !== "object" || !("title" in item) || !("task" in item) ||
         typeof item.title !== "string" || typeof item.task !== "string" ||
         !item.title.trim() || !item.task.trim() || item.title.length > 120 || item.task.length > 3000) {
@@ -147,12 +149,12 @@ export async function orchestrate(o: Options): Promise<Outcome> {
   let limited: Outcome | undefined;
   let lastFailure: Outcome = "localError";
   // One broken agent must not waste the others. The lead learns what is missing.
-  const fail = (job: Job, reason: Outcome) => {
+  const fail = (job: Job, reason: Outcome, note?: string) => {
     lastFailure = reason;
     job.status = "failed";
     const refusal = readRefusal(reason);
     job.report = "This agent failed (" + (refusal ? "HTTP " + refusal.status : typeof reason === "string" ? reason : "error") + "). Its task is not finished" +
-      (job.kind === "edit" ? " and its files may be partly changed." : ".");
+      (note ? ". " + note : job.kind === "edit" ? " and its files may be partly changed." : ".");
     publish("exploring");
   };
   async function worker(slot: number) {
@@ -184,7 +186,7 @@ export async function orchestrate(o: Options): Promise<Outcome> {
         }
         if (reply.outcome === "cancelled") return abort(reply.outcome, job);
         const report = reply.text.trim();
-        if (reply.outcome !== "ok" || !report) { fail(job, reply.outcome === "ok" ? "localError" : reply.outcome); continue; }
+        if (reply.outcome !== "ok" || !report) { fail(job, reply.outcome === "ok" ? "localError" : reply.outcome, reply.note); continue; }
         job.report = report.length > 6000 ? report.slice(0, 6000) + " [truncated]" : report;
         job.status = "done";
         publish("exploring");

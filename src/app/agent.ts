@@ -2,6 +2,7 @@ import type { ChatMessage } from "./protocols";
 import type { Outcome } from "./providerStore";
 import type { Lang } from "./i18n";
 import { place } from "./remote.ts";
+import type { FileChange } from "./diff";
 
 // Service messages the agent shows the user, in every interface language, so uk
 // and ro users do not fall back to English (the dictionary cannot reach here).
@@ -34,6 +35,8 @@ export interface Approval {
   label: string;
   text: string;
   before?: string | null;
+  // Several files in one question.
+  changes?: FileChange[];
 }
 interface Options {
   root?: string;

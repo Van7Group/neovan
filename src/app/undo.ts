@@ -51,6 +51,16 @@ export function recorder(read: (path: string) => Promise<string | null>,
       }
     }),
     after: (paths: string[]) => run(() => finish(paths)),
+    // Edits that were already made, with both texts known.
+    add: (made: Snapshot[]) => run(async () => {
+      for (const file of made) {
+        const old = files.get(id(file.path));
+        if (!old) files.set(id(file.path), { ...file });
+        else if (file.blocked || file.before !== old.after) old.blocked = true;
+        else old.after = file.after;
+      }
+      if (made.length) changed?.(list());
+    }),
     settle: () => run(async () => { if (open.size) await finish([...open.values()]); }),
   };
 }

@@ -73,7 +73,8 @@ export function useApproval() {
       {prompt.kind === "site" && <p>{t("siteNote")}</p>}
       {prompt.kind === "share" && <p>{prompt.model}, {t("privateNote")}</p>}
       <div className="preview-scroll">
-        {prompt.kind === "write" && prompt.before != null
+        {prompt.changes?.length ? prompt.changes.map(change => <div key={change.path}><strong>{change.path}</strong> <Counts changes={[change]} /><DiffView change={change} /></div>)
+          : prompt.kind === "write" && prompt.before != null
           ? <DiffView change={diffFile(prompt.label, prompt.before, prompt.text)} />
           : <pre>{prompt.text || (t("blank"))}</pre>}
       </div>

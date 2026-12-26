@@ -35,7 +35,7 @@ test("Codex team applies proposals after read-only work", async () => {
       else if (slot === 1) show('{"report":"changed","edits":[{"path":"src/a.ts","find":"old","replace":"new"}]}');
       else show("verified");
       return "ok";
-    }, apply: async edits => { applied.push(...edits.map(e => e.path)); return true; } });
+    }, apply: async edits => { applied.push(...edits.map(e => e.path)); return { ok: true, note: "" }; } });
   assert.equal(result, "ok");
   assert.deepEqual(applied, ["src/a.ts"]);
   assert.ok(calls.some(c => c.inspect && c.profile === "acc3"));

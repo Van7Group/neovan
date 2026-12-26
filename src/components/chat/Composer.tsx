@@ -78,7 +78,7 @@ interface ComposerProps {
   away?: number;
   onAway?: () => void;
   provider: Provider;
-  codex?: { name?: string; open: () => void };
+  codex?: { name?: string; signedOut: boolean; open: () => void };
   busy: boolean;
   // This chat is generating: the send button becomes Stop for it, and a
   // submitted message is queued for when the current reply finishes.
@@ -292,7 +292,7 @@ export default function Composer({
 
     // While this chat works, the message is queued and sent when the reply
     // ends; the model is only checked again at that point.
-    if (!working && codex && !codex.name) { codex.open(); return; }
+    if (!working && codex && (!codex.name || codex.signedOut)) { codex.open(); return; }
     if (!working && !codex && !selected?.ready) {
       if (!hasSource || !models.length) openProviders();
       else { setQuery(""); setMenu("model"); }

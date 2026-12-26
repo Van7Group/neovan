@@ -6,7 +6,10 @@ import type { PermissionMode } from "./access";
 import type { Outcome } from "./providerStore";
 import { isTauri } from "./updates";
 import type { Lang } from "./i18n";
-import type { FileChange } from "./diff";
+import { relative, type FileChange } from "./diff";
+import { joinChanges, shownEdit, type CodexEdit } from "./codexEdits";
+import { signedIn } from "./codexTeam";
+import type { Step, StepKind } from "./localOpenCode";
 import type { ModelPause } from "./keys";
 
 export type CodexProfile = { id: string; name: string };
@@ -16,12 +19,16 @@ export type CodexLogin = { profile: string; status: "starting" | "pending" | "co
 type LoginEvent = { profile: string; status: "completed" | "failed" | "cancelled" };
 type CodexEvent =
   | { type: "thread"; threadId: string }
-  | { type: "delta"; text: string }
-  | { type: "change"; path: string; diff: string }
-  | { type: "approval"; id: string; description: string; kind?: "run" | "write" | "read" }
-  | { type: "done"; text?: string }
-  | { type: "limit"; reason: string; resetsAt?: number; partial?: boolean }
-  | { type: "error"; message: string };
+  // The project is read only although edits were chosen.
+  | { type: "access" }
+  | { type: "delta"; id: string; text: string }
+  | { type: "step"; id: string; kind?: StepKind; text?: string }
+  | { type: "change"; change: CodexEdit }
+  | { type: "approval"; id: string; description: string; kind: "run" | "write"; changes?: CodexEdit[] | null }
+  | { type: "done"; status?: string }
+  | { type: "limit"; reason: string; resetsAt?: number | null; partial: boolean }
+  | { type: "error"; code: string }
+  | { type: "end" };
 
 const labels = {
   en: ["Agent engine", "Codex profile", "No Codex profiles found", "Codex request failed", "Local folders only"],
@@ -31,10 +38,10 @@ const labels = {
 };
 export const codexLabels = (lang: Lang) => labels[lang];
 const accessHelp = {
-  en: ["Read-only sandbox. Codex may request approval to run outside it.", "Edits and commands inside the workspace sandbox may run without asking.", "Runs without the sandbox or approval. Use only with trusted projects."],
-  ru: ["Песочница только для чтения. Codex может запросить выход из неё.", "Правки и команды внутри песочницы проекта могут выполняться без запроса.", "Без песочницы и запросов. Только для доверенных проектов."],
-  uk: ["Пісочниця лише для читання. Codex може запитати дозвіл на вихід із неї.", "Зміни й команди в пісочниці проєкту можуть виконуватись без запиту.", "Без пісочниці та запитів. Лише для довірених проєктів."],
-  ro: ["Izolare doar pentru citire. Codex poate cere permisiunea de a ieși din ea.", "Editările și comenzile din proiect pot rula fără confirmare.", "Fără izolare sau confirmare. Doar pentru proiecte de încredere."],
+  en: ["Edits and commands ask first. Codex reads files without asking, also those with keys and passwords.", "Edits and commands inside the project may run without asking. Codex reads all files without asking, also those with keys and passwords.", "Runs without the sandbox or approval. Use only with trusted projects."],
+  ru: ["Правки и команды спрашивают разрешение. Файлы Codex читает без вопроса, в том числе с ключами и паролями.", "Правки и команды внутри проекта могут выполняться без вопроса. Файлы Codex читает без вопроса, в том числе с ключами и паролями.", "Без песочницы и запросов. Только для доверенных проектов."],
+  uk: ["Зміни й команди питають дозвіл. Файли Codex читає без запиту, зокрема з ключами й паролями.", "Зміни й команди всередині проєкту можуть виконуватись без запиту. Файли Codex читає без запиту, зокрема з ключами й паролями.", "Без пісочниці та запитів. Лише для довірених проєктів."],
+  ro: ["Editările și comenzile cer permisiunea. Codex citește fișierele fără să întrebe, inclusiv cele cu chei și parole.", "Editările și comenzile din proiect pot rula fără confirmare. Codex citește fișierele fără să întrebe, inclusiv cele cu chei și parole.", "Fără izolare sau confirmare. Doar pentru proiecte de încredere."],
 };
 export const codexAccessHelp = (lang: Lang) => accessHelp[lang];
 const accessNames = {
@@ -45,12 +52,110 @@ export const codexAccessNames = (lang: Lang) => accessNames[lang];
 export const codexPathLabel = (lang: Lang) => ({ en: "Codex CLI path (optional)", ru: "Путь к Codex CLI (необязательно)", uk: "Шлях до Codex CLI (необов’язково)", ro: "Calea Codex CLI (opțional)" })[lang];
 export const codexFullTitle = (lang: Lang) => ({ en: "Give Codex full access?", ru: "Дать Codex полный доступ?", uk: "Надати Codex повний доступ?", ro: "Acordați acces complet Codex?" })[lang];
 const profileWords = {
-  en: { rotation: "Switch profiles at limits", rotationHelp: "Use another configured profile when Codex reports a limit.", newProfile: "New NeoVan profile", name: "Profile name", create: "Create", signIn: "Sign in", cancel: "Cancel", open: "Open verification page", code: "Device code", waiting: "Waiting for sign-in", complete: "Signed in", failed: "Sign-in failed", cancelled: "Sign-in cancelled", account: "Account status", signedIn: "Signed in", signedOut: "Signed out", primary: "Primary limit", secondary: "Secondary limit", reset: "Resets", createFailed: "Could not create profile", accountFailed: "Could not check account", loginFailed: "Could not start sign-in" },
-  ru: { rotation: "Смена профиля при лимите", rotationHelp: "При сообщении Codex о лимите использовать другой настроенный профиль.", newProfile: "Новый профиль NeoVan", name: "Имя профиля", create: "Создать", signIn: "Войти", cancel: "Отмена", open: "Открыть страницу входа", code: "Код устройства", waiting: "Ожидание входа", complete: "Вход выполнен", failed: "Ошибка входа", cancelled: "Вход отменён", account: "Состояние аккаунта", signedIn: "Вход выполнен", signedOut: "Вход не выполнен", primary: "Основной лимит", secondary: "Дополнительный лимит", reset: "Сброс", createFailed: "Не удалось создать профиль", accountFailed: "Не удалось проверить аккаунт", loginFailed: "Не удалось начать вход" },
-  uk: { rotation: "Зміна профілю за ліміту", rotationHelp: "За повідомленням Codex про ліміт використати інший налаштований профіль.", newProfile: "Новий профіль NeoVan", name: "Назва профілю", create: "Створити", signIn: "Увійти", cancel: "Скасувати", open: "Відкрити сторінку входу", code: "Код пристрою", waiting: "Очікування входу", complete: "Вхід виконано", failed: "Помилка входу", cancelled: "Вхід скасовано", account: "Стан облікового запису", signedIn: "Вхід виконано", signedOut: "Вхід не виконано", primary: "Основний ліміт", secondary: "Додатковий ліміт", reset: "Скидання", createFailed: "Не вдалося створити профіль", accountFailed: "Не вдалося перевірити обліковий запис", loginFailed: "Не вдалося почати вхід" },
-  ro: { rotation: "Schimbă profilul la limită", rotationHelp: "Folosește alt profil configurat când Codex raportează o limită.", newProfile: "Profil NeoVan nou", name: "Numele profilului", create: "Creează", signIn: "Autentificare", cancel: "Anulează", open: "Deschide pagina de verificare", code: "Cod de dispozitiv", waiting: "Se așteaptă autentificarea", complete: "Autentificat", failed: "Autentificare eșuată", cancelled: "Autentificare anulată", account: "Starea contului", signedIn: "Autentificat", signedOut: "Neautentificat", primary: "Limita principală", secondary: "Limita secundară", reset: "Resetare", createFailed: "Profilul nu a putut fi creat", accountFailed: "Contul nu a putut fi verificat", loginFailed: "Autentificarea nu a putut fi pornită" },
+  en: { rotation: "Switch profiles at limits", rotationHelp: "At a limit another signed-in profile answers. Agents of Orchestrator are spread over all signed-in profiles from the start.", newProfile: "New NeoVan profile", name: "Profile name", create: "Create", signIn: "Sign in", cancel: "Cancel", open: "Open verification page", code: "Device code", waiting: "Waiting for sign-in", complete: "Signed in", failed: "Sign-in failed", cancelled: "Sign-in cancelled", account: "Account status", signedIn: "Signed in", signedOut: "Signed out", primary: "Primary limit", secondary: "Secondary limit", reset: "Resets", createFailed: "Could not create profile", accountFailed: "Could not check account", loginFailed: "Could not start sign-in" },
+  ru: { rotation: "Смена профиля при лимите", rotationHelp: "При лимите отвечает другой профиль, в котором выполнен вход. Агенты Orchestrator сразу распределяются по всем таким профилям.", newProfile: "Новый профиль NeoVan", name: "Имя профиля", create: "Создать", signIn: "Войти", cancel: "Отмена", open: "Открыть страницу входа", code: "Код устройства", waiting: "Ожидание входа", complete: "Вход выполнен", failed: "Ошибка входа", cancelled: "Вход отменён", account: "Состояние аккаунта", signedIn: "Вход выполнен", signedOut: "Вход не выполнен", primary: "Основной лимит", secondary: "Дополнительный лимит", reset: "Сброс", createFailed: "Не удалось создать профиль", accountFailed: "Не удалось проверить аккаунт", loginFailed: "Не удалось начать вход" },
+  uk: { rotation: "Зміна профілю за ліміту", rotationHelp: "За ліміту відповідає інший профіль, у якому виконано вхід. Агенти Orchestrator одразу розподіляються між усіма такими профілями.", newProfile: "Новий профіль NeoVan", name: "Назва профілю", create: "Створити", signIn: "Увійти", cancel: "Скасувати", open: "Відкрити сторінку входу", code: "Код пристрою", waiting: "Очікування входу", complete: "Вхід виконано", failed: "Помилка входу", cancelled: "Вхід скасовано", account: "Стан облікового запису", signedIn: "Вхід виконано", signedOut: "Вхід не виконано", primary: "Основний ліміт", secondary: "Додатковий ліміт", reset: "Скидання", createFailed: "Не вдалося створити профіль", accountFailed: "Не вдалося перевірити обліковий запис", loginFailed: "Не вдалося почати вхід" },
+  ro: { rotation: "Schimbă profilul la limită", rotationHelp: "La limită răspunde alt profil autentificat. Agenții Orchestrator sunt împărțiți de la început între toate aceste profiluri.", newProfile: "Profil NeoVan nou", name: "Numele profilului", create: "Creează", signIn: "Autentificare", cancel: "Anulează", open: "Deschide pagina de verificare", code: "Cod de dispozitiv", waiting: "Se așteaptă autentificarea", complete: "Autentificat", failed: "Autentificare eșuată", cancelled: "Autentificare anulată", account: "Starea contului", signedIn: "Autentificat", signedOut: "Neautentificat", primary: "Limita principală", secondary: "Limita secundară", reset: "Resetare", createFailed: "Profilul nu a putut fi creat", accountFailed: "Contul nu a putut fi verificat", loginFailed: "Autentificarea nu a putut fi pornită" },
 };
 export const codexProfileWords = (lang: Lang) => profileWords[lang];
+
+// Every code that codex.rs sends, and the notes of this file.
+const problems = {
+  en: {
+    start: "The request to Codex could not be started. Try again.",
+    profile: "This Codex profile was not found. Choose another one in Settings.",
+    folder: "The project folder was not found.",
+    images: "Codex takes up to 8 photos, 20 MB in all, as PNG, JPEG or WebP.",
+    cli: "The Codex program was not found. Install Codex or give the path to codex.exe in Settings.",
+    closed: "Codex closed before the reply was finished. Check the project files before trying again.",
+    inspect: "This version of Codex cannot be limited to reading. Update Codex.",
+    thread: "Codex could not start a conversation. Check the settings of this profile.",
+    timeout: "Codex did not answer in time. Try again.",
+    signIn: "This Codex profile is not signed in. Sign in on the settings page. A profile made outside NeoVan is signed in from Codex itself.",
+    context: "The conversation is too long for the model. Start a new chat.",
+    busy: "The Codex server is overloaded. Try again in a few minutes.",
+    network: "The connection to the Codex server was lost. Check the internet and try again.",
+    model: "The model chosen in the Codex settings is not available to this account.",
+    policy: "Codex refused this request because of its rules.",
+    sandbox: "The Codex sandbox failed, so commands and edits do not work. Check the Codex settings.",
+    turn: "Codex could not finish the reply. Check the project files before trying again.",
+    spend: "The spending limit of this Codex account is used up. Raise it in the account or choose another profile.",
+    access: "The Codex sandbox is not ready on this computer, so the project is read only and every edit asks first.",
+    limit: "{name} has reached its Codex limit in the middle of the work. What is done stays in the files. The limit resets {time}, then write “continue”.",
+    photo: "Codex takes photos as PNG, JPEG or WebP. Save this one in another format.",
+  },
+  ru: {
+    start: "Не удалось начать запрос к Codex. Попробуйте ещё раз.",
+    profile: "Этот профиль Codex не найден. Выберите другой в настройках.",
+    folder: "Папка проекта не найдена.",
+    images: "Codex принимает до 8 фото, всего до 20 МБ, в формате PNG, JPEG или WebP.",
+    cli: "Программа Codex не найдена. Установите Codex или укажите путь к codex.exe в настройках.",
+    closed: "Codex закрылся, не закончив ответ. Проверьте файлы проекта, прежде чем повторять.",
+    inspect: "Эту версию Codex нельзя ограничить чтением. Обновите Codex.",
+    thread: "Codex не смог начать разговор. Проверьте настройки этого профиля.",
+    timeout: "Codex не ответил вовремя. Попробуйте ещё раз.",
+    signIn: "В этом профиле Codex не выполнен вход. Войдите на странице настроек. В профиль, созданный не в NeoVan, входят в самом Codex.",
+    context: "Разговор слишком длинный для модели. Начните новый чат.",
+    busy: "Сервер Codex перегружен. Попробуйте через несколько минут.",
+    network: "Связь с сервером Codex прервалась. Проверьте интернет и попробуйте ещё раз.",
+    model: "Модель из настроек Codex недоступна этому аккаунту.",
+    policy: "Codex отказался выполнять этот запрос по своим правилам.",
+    sandbox: "Песочница Codex не сработала, поэтому команды и правки не работают. Проверьте настройки Codex.",
+    turn: "Codex не смог закончить ответ. Проверьте файлы проекта, прежде чем повторять.",
+    spend: "Лимит расходов этого аккаунта Codex исчерпан. Увеличьте его в аккаунте или выберите другой профиль.",
+    access: "Песочница Codex на этом компьютере не готова, поэтому проект открыт только для чтения и о каждой правке будет вопрос.",
+    limit: "{name}: лимит Codex закончился посреди работы. Сделанное осталось в файлах. Лимит сбросится {time}, после этого напишите «продолжи».",
+    photo: "Codex принимает фото в формате PNG, JPEG или WebP. Сохраните это фото в другом формате.",
+  },
+  uk: {
+    start: "Не вдалося почати запит до Codex. Спробуйте ще раз.",
+    profile: "Цей профіль Codex не знайдено. Виберіть інший у налаштуваннях.",
+    folder: "Теку проєкту не знайдено.",
+    images: "Codex приймає до 8 фото, разом до 20 МБ, у форматі PNG, JPEG або WebP.",
+    cli: "Програму Codex не знайдено. Установіть Codex або вкажіть шлях до codex.exe в налаштуваннях.",
+    closed: "Codex закрився, не закінчивши відповідь. Перевірте файли проєкту, перш ніж повторювати.",
+    inspect: "Цю версію Codex не можна обмежити читанням. Оновіть Codex.",
+    thread: "Codex не зміг почати розмову. Перевірте налаштування цього профілю.",
+    timeout: "Codex не відповів вчасно. Спробуйте ще раз.",
+    signIn: "У цьому профілі Codex не виконано вхід. Увійдіть на сторінці налаштувань. У профіль, створений не в NeoVan, входять у самому Codex.",
+    context: "Розмова задовга для моделі. Почніть новий чат.",
+    busy: "Сервер Codex перевантажений. Спробуйте за кілька хвилин.",
+    network: "Зв’язок із сервером Codex перервався. Перевірте інтернет і спробуйте ще раз.",
+    model: "Модель із налаштувань Codex недоступна цьому обліковому запису.",
+    policy: "Codex відмовився виконувати цей запит за своїми правилами.",
+    sandbox: "Пісочниця Codex не спрацювала, тому команди й зміни не працюють. Перевірте налаштування Codex.",
+    turn: "Codex не зміг закінчити відповідь. Перевірте файли проєкту, перш ніж повторювати.",
+    spend: "Ліміт витрат цього облікового запису Codex вичерпано. Збільште його в обліковому записі або виберіть інший профіль.",
+    access: "Пісочниця Codex на цьому комп’ютері не готова, тому проєкт відкрито лише для читання і про кожну зміну буде запит.",
+    limit: "{name}: ліміт Codex закінчився посеред роботи. Зроблене залишилося у файлах. Ліміт скинеться {time}, після цього напишіть «продовжуй».",
+    photo: "Codex приймає фото у форматі PNG, JPEG або WebP. Збережіть це фото в іншому форматі.",
+  },
+  ro: {
+    start: "Cererea către Codex nu a putut fi pornită. Încearcă din nou.",
+    profile: "Acest profil Codex nu a fost găsit. Alege altul în setări.",
+    folder: "Dosarul proiectului nu a fost găsit.",
+    images: "Codex acceptă până la 8 fotografii, 20 MB în total, în format PNG, JPEG sau WebP.",
+    cli: "Programul Codex nu a fost găsit. Instalează Codex sau indică în setări calea către codex.exe.",
+    closed: "Codex s-a închis înainte de a termina răspunsul. Verifică fișierele proiectului înainte de a repeta.",
+    inspect: "Această versiune Codex nu poate fi limitată la citire. Actualizează Codex.",
+    thread: "Codex nu a putut începe conversația. Verifică setările acestui profil.",
+    timeout: "Codex nu a răspuns la timp. Încearcă din nou.",
+    signIn: "Acest profil Codex nu este autentificat. Autentifică-te în pagina de setări. Într-un profil creat în afara NeoVan te autentifici din Codex.",
+    context: "Conversația este prea lungă pentru model. Începe un chat nou.",
+    busy: "Serverul Codex este supraîncărcat. Încearcă peste câteva minute.",
+    network: "Conexiunea cu serverul Codex s-a întrerupt. Verifică internetul și încearcă din nou.",
+    model: "Modelul din setările Codex nu este disponibil pentru acest cont.",
+    policy: "Codex a refuzat această cerere din cauza regulilor sale.",
+    sandbox: "Izolarea Codex nu a funcționat, așa că editările și comenzile nu merg. Verifică setările Codex.",
+    turn: "Codex nu a putut termina răspunsul. Verifică fișierele proiectului înainte de a repeta.",
+    spend: "Limita de cheltuieli a acestui cont Codex s-a epuizat. Mărește-o în cont sau alege alt profil.",
+    access: "Izolarea Codex nu este pregătită pe acest computer, așa că proiectul este doar pentru citire și fiecare editare cere permisiunea.",
+    limit: "{name}: limita Codex s-a epuizat în mijlocul lucrului. Ce s-a făcut a rămas în fișiere. Limita se resetează {time}, apoi scrie „continuă”.",
+    photo: "Codex acceptă fotografii PNG, JPEG sau WebP. Salvează fotografia în alt format.",
+  },
+};
+export type CodexProblem = keyof typeof problems.en;
+export const codexProblem = (lang: Lang, code: string) => problems[lang][code in problems.en ? code as CodexProblem : "turn"];
 
 export function useCodex() {
   const [engine, setEngine] = useState<"opencode" | "codex">(() => localStorage.getItem("neovan.engine") === "codex" ? "codex" : "opencode");
@@ -79,6 +184,12 @@ export function useCodex() {
   const profileNow = useRef(profile);
   profileNow.current = profile;
   const accountRequest = useRef(0);
+  const path = useRef(cliPath);
+  path.current = cliPath;
+  const [ready] = useState(() => signedIn(id =>
+    invoke<CodexAccount>("codex_account", { profile: id, cliPath: path.current.trim() || undefined }).then(a => a.signedIn)));
+  // A window that was loaded again shows no turn of Codex, so none may go on unseen.
+  useEffect(() => { if (isTauri()) void invoke("codex_reset").catch(() => {}); }, []);
   const refreshProfiles = useCallback(() => {
     if (!isTauri()) return;
     void invoke<CodexProfile[]>("codex_profiles").then(rows => {
@@ -122,10 +233,16 @@ export function useCodex() {
     const subscription = listen<LoginEvent>("codex-login", ({ payload }) => {
       if (!active) return;
       setLoginState(old => old?.profile === payload.profile ? { profile: payload.profile, status: payload.status } : old);
+      ready.forget(payload.profile);
       if (payload.status === "completed" && payload.profile === profileNow.current) void refreshAccount(payload.profile);
     });
     return () => { active = false; void subscription.then(unlisten => unlisten()).catch(() => {}); };
-  }, [refreshAccount]);
+  }, [refreshAccount, ready]);
+  // A turn found out that the sign-in is gone.
+  const signedOut = useCallback((id: string) => {
+    ready.forget(id);
+    if (id === profileNow.current) setAccount(old => old && { ...old, signedIn: false });
+  }, [ready]);
   const createProfile = async (name: string) => {
     const clean = name.trim();
     if (!clean || clean.length > 40 || !isTauri()) return undefined;
@@ -137,9 +254,11 @@ export function useCodex() {
       return created;
     } catch { setProfileProblem("create"); return undefined; }
   };
+  const cancelled = useRef(new Set<string>());
   const startLogin = async (target = profileNow.current) => {
     if (!target || !isTauri()) return;
     setProfileProblem(undefined);
+    cancelled.current.delete(target);
     setLoginState({ profile: target, status: "starting" });
     try {
       const info = await invoke<{ verificationUrl: string; userCode: string }>("codex_login_start", { profile: target, cliPath: cliPath.trim() || undefined });
@@ -150,12 +269,15 @@ export function useCodex() {
       }
       setLoginState(old => old?.profile === target && old.status === "starting" ? { profile: target, status: "pending", ...info } : old);
     } catch {
+      // The Cancel button ends the wait the same way.
+      if (cancelled.current.has(target)) return;
       setLoginState(old => old?.profile === target && old.status === "starting" ? { profile: target, status: "failed" } : old);
       setProfileProblem("login");
     }
   };
   const cancelLogin = async (target = loginState?.profile) => {
     if (!target) return;
+    cancelled.current.add(target);
     try { await invoke("codex_login_cancel", { profile: target }); } catch { /* already stopped */ }
     setLoginState({ profile: target, status: "cancelled" });
   };
@@ -166,7 +288,7 @@ export function useCodex() {
     } catch { /* preferences are optional */ }
   }, [engine, profile, cliPath, rotation, limits]);
   return { engine, setEngine, profile, setProfile, profiles, cliPath, setCliPath, refreshProfiles,
-    rotation, setRotation, limits, limitsOf, recordLimit, account, accountLoading, refreshAccount, createProfile, startLogin, cancelLogin, loginState, profileProblem };
+    rotation, setRotation, limits, limitsOf, recordLimit, ready, signedOut, account, accountLoading, refreshAccount, createProfile, startLogin, cancelLogin, loginState, profileProblem };
 }
 
 // Store only thread identifiers. Each profile and folder has a separate conversation.
@@ -180,12 +302,20 @@ export function forgetCodexThread(sid: string, except?: string) {
   } catch { /* storage may be unavailable */ }
 }
 
+// The kinds of limits that pass by themselves. The others need a decision of the user.
+const PASSING = ["rateLimitExceeded", "usageLimitExceeded"];
+
 export async function codexChat(o: {
-  sid: string; root: string; profile: string; cliPath: string; prompt: string; freshPrompt: string; fresh: boolean; mode: PermissionMode | "inspect"; images?: string[];
+  sid: string; root: string; profile: string; name?: string; cliPath: string; prompt: string; freshPrompt: string; fresh: boolean; mode: PermissionMode | "inspect"; images?: string[];
   scope?: string; persist?: boolean;
   runs: Map<string, string>; stopped: () => boolean; display: (text: string) => void;
-  approve: (action: Approval) => Promise<boolean>; errorLabel: string;
-  change: (files: FileChange[]) => void;
+  approve: (action: Approval) => Promise<boolean>;
+  // A code of codexProblem: why there is no whole reply, or a note about the access.
+  problem?: (code: string) => void;
+  step?: (now?: Step) => void;
+  change?: (files: FileChange[]) => void;
+  // All edits of this turn, once it is over.
+  made?: (edits: CodexEdit[]) => Promise<void>;
 }): Promise<Outcome> {
   if (o.stopped()) return "cancelled";
   const key = threadKey(o.sid, o.root, o.profile, o.scope);
@@ -193,38 +323,52 @@ export async function codexChat(o: {
   if (persist && !o.scope) forgetCodexThread(o.sid, key);
   const runKey = o.scope ? JSON.stringify([o.sid, o.scope]) : o.sid;
   const runId = crypto.randomUUID();
-  let text = "", threadId: string | undefined, failed = false;
+  let threadId: string | undefined, failed: string | undefined, step: string | undefined;
   let limit: ModelPause | undefined;
-  const changes = new Map<string, FileChange>();
+  let worked = false;
+  let changes: FileChange[] = [];
+  const edits: CodexEdit[] = [];
+  // Codex writes several messages in one reply.
+  const messages = new Map<string, string>();
+  const text = () => [...messages.values()].filter(Boolean).join("\n\n");
   let previous: string | undefined;
   try { if (persist) { previous = o.fresh ? undefined : localStorage.getItem(key) ?? undefined; localStorage.removeItem(key); } } catch { /* continue without persistence */ }
+  let ended = () => {};
+  const end = new Promise<void>(resolve => { ended = resolve; });
   const channel = new Channel<CodexEvent>();
   channel.onmessage = event => {
-    if (event.type === "thread") threadId = event.threadId;
-    else if (event.type === "delta") { text += event.text; if (!o.stopped()) o.display(text); }
-    else if (event.type === "change") {
-      const lines = event.diff.split(/\r?\n/).filter(l => /^[ +\-@]/.test(l) && !/^(---|\+\+\+) /.test(l)).slice(0, 300).map(l => l.slice(0, 500));
-      changes.set(event.path, { path: event.path, lines, added: lines.filter(l => l[0] === "+").length,
-        removed: lines.filter(l => l[0] === "-").length, cut: lines.length >= 300 });
-      o.change([...changes.values()]);
+    if (event.type === "end") ended();
+    else if (event.type === "thread") threadId = event.threadId;
+    else if (event.type === "access") o.problem?.("access");
+    else if (event.type === "delta") {
+      messages.set(event.id, (messages.get(event.id) ?? "") + event.text);
+      if (!o.stopped()) o.display(text());
     }
-    else if (event.type === "done" && event.text && !text) { text = event.text; if (!o.stopped()) o.display(text); }
+    else if (event.type === "step") {
+      worked = true;
+      if (event.kind) {
+        step = event.id;
+        const text = event.kind === "edit" ? (event.text ?? "").split(", ").map(path => relative(o.root, path)).join(", ") : event.text ?? "";
+        if (!o.stopped()) o.step?.({ kind: event.kind, text, id: event.id });
+      } else if (step === event.id) { step = undefined; o.step?.(undefined); }
+    }
+    else if (event.type === "change") {
+      edits.push(event.change);
+      changes = joinChanges(changes, [shownEdit(o.root, event.change)]);
+      o.change?.(changes);
+    }
     else if (event.type === "limit") {
-      // Spending and session budgets require an explicit user decision.
-      if (!["rateLimitExceeded", "usageLimitExceeded"].includes(event.reason)) {
-        failed = true;
-        if (!o.stopped()) o.display([text, o.errorLabel + ": " + event.reason].filter(Boolean).join("\n\n"));
-        return;
-      }
+      if (!PASSING.includes(event.reason)) { failed = "spend"; return; }
       const reset = typeof event.resetsAt === "number" ? event.resetsAt * 1000 : 0;
       const known = Number.isFinite(reset) && reset > Date.now();
-      limit = { name: o.profile, until: known ? reset : Date.now() + 15 * 60_000, estimated: !known,
-        partial: event.partial !== false || !!text || changes.size > 0 };
+      // A turn that only reads is safe to repeat, whatever it has written.
+      limit = { name: o.name ?? o.profile, until: known ? reset : Date.now() + 15 * 60_000, estimated: !known, partial: event.partial && o.mode !== "inspect" };
     }
-    else if (event.type === "error") { failed = true; if (!limit && !o.stopped()) o.display([text, o.errorLabel + ": " + event.message].filter(Boolean).join("\n\n")); }
+    else if (event.type === "error") failed = event.code;
     else if (event.type === "approval") {
-      const kind = event.kind ?? "run";
-      const action: Approval = { kind, label: event.description, text: event.description, native: true };
+      const shown = (event.changes ?? []).map(edit => shownEdit(o.root, edit));
+      const action: Approval = { kind: event.kind, label: shown.map(c => c.path).join(", ") || event.description,
+        text: event.description, native: true, ...(shown.length && { changes: joinChanges([], shown) }) };
       void (o.stopped() || o.mode === "inspect" ? Promise.resolve(false) : o.approve(action)).then(allow =>
         invoke("codex_respond", { id: event.id, allow: allow && !o.stopped() })
       ).catch(() => {});
@@ -232,14 +376,21 @@ export async function codexChat(o: {
   };
   o.runs.set(runKey, runId);
   try {
-    await invoke("codex_answer", { request: { runId, profile: o.profile, root: o.root, threadId: previous, prompt: previous ? o.prompt : o.freshPrompt, mode: o.mode, images: o.images, cliPath: o.cliPath.trim() || undefined }, onEvent: channel });
+    await invoke("codex_answer", { request: { runId, profile: o.profile, root: o.root, threadId: previous, prompt: previous ? o.prompt : o.freshPrompt, freshPrompt: o.freshPrompt, mode: o.mode, images: o.images, cliPath: o.cliPath.trim() || undefined }, onEvent: channel })
+      .catch(() => { failed ??= limit ? undefined : "turn"; });
+    // Large events can come after the answer of the command itself.
+    await Promise.race([end, new Promise(resolve => setTimeout(resolve, 5000))]);
+    if (step) o.step?.(undefined);
+    if (edits.length) await o.made?.(edits);
     if (o.stopped()) return "cancelled";
     if (limit) return limit;
-    if (failed) return "localError";
+    if (failed) {
+      o.problem?.(failed);
+      // Nothing was done yet, so another profile may answer.
+      return failed === "signIn" && !worked && !messages.size ? "unavailable" : "localError";
+    }
     if (persist && threadId) { try { localStorage.setItem(key, threadId); } catch { /* continue without persistence */ } }
-    return text ? "ok" : "emptyReply";
-  } catch {
-    return o.stopped() ? "cancelled" : limit ?? "localError";
+    return text() ? "ok" : "emptyReply";
   } finally { if (o.runs.get(runKey) === runId) o.runs.delete(runKey); }
 }
 

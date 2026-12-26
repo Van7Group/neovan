@@ -23,7 +23,7 @@ import { APP_VERSION, isTauri, type UpdateCheck } from "../../app/updates";
 import { copyText } from "../../app/copyText";
 import { report } from "../../app/diagnostics";
 import type { Provider } from "../../app/useProvider";
-import { codexLabels, codexPathLabel, codexProfileWords, type CodexWindow, type useCodex } from "../../app/codex";
+import { codexLabels, codexPathLabel, codexProblem, codexProfileWords, type CodexWindow, type useCodex } from "../../app/codex";
 import { McpPage } from "./McpPage";
 import { SkillsPage } from "./SkillsPage";
 import { TasksPage, type TasksPageProps } from "./TasksPage";
@@ -84,6 +84,9 @@ function CodexProfiles({ codex, locked }: { codex: ReturnType<typeof useCodex>; 
   const [name, setName] = useState("");
   const [creating, setCreating] = useState(false);
   const login = codex.loginState;
+  // The user may have signed in from Codex itself in the meantime.
+  const { refreshAccount } = codex, signedOut = codex.account?.signedIn === false;
+  useEffect(() => { if (signedOut) void refreshAccount(); }, []);
   const busy = login?.status === "starting" || login?.status === "pending";
   const create = async () => {
     if (creating || !name.trim()) return;
@@ -117,6 +120,7 @@ function CodexProfiles({ codex, locked }: { codex: ReturnType<typeof useCodex>; 
         {/^nv\d+$/.test(codex.profile) && <button type="button" disabled={locked || busy} onClick={() => void codex.startLogin()}>{w.signIn}</button>}
       </div>
     </Row>}
+    {signedOut && !busy && <p className="set-note">{codexProblem(lang, "signIn")}</p>}
     {windowRow(w.primary, codex.account?.primary)}
     {windowRow(w.secondary, codex.account?.secondary)}
     {login && <div className="set-note" role="status">
@@ -342,7 +346,7 @@ export default function SettingsDialog({
                       {codex.engine === "codex" && <CodexProfiles codex={codex} locked={engineLocked} />}
                       {codex.engine === "codex" && <Row name={codexPathLabel(lang)}>
                         <input className="set-select" aria-label={codexPathLabel(lang)} value={codex.cliPath}
-                          disabled={engineLocked} placeholder="C:\\...\\codex.exe" onChange={e => codex.setCliPath(e.target.value)} />
+                          disabled={engineLocked} placeholder={"C:\\...\\codex.exe"} onChange={e => codex.setCliPath(e.target.value)} />
                       </Row>}
                     </>}
                     <Row name={t("language")} desc={t("languageDesc")}>

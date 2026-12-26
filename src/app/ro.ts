@@ -239,7 +239,7 @@ export const ro = {
   share: "Trimite",
   save: "Salvează",
   run: "Execută",
-  nativeNote: "OpenCode trimite rezultatul modelului. Permisiune unică.",
+  nativeNote: "Modelul primește rezultatul. Permisiune unică.",
   shellNote: "PowerShell rulează cu drepturile tale, inclusiv în afara proiectului.",
   privateNote: "Verifică dacă există date private sau chei.",
   before: "Înainte",

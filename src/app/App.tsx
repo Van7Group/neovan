@@ -40,13 +40,14 @@ import { loadSkills, merged, personalCommands, type PersonalSkill } from "./skil
 import { afterRun, damagedTasks, due, edited, oldChats, readTasks, taskAccess, type Task, TASKS_KEY } from "./schedule";
 import { branchAt, damaged, onlyChats, raiseQueued, readyQueues, removeProject, recordRun, removeQueued, restoreWorkspace, saveWorkspace, chatSearchText, SESSION_KEY, type TeamRun } from "./sessions";
 import { useProvider } from "./useProvider";
-import { codexAccessHelp, codexChat, codexFullTitle, codexLabels, forgetCodexThread, stopCodex, useCodex } from "./codex";
-import { applyReplacement, codexOrder, runCodexTeam, type Proposal } from "./codexTeam";
+import { codexAccessHelp, codexChat, codexFullTitle, codexLabels, codexProblem, forgetCodexThread, stopCodex, useCodex } from "./codex";
+import { applyProposals, codexOrder, runCodexTeam, type Proposal } from "./codexTeam";
+import { joinChanges, snapshots, type CodexEdit } from "./codexEdits";
 import { withQuotes, type Quote } from "./quotes";
 import type { ChatMessage } from "./protocols";
 import type { Block, ProjectIcon, ProjectItem } from "../types";
 import { LanguageProvider, newTitles, useLang } from "./i18n";
-import { changeLog, type FileChange, relative } from "./diff";
+import { changeLog, diffFile, type FileChange, relative } from "./diff";
 import { fileProblem, freeModel, hostProfile, place, serverFailure, serverProblem } from "./remote";
 import { ServerDialog } from "../components/project/ServerDialog";
 import { ServerHealth } from "../components/project/ServerHealth";
@@ -348,7 +349,8 @@ function Shell() {
   const provider = useProvider(working);
   const codex = useCodex();
   const useCodexEngine = codex.engine === "codex";
-  const readyEngine = useCodexEngine ? !!codex.profile : !!provider.selected?.ready;
+  const codexSignedOut = useCodexEngine && codex.account?.signedIn === false;
+  const readyEngine = useCodexEngine ? !!codex.profile && !codexSignedOut : !!provider.selected?.ready;
   useEffect(() => { if (isTauri()) void invoke("tray_words", { open: t("trayOpen"), quit: t("trayQuit") }).catch(() => {}); }, [lang]);
   const [stages, setStages] = useState<Record<string, EngineStage>>({});
   const [starts, setStarts] = useState<Record<string, number>>({});
@@ -631,8 +633,7 @@ function Shell() {
       if (!root || (codex.limitsOf().get(codex.profile) ?? 0) > Date.now()) return;
       void codexChat({ sid: target, root, profile: codex.profile, cliPath: codex.cliPath, scope: "hint", persist: false,
         mode: "inspect", runs: codexRuns.current, stopped, display, approve: async () => false,
-        prompt: "", freshPrompt: ask.map(m => m.role + ": " + m.content).join("\n"), fresh: true,
-        errorLabel: codexLabels(lang)[3], change: () => {} }).then(finish).catch(() => {});
+        prompt: "", freshPrompt: ask.map(m => m.role + ": " + m.content).join("\n"), fresh: true }).then(finish).catch(() => {});
     } else if (provider.local) {
       // Dedicated hint pool (slot, not a worker): workers reject project-less
       // prompts, and chat slots must stay free for the next real message.
@@ -763,7 +764,7 @@ function Shell() {
     if (root && !connected) { void (place(root) ? reconnect(projectId, root) : pickFolder(projectId)); return false; }
     const host = place(root)?.host;
     if (useCodexEngine && (!root || host)) { setFolderError(host ? codexLabels(lang)[4] : t("openFolder")); return false; }
-    if (useCodexEngine && images?.some(i => !/^image\/(png|jpeg|webp)$/.test(i.mediaType))) { setFolderError(t("badImage")); return false; }
+    if (useCodexEngine && images?.some(i => !/^image\/(png|jpeg|webp)$/.test(i.mediaType))) { setFolderError(codexProblem(lang, "photo")); return false; }
     if (host && provider.local && !useCodexEngine && !freeModel(provider.selected!.id)) { setFolderError(t("serverFreeOnly")); return false; }
     // No mode picker: the request itself decides plan-only, team, or plain chat.
     const command = expand(text);
@@ -985,29 +986,56 @@ function Shell() {
     const carry = carrier(history, value => display(value));
     const codexProfiles = codexOrder(codex.profile, codex.profiles.map(p => p.id), codex.rotation);
     const codexLimits = codex.limitsOf();
-    const limitCodex = (profile: string, result: Outcome): Outcome => {
-      if (typeof result !== "object") return result;
-      codex.recordLimit(profile, result.until);
-      codexLimits.set(profile, result.until);
-      return result.partial ? "cutReply" : result;
+    const codexName = (id: string) => codex.profiles.find(p => p.id === id)?.name ?? "Codex";
+    // Why there is no whole reply, in the words of the user.
+    let codexTrouble = "";
+    // Until when a profile is on its limit. The shared list also holds profiles that only answer another chat.
+    const resets = new Map(Object.entries(codex.limits));
+    const readFile = (path: string) => invoke<string | null>("project_action", { root, action: { tool: "read", path } });
+    const codexCall = async (profile: string, options: Omit<Parameters<typeof codexChat>[0], "sid" | "root" | "profile" | "name" | "cliPath" | "runs" | "stopped" | "approve">) => {
+      const result = await codexChat({ sid, root: root!, profile, name: codexName(profile), cliPath: codex.cliPath, runs: codexRuns.current, stopped: isStopped,
+        approve: action => held() ? asked("Codex", action, false) : Promise.resolve(false),
+        problem: code => {
+          if (code === "access") { setFolderError(codexProblem(lang, code)); return; }
+          if (code === "signIn") codex.signedOut(profile);
+          codexTrouble = codexProblem(lang, code);
+        },
+        made: async (edits: CodexEdit[]) => { await copies?.add(await snapshots(root!, edits, readFile)); }, ...options });
+      if (typeof result === "object") {
+        codex.recordLimit(profile, result.until);
+        codexLimits.set(profile, result.until);
+        resets.set(profile, result.until);
+      }
+      return result;
     };
     const codexSingle = async (onText: (value: string) => void): Promise<Outcome> => {
       if (!root) return "localError";
       const notes = await memory();
-      return withCandidates(codexProfiles.map(id => ({ key: id, label: id, value: id })), codexLimits, isStopped,
+      const result = await withCandidates(codexProfiles.map(id => ({ key: id, label: id, value: id })), codexLimits, isStopped,
         async (profile, retry) => {
-          const label = codex.profiles.find(p => p.id === profile)?.name ?? "Codex";
-          patchReply(sid, replyAt, { by: profile === codex.profile ? undefined : label,
-            swap: profile === codex.profile ? undefined : t("swapOther", { model: label, chosen: codex.profiles.find(p => p.id === codex.profile)?.name ?? "Codex" }) });
-          const result = await codexChat({ sid, root, profile, cliPath: codex.cliPath,
-            mode: decided === "plan" ? "inspect" : mode, runs: codexRuns.current, stopped: isStopped, display: onText,
-            approve: action => held() ? asked("Codex", action, false) : Promise.resolve(false),
+          const other = profile !== codex.profile, until = resets.get(codex.profile) ?? 0;
+          if (other && !await codex.ready.ask(profile)) return "unavailable";
+          if (isStopped()) return "cancelled";
+          const names = { model: codexName(profile), chosen: codexName(codex.profile) };
+          patchReply(sid, replyAt, { by: other ? names.model : undefined,
+            swap: !other ? undefined : until > Date.now() ? t("swapLimit", { ...names, time: clock(until) }) : t("swapOther", names) });
+          codexTrouble = "";
+          const result = await codexCall(profile, { mode: decided === "plan" ? "inspect" : mode, display: onText, step: onStep,
             prompt: history[history.length - 1].content, freshPrompt: wholePrompt(history, notes) +
               (retry ? "\nAn earlier profile reached its limit. Check the current files before continuing." : ""),
-            fresh: retry || !!resume || !!reviewer, images: images?.map(imageDataUrl), errorLabel: codexLabels(lang)[3],
+            fresh: retry || !!resume || !!reviewer, images: images?.map(imageDataUrl),
             change: files => { landed(files); setRevision(n => n + 1); } });
-          return limitCodex(profile, result);
+          // Never repeat a turn that may already have performed work. The user goes on after the reset.
+          if (typeof result === "object" && result.partial) {
+            codexTrouble = codexProblem(lang, "limit").replace("{name}", codexName(profile)).replace("{time}", new Date(result.until).toLocaleString(lang));
+            return "cutReply";
+          }
+          return result;
         });
+      // Profiles without a sign-in do not hide that the chosen one only waits for its limit.
+      const until = resets.get(codex.profile) ?? 0;
+      return result === "unavailable" && until > Date.now() ? { name: codexName(codex.profile), until }
+        : typeof result === "object" ? { ...result, name: codexName(result.name) } : result;
     };
     const request = (onText: (value: string) => void): Promise<Outcome> =>
       useCodexEngine && root ? codexSingle(onText) :
@@ -1040,41 +1068,41 @@ function Shell() {
       if (!root) return "localError";
       forgetCodexThread(sid);
       const notes = await memory();
-      const changes = new Map<string, FileChange>();
-      const addChanges = (files: FileChange[]) => {
-        for (const file of files) changes.set(file.path.toLowerCase(), file);
-        landed([...changes.values()]);
-        setRevision(n => n + 1);
-      };
+      // Edits of agents and of turns that are over. The turn at work sends its own list anew each time.
+      let settled: FileChange[] = [];
+      const show = (now: FileChange[] = []) => { landed(joinChanges(settled, now)); setRevision(n => n + 1); };
       let approvals = Promise.resolve();
-      const apply = async (edits: Proposal[]) => {
-        for (const edit of edits) {
-          if (!held() || sensitive({ kind: "write", label: edit.path, text: "" })) return false;
-          const before = await invoke<string | null>("project_action", { root, action: { tool: "read", path: edit.path } });
-          const after = applyReplacement(before, edit);
-          const action: Approval = { kind: "write", label: edit.path, text: after, before };
-          const decision = approvals.then(() => approve(action));
+      const apply = (edits: Proposal[]) => applyProposals(edits, {
+        read: readFile,
+        allow: async ({ path, before, after }) => {
+          if (!held() || sensitive({ kind: "write", label: path, text: "" })) return false;
+          const decision = approvals.then(() => approve({ kind: "write", label: path, text: after, before }));
           approvals = decision.then(() => {}, () => {});
-          if (!await decision || !held()) return false;
-          await copies?.before([edit.path]);
-          try { await invoke("project_action", { root, action: { tool: "write", path: edit.path, before, content: after } }); }
-          finally { await copies?.after([edit.path]); }
-          if (log) addChanges(log(edit.path, before ?? "", after));
-        }
-        return true;
-      };
+          return await decision && held();
+        },
+        write: async ({ path, before, after }) => {
+          if (!held()) throw Error("Stopped");
+          await copies?.before([path]);
+          try { await invoke("project_action", { root, action: { tool: "write", path, before, content: after } }); }
+          finally { await copies?.after([path]); }
+          settled = joinChanges(settled, [diffFile(path, before ?? "", after)]);
+          show();
+        },
+      });
       return runCodexTeam({ request: history[history.length - 1].content, historyContext: wholePrompt(history, notes) + "\n\n",
-        resume: resume?.jobs, profiles: codexProfiles, limits: codexLimits, stopped: isStopped, wait: waiting,
-        nameOf: id => codex.profiles.find(p => p.id === id)?.name ?? "Codex",
+        resume: resume?.jobs, profiles: await codex.ready.filter(codexProfiles, codex.profile), limits: codexLimits, stopped: isStopped, wait: waiting,
+        nameOf: codexName,
         cancel: () => stopCodex(codexRuns.current, sid), display, apply,
         progress: state => { if (run) setRuns(prev => recordRun(prev, { ...run, ...state })); },
-        call: async (profile, prompt, inspect, worker, show) => {
-          const result = await codexChat({ sid, root, profile, cliPath: codex.cliPath, scope: worker + "-" + crypto.randomUUID(), persist: false,
-            mode: inspect ? "inspect" : mode, runs: codexRuns.current, stopped: isStopped, display: show,
-            approve: action => held() ? asked("Codex", action, false) : Promise.resolve(false), prompt, freshPrompt: prompt, fresh: true,
-            images: worker === 0 ? images?.map(imageDataUrl) : undefined, errorLabel: codexLabels(lang)[3], change: addChanges });
-          return limitCodex(profile, result);
-        } });
+        call: async (profile, prompt, inspect, worker, text) => {
+          let made: FileChange[] = [];
+          codexTrouble = "";
+          const result = await codexCall(profile, { scope: worker + "-" + crypto.randomUUID(), persist: false,
+            mode: inspect ? "inspect" : mode, display: text, step: inspect ? undefined : onStep, prompt, freshPrompt: prompt, fresh: true,
+            images: worker === 0 ? images?.map(imageDataUrl) : undefined, change: files => show(made = files) });
+          settled = joinChanges(settled, made);
+          return result;
+        } }).then(result => typeof result === "object" ? { ...result, name: codexName(result.name) } : result);
     };
     let stalled = false;
     const single = async () => {
@@ -1164,7 +1192,8 @@ function Shell() {
             time: new Date(result.until).toLocaleString(lang),
           }) + (crew ? " " + t("teamLimit") : "")
           : provider.local && result === 429 ? t("profileRateLimit") + (crew ? " " + t("teamLimit") : "")
-          : useCodexEngine && result === "localError" ? (textSoFar ? "" : codexLabels(lang)[3])
+          : useCodexEngine && codexTrouble && ["localError", "cutReply", "unavailable"].includes(String(result)) ? codexTrouble
+          : useCodexEngine && result === "localError" ? codexLabels(lang)[3]
           : result === "stalled" ? t("modelStalled")
           : result === "engineTimeout" || result === "engineDisconnected" ? t(result) + " " + t("checkBeforeRetry")
           : serverFailure(result) ? trouble(result)
@@ -1725,7 +1754,7 @@ function Shell() {
               </div></div> : null}
               <Activity mode={viewed ? "hidden" : "visible"}>
                 <Composer
-                  codex={useCodexEngine ? { name: codex.profiles.find(p => p.id === codex.profile)?.name, open: () => setSettingsPage("general") } : undefined}
+                  codex={useCodexEngine ? { signedOut: codexSignedOut, name: codex.profiles.find(p => p.id === codex.profile)?.name, open: () => setSettingsPage("general") } : undefined}
                   key={activeSessionId}
                   answering={answering} limitUntil={limitUntil}
                   history={counts.history}

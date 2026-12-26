@@ -77,7 +77,7 @@ pub fn run() {
             mcp::mcp_list, mcp::mcp_save, mcp::mcp_change, mcp::mcp_check,
             skills::skills_list, skills::skills_add, skills::skills_change,
             opencode::stop_opencode, opencode::answer_opencode,
-            codex::codex_profiles, codex::codex_answer, codex::codex_respond, codex::codex_stop,
+            codex::codex_profiles, codex::codex_answer, codex::codex_respond, codex::codex_stop, codex::codex_reset,
             codex::codex_profile_create, codex::codex_login_start, codex::codex_login_cancel, codex::codex_account,
             tray::tray_words, tray::autostart, tray::before_restart, tray::after_failed_install
         ])
