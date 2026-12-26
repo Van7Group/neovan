@@ -1,8 +1,96 @@
-# Checks src-tauri/src/away.py with an engine that only pretends. Needs Linux: python3 tests/away_helper.py
+# Checks src-tauri/src/away.py with an engine that only pretends. The first part runs
+# anywhere, the rest needs Linux: python3 tests/away_helper.py
 import json, os, stat, subprocess, sys, tempfile, time, uuid
 
 source = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../src-tauri/src/")
 text = {name: open(source + name, encoding="utf-8").read().replace("\r", "") for name in ("remote.py", "away.py", "remote.sh")}
+
+
+class Clock:
+    # Time that passes only when the runner sleeps.
+    def __init__(self): self.now = 1e9
+    def time(self): return self.now
+    monotonic = time
+    def sleep(self, seconds): self.now += seconds
+
+
+def led(script, hours=1, models=("a", "b"), held={}):
+    """Runs the runner without an engine. script(module, model, clock) stands for one attempt. Returns the end, the calls and the events."""
+    with tempfile.TemporaryDirectory() as folder:
+        with open(folder + "/job.json", "w") as file:
+            json.dump({"root": folder, "models": models, "hours": hours, "held": held}, file)
+        body, module, args = text["away.py"].split("\nsignal.signal(")[0], {}, sys.argv
+        sys.argv = ["run.py", folder]
+        try: exec(body, module)
+        finally: sys.argv = args
+        clock, calls = Clock(), []
+        module["time"], module["began"] = clock, clock.now
+        def attempt(model):
+            calls.append((model, clock.now - module["began"]))
+            return script(module, model, clock)
+        module["attempt"] = attempt
+        try: end = module["lead"]() or "ok"
+        except module["End"] as error: end = str(error)
+        module["events"].close()
+        with open(folder + "/events.jsonl", encoding="utf-8") as file: return end, calls, [json.loads(line) for line in file]
+
+
+def fail(data, code=-32603):
+    def script(module, model, clock): raise module["failure"]({"code": code, "message": "x", "data": data})
+    return script
+
+# A limit is seen wherever the engine puts it, with the pause it names.
+for data in ({"status": 429}, {"statusCode": "429"}, {"status": 500, "error": {"statusCode": 429}}, {"error": {"data": {"statusCode": 429}}}):
+    end, calls, events = led(fail({**data, "retryAfterMs": 600000}), models=["a"])
+    assert next(e for e in events if "cut" in e)["cut"] == "limit", data
+    assert abs(calls[1][1] - 600) < 3, (data, calls)
+assert next(e for e in led(fail({"service": "session", "errorName": "provider.rate-limit"}))[2] if "cut" in e)["cut"] == "limit"
+# The engine 2.6.6 tells of a refused key by a code of its own, without a status.
+assert led(fail({}, -32000), models=["a"])[0] == "refused"
+assert led(fail({"error": {"statusCode": 429, "retryAfterMs": 600000}}), models=["a"])[1][1][1] > 590
+assert next(e for e in led(fail(None, 429))[2] if "cut" in e)["cut"] == "limit"
+assert next(e for e in led(fail("text"))[2] if "cut" in e)["cut"] == "rejected"
+
+# A request the provider will never take ends the task soon and under its own name.
+for data in ({"status": 401}, {"error": {"statusCode": 403}}, {"statusCode": "404"}, {"status": 400}):
+    end, calls, events = led(fail(data))
+    assert end == "refused" and [m for m, _ in calls] == ["a", "b", "a", "b"] and calls[-1][1] < 60, (data, end, calls)
+def absent(module, model, clock): raise module["Cut"]("model", lasting=True)
+assert led(absent)[0] == "refused"
+# The others go on without such a model.
+def one(module, model, clock):
+    if model == "a": raise module["failure"]({"data": {"status": 401}})
+    if clock.now - module["began"] < 200:
+        clock.sleep(100)
+        raise module["Cut"]("stalled")
+end, calls, _ = led(one)
+assert end == "ok" and [m for m, _ in calls].count("a") == 2, calls
+# A failure that may pass keeps the long pause.
+for data in ({"status": 503}, {"status": 408}, {}):
+    end, calls, events = led(fail(data))
+    assert end == "failed" and len(calls) == 6 and calls[2][1] >= 600, (data, end, calls)
+    # And it is not shown as a limit.
+    assert not any("limit" in e for e in events), events
+
+# Near the end of the time a failure is still a failure.
+def late(module, model, clock):
+    clock.sleep(3300 if clock.now == module["began"] else 0)
+    raise module["Cut"]("stalled")
+for models in (["a", "b"], ["a"]):
+    end, calls, events = led(late, models=models)
+    assert end == "failed" and not any("limit" in e for e in events), (end, calls, events)
+def last(module, model, clock):
+    clock.sleep(3590)
+    raise module["Cut"]("stalled")
+assert led(last, models=["a"])[0] == "time"
+# Only a real limit is called one.
+end, _, events = led(fail({"status": 429, "retryAfterMs": 7200000}))
+assert end == "limit" and any("limit" in e for e in events)
+
+if not hasattr(os, "killpg"):
+    print("ok, without the part that needs Linux")
+    sys.exit()
+
 ENGINE = r'''#!/usr/bin/env python3
 import json, os, sys, time
 if "acp" not in sys.argv: sys.exit(0)

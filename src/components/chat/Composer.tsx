@@ -1,20 +1,30 @@
 import { QuoteEditor } from "./Quotes";
 import type { Quote } from "../../app/quotes";
-import { type RefObject, useEffect, useRef, useState } from "react";
-import { ArrowUp, Check, ShieldCheck, ShieldAlert, FileText, ListPlus, MoonStar, Plus, Search, Square, X } from "lucide-react";
+import { type RefObject, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { menuKeys } from "../ui/menuKeys";
+import { Paperclip, Pencil, Quote as Quotation, ArrowUp, Check, ShieldCheck, ShieldAlert, FileText, ListPlus, MoonStar, Plus, Search, Square, X } from "lucide-react";
 import { Lightbox } from "./Lightbox";
-import { type AttachedFile, attachmentImages, attachmentPrompt, canReadAttachment, imageFile, isImageAttachment, readAttachments } from "../../app/attachments";
+import { type AttachedFile, attachmentImages, attachmentPrompt, asFile, canReadAttachment, imageFile, isImageAttachment, readAttachments } from "../../app/attachments";
 import type { ImagePart } from "../../app/protocols";
 import { appCommand, type AppCommand, type CustomCommand, COMMANDS, complete, completion, matchFiles } from "../../app/commands";
 import { DropMenu, PickButton } from "../ui/controls";
 import { useLang } from "../../app/i18n";
 
 import { navigateHistory } from "../../app/sessions";
+import { drafting } from "../../app/draftStore";
 import { plainName, sourceName, effortOptions } from "../../app/provider";
 import { byProvider } from "../../app/providerList";
 import type { Provider } from "../../app/useProvider";
 
 import type { PermissionMode } from "../../app/access";
+
+const RECENT_KEY = "neovan.recentModels";
+function readRecent(): string[] {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(RECENT_KEY) ?? "[]");
+    return Array.isArray(saved) ? saved.filter((v): v is string => typeof v === "string").slice(0, 5) : [];
+  } catch { return []; }
+}
 
 type MenuKind = "access" | "model" | "variant" | null;
 
@@ -75,17 +85,25 @@ interface ComposerProps {
   // When the chosen model can answer again, if it is at its limit.
   limitUntil?: number;
   onStop?: () => void;
-  // Texts of the messages waiting behind the running reply, oldest first.
-  queued?: string[];
+  // Messages waiting behind the running reply, oldest first, with how much comes along.
+  queued?: { text: string; files: number; quotes: number }[];
+  // Takes a message out of the queue and returns what belongs next to its text.
+  onEditQueued?: (index: number) => { images?: string[]; files?: AttachedFile[] } | undefined;
+  onRaiseQueued?: (index: number) => void;
   onClearQueue?: () => void;
   onRemoveQueued?: (index: number) => void;
   openProviders: () => void;
   variant: string;
   onVariantChange: (v: string) => void;
   onSend: (text: string, historyText?: string, images?: ImagePart[], files?: AttachedFile[]) => boolean;
-  // Pictures of the message a branch was started from.
-  startImages?: string[];
-  startFiles?: AttachedFile[];
+  chat: string;
+  // The queue is left from before a restart and waits for the user.
+  held?: boolean;
+  onReleaseQueue: () => void;
+  // The attached files changed. Resolves to false when they could not be saved.
+  onFiles: (saved: Promise<boolean>) => void;
+  // Reads what the earlier messages of this chat need before the next one goes out.
+  onPrepare: () => Promise<unknown>;
 }
 
 export default function Composer({
@@ -95,11 +113,11 @@ export default function Composer({
   access,
   onAccessChange, away, onAway,
   provider,
-  busy, working, answering, limitUntil, onStop, queued, onClearQueue, onRemoveQueued,
+  busy, working, answering, limitUntil, onStop, queued, onClearQueue, onRemoveQueued, onEditQueued, onRaiseQueued,
   openProviders,
   variant,
   onVariantChange,
-  onSend, startImages, startFiles,
+  onSend, chat, held, onReleaseQueue, onFiles, onPrepare,
 }: ComposerProps) {
   const { t, lang } = useLang();
   const modes = {
@@ -117,8 +135,14 @@ export default function Composer({
   const hasSource = provider.local || connections.length > 0;
   const [query, setQuery] = useState("");
   const current = selected?.value;
+  const [recent, setRecent] = useState(readRecent);
   const chooseModel = (value?: string) => {
-    if (value) provider.selectModel(value);
+    if (value) {
+      provider.selectModel(value);
+      const next = [value, ...recent.filter(v => v !== value)].slice(0, 5);
+      setRecent(next);
+      try { localStorage.setItem(RECENT_KEY, JSON.stringify(next)); } catch { /* in memory */ }
+    }
     setMenu(null);
   };
   const modelName = provider.engineStage ? t(provider.engineStage) : selected ? plainName(selected.name) + (provider.local ? "" : " (" + sourceName(selected) + ")") + (selected.ready ? "" : ", " + unavailable(selected.pause))
@@ -131,8 +155,15 @@ export default function Composer({
     [m.id, m.name, sourceName(m)].join(" ").toLowerCase().includes(query.trim().toLowerCase())
   ));
   const matches = groups.flat();
-  const [files, setFiles] = useState<File[]>(() => [...(startImages ?? []).map(imageFile),
-    ...(startFiles ?? []).map(f => new File([f.text ?? ""], f.name))]);
+  // Known names on top while nothing is typed. With one or two models the list itself is short enough.
+  const known = query.trim() || matches.length < 6 ? [] : recent.flatMap(value => matches.find(m => m.value === value) ?? []);
+  const files = useSyncExternalStore(drafting.subscribe, () => drafting.of(chat));
+  const preparing = useSyncExternalStore(drafting.subscribe, () => drafting.sending(chat));
+  const setFiles = (change: (files: File[]) => File[]) => latest.current.onFiles(drafting.set(chat, change));
+  useEffect(() => { void drafting.load(chat); }, [chat]);
+  // Files are read while another chat may be opened. The message still goes out with the newest state.
+  const latest = useRef({ onSend, onFiles });
+  useEffect(() => { latest.current = { onSend, onFiles }; });
   // Up/Down recall through this chat's sent messages. histAt counts steps back
   // from the live draft (0 = draft); the draft is saved on the first step up.
   const [histAt, setHistAt] = useState(0);
@@ -145,11 +176,16 @@ export default function Composer({
   useEffect(() => { if (zoom && !files.includes(zoom)) setZoom(null); }, [files, zoom]);
   const taRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const rowRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!menu) return;
     const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !event.isComposing) setMenu(null);
+      if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
+      event.preventDefault();
+      // The focus goes back to the button that opened the menu, before the menu is gone.
+      if (rowRef.current?.contains(document.activeElement)) rowRef.current.querySelector<HTMLElement>("[aria-haspopup][aria-expanded='true']")?.focus();
+      setMenu(null);
     };
     window.addEventListener("keydown", escape);
     return () => window.removeEventListener("keydown", escape);
@@ -162,12 +198,13 @@ export default function Composer({
     const added = Array.from(picked);
     setFiles((prev) => {
       const seen = new Set(prev.map((f) => `${f.name}:${f.size}`));
-      return [...prev, ...added.filter(f => {
+      const fresh = added.filter(f => {
         const id = f.name + ":" + f.size;
         if (seen.has(id)) return false;
         seen.add(id);
         return true;
-      })];
+      });
+      return fresh.length ? [...prev, ...fresh] : prev;
     });
   };
 
@@ -202,9 +239,11 @@ export default function Composer({
   // The list above the box while a "/command" or "@file" is being typed.
   const [caret, setCaret] = useState(0);
   const [choice, setChoice] = useState(0);
+  // Closed with Escape until the text changes. Without the focus it is only out of sight.
   const [dismissed, setDismissed] = useState(false);
+  const [left, setLeft] = useState(false);
   const [paths, setPaths] = useState<string[]>();
-  const typed = dismissed || histAt > 0 ? undefined : completion(draft, caret);
+  const typed = dismissed || left || histAt > 0 ? undefined : completion(draft, caret);
   const picking = typed?.kind === "file" && !!listFiles;
   useEffect(() => {
     if (!picking) return;
@@ -232,12 +271,10 @@ export default function Composer({
     requestAnimationFrame(() => { taRef.current?.focus(); taRef.current?.setSelectionRange(next.caret, next.caret); });
   };
 
-  const reading = useRef(false);
-  const [preparing, setPreparing] = useState(false);
   const [dragging, setDragging] = useState(false);
   const empty = !draft.trim() && !files.length && !quotes.some(q => q.comment.trim());
   const send = async () => {
-    if (reading.current || preparing) return;
+    if (drafting.sending(chat)) return;
     const text = draft.trim();
     if (empty) return;
     const act = files.length || quotes.length ? undefined : appCommand(text);
@@ -259,28 +296,24 @@ export default function Composer({
     let history = display;
     let images: ImagePart[] = [];
     let attached: AttachedFile[] = [];
-    if (files.length > 0) {
-      reading.current = true;
-      setPreparing(true);
-      try {
+    drafting.setSending(chat, true);
+    try {
+      await onPrepare();
+      if (files.length > 0) {
         const label = t("attachedFilesList", { names: files.map(f => f.name).join(", ") });
         images = await attachmentImages(files);
         const texts = await readAttachments(files);
         history = attachmentPrompt(text, label, texts);
         // Pictures are shown as they are, everything else by its name.
         attached = texts.filter((_, i) => !isImageAttachment(files[i]));
-        if (!taRef.current) return;
-      } finally {
-        reading.current = false;
-        setPreparing(false);
       }
-    }
+    } finally { drafting.setSending(chat, false); }
 
-    if (onSend(display, history === display ? undefined : history, images.length ? images : undefined, attached.length ? attached : undefined)) {
+    if (latest.current.onSend(display, history === display ? undefined : history, images.length ? images : undefined, attached.length ? attached : undefined)) {
       setDraft("");
       setHistAt(0);
       if (quotes.length) onQuotes([]);
-      setFiles([]);
+      if (files.length) setFiles(() => []);
       taRef.current?.focus();
     }
   };
@@ -292,11 +325,23 @@ export default function Composer({
         {!!queued?.length && <div className="queue-row">
           <div className="queue-head">
             <span>{t("queuedMessages", { count: queued.length })}</span>
+            {held && <button type="button" onClick={onReleaseQueue}>{t("sendQueued")}</button>}
             {onClearQueue && <button type="button" onClick={onClearQueue}>{t("clearQueue")}</button>}
           </div>
+          {held && <p className="queue-note">{t("queueHeld")}</p>}
           <ul className="queue-list">
-            {queued.map((text, index) => <li key={index}>
-              <span className="queue-text">{text}</span>
+            {queued.map(({ text, files, quotes }, index) => <li key={index}>
+              <span className="queue-text" title={text}>{text}</span>
+              {files > 0 && <span className="queue-extra" title={t("queuedFiles", { count: files })}><Paperclip size={12} />{files}</span>}
+              {quotes > 0 && <span className="queue-extra" title={t("queuedQuotes", { count: quotes })}><Quotation size={12} />{quotes}</span>}
+              {onRaiseQueued && index > 0 && <button type="button" className="queue-remove" aria-label={t("raiseQueued")} title={t("raiseQueued")}
+                onClick={() => onRaiseQueued(index)}><ArrowUp size={14} /></button>}
+              {onEditQueued && <button type="button" className="queue-remove" disabled={preparing} aria-label={t("editQueued")} title={t("editQueued")}
+                onClick={() => {
+                  const back = onEditQueued(index);
+                  addFiles([...(back?.images ?? []).map(imageFile), ...(back?.files ?? []).map(asFile)]);
+                  taRef.current?.focus();
+                }}><Pencil size={13} /></button>}
               {onRemoveQueued && <button type="button" className="queue-remove"
                 aria-label={t("removeQueued")} title={t("removeQueued")}
                 onClick={() => onRemoveQueued(index)}><X size={14} /></button>}
@@ -305,8 +350,8 @@ export default function Composer({
         </div>}
         <div className={dragging ? "composer dragging" : "composer"}
         >
-          {options.length > 0 && <div className="drop-menu complete-menu" role="listbox">
-            {options.map((value, i) => <button key={value} type="button" role="option" aria-selected={i === chosen}
+          {options.length > 0 && <div className="drop-menu complete-menu" id="complete-menu" role="listbox">
+            {options.map((value, i) => <button key={value} id={"complete-" + i} type="button" tabIndex={-1} role="option" aria-selected={i === chosen}
               ref={i === chosen ? el => el?.scrollIntoView({ block: "nearest" }) : undefined}
               onMouseDown={e => e.preventDefault()} onClick={() => choose(value)} title={typed!.kind === "file" ? value : undefined}>
               {typed!.kind === "file" ? <><FileText size={14} /><span>{value}</span></>
@@ -357,7 +402,10 @@ export default function Composer({
             value={draft}
             onChange={(e) => { setDraft(e.target.value); setHistAt(0); setCaret(e.target.selectionStart); setChoice(0); setDismissed(false); }}
             onSelect={e => setCaret(e.currentTarget.selectionStart)}
-            onBlur={() => setDismissed(true)}
+            aria-label={t("askSomething")}
+            role="combobox" aria-expanded={options.length > 0} aria-controls={options.length ? "complete-menu" : undefined} aria-autocomplete="list"
+            aria-activedescendant={options.length ? "complete-" + chosen : undefined}
+            onBlur={() => setLeft(true)} onFocus={() => setLeft(false)}
             onPaste={e => {
               if (e.clipboardData.files.length) {
                 e.preventDefault();
@@ -415,7 +463,7 @@ export default function Composer({
               }
             }}
           />
-          <div className="composer-row">
+          <div className="composer-row" ref={rowRef}>
             <input
               ref={fileRef}
               type="file"
@@ -438,7 +486,7 @@ export default function Composer({
             {hasSource && <button type="button" className="connection-chip" onClick={openProviders} title={t("providers")}>
               {provider.local ? provider.profile ? "ACP " + provider.profile : "ACP" : "API"}
             </button>}
-            <PickButton model label={answering && !provider.engineStage ? answering.name : modelName} instead={!!answering && !provider.engineStage}
+            <PickButton model popup="dialog" label={answering && !provider.engineStage ? answering.name : modelName} instead={!!answering && !provider.engineStage}
               note={!answering && !provider.engineStage && selected?.ready && limitUntil ? t("limitShort", { time: new Date(limitUntil).toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit" }) }) : undefined}
               title={answering?.why ?? (limitUntil && selected ? t("limitNext", { model: modelName }) : undefined)} open={menu === "model"} onClick={() => {
               setQuery("");
@@ -451,16 +499,16 @@ export default function Composer({
               <span>{t("away")}{away ? ", " + t("awayHours", { n: away }) : ""}</span>
             </button>}
             {showAccess && <button type="button" className="pick-btn access-toggle" data-mode={access}
-              disabled={busy} aria-expanded={menu === "access"} onKeyDown={e => { if (e.key === "Escape") setMenu(null); }} title={modes[access][1]}
+              disabled={busy} aria-haspopup="menu" aria-expanded={menu === "access"} title={modes[access][1]}
               onClick={() => toggle("access")}>
               {access === "autoaccept" ? <ShieldAlert size={14} /> : <ShieldCheck size={14} />}
               <span>{modes[access][0]}</span>
             </button>}
             {showAccess && !busy && menu === "access" && (
-              <div className="drop-menu access-menu" onKeyDown={e => { if (e.key === "Escape") setMenu(null); }}>
+              <div className="drop-menu access-menu" role="menu" aria-label={t("taskAccess")} onKeyDown={e => menuKeys(e)}>
                 <p>{t("accessNote")}</p>
                 {(Object.keys(modes) as PermissionMode[]).map(mode => (
-                  <button key={mode} type="button" aria-pressed={mode === access} onClick={() => {
+                  <button key={mode} type="button" role="menuitemradio" aria-checked={mode === access} autoFocus={mode === access} onClick={() => {
                     onAccessChange(mode);
                     setMenu(null);
                   }}>
@@ -502,22 +550,24 @@ export default function Composer({
             </button>}
 
             {menu === "model" && (
-              <div className="drop-menu model-menu" onKeyDown={e => {
-                if (e.key === "Escape") setMenu(null);
+              <div className="drop-menu model-menu" role="dialog" aria-label={t("chooseModel")} onKeyDown={e => {
+                menuKeys(e, ".model-results button:not(:disabled)");
                 if (!e.nativeEvent.isComposing && e.key === "Enter" && e.target instanceof HTMLInputElement) {
                   const first = query.trim() ? matches.find(m => m.ready && m.free !== false) : undefined;
                   if (first) chooseModel(first.value);
                 }
               }}>
                 <label className="pv-search"><Search size={15} />
-                  <input autoFocus value={query} onChange={e => setQuery(e.target.value)} placeholder={t("searchModel")} />
+                  <input autoFocus value={query} onChange={e => setQuery(e.target.value)} placeholder={t("searchModel")} aria-label={t("searchModel")} />
                 </label>
                 {paid && hasFree && <div className="source-switch model-filter">
                   <button type="button" aria-pressed={freeOnly} onClick={() => setFreeOnly(true)}>{t("onlyFree")}</button>
                   <button type="button" aria-pressed={!freeOnly} onClick={() => setFreeOnly(false)}>{t("allModels")}</button>
                 </div>}
                 <div className="model-results">
-                  {groups.map(group => <div key={group[0].value} className="model-group" role="group">
+                  {(known.length ? [known, ...groups] : groups).map((group, n) => <div key={known.length && !n ? "recent" : group[0].value} className="model-group" role="group"
+                    aria-label={known.length && !n ? t("recentModels") : undefined}>
+                  {!!known.length && !n && <div className="model-recent">{t("recentModels")}</div>}
                   {group.map(m => (
                     <button key={m.value} type="button" disabled={!m.ready} title={m.id} onClick={() => {
                       chooseModel(m.value); taRef.current?.focus();
@@ -536,7 +586,7 @@ export default function Composer({
               </div>
             )}
             {menu === "variant" && (
-              <DropMenu
+              <DropMenu aria-label={t("variantLabel")} onKeyDown={e => menuKeys(e)} ref={el => { el?.querySelector("button")?.focus(); }}
                 items={variants.map((v) => ({ label: v, active: v === variant }))}
                 onPick={(label) => { onVariantChange(label); setMenu(null); }}
               />

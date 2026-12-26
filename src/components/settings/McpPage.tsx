@@ -24,7 +24,7 @@ export function McpPage({ busy: working }: { busy: boolean }) {
     name: t("mcpBadName"), target: t("mcpBadTarget"), secrets: t("mcpBadSecrets"), long: t("mcpLong"), exists: t("mcpExists"),
     start: t("mcpNoStart"), denied: t("mcpDenied"), reply: t("mcpNoReply"),
   };
-  const explain = (error: unknown) => problems[String(error)] ?? t("keyStorage");
+  const explain = (error: unknown) => problems[String(error)] ?? t("mcpStorage");
   useEffect(() => {
     if (isTauri()) void invoke<McpServer[]>("mcp_list").then(setServers, e => setProblem(explain(e)));
   }, []);
@@ -75,7 +75,7 @@ export function McpPage({ busy: working }: { busy: boolean }) {
           onClick={() => setConfirm(server.name)}><Trash2 size={15} /></button>
       </>}
     </div>)}</div>}
-    {adding ? <form className="mcp-form" onSubmit={e => { e.preventDefault(); if (!busy) void save(); }}>
+    {adding ? <form className="mcp-form" data-unsaved={!!(name || target || secrets) || undefined} onSubmit={e => { e.preventDefault(); if (!busy) void save(); }}>
       <label>{t("mcpName")}<input autoFocus className="key-input" value={name} disabled={busy} spellCheck={false} maxLength={30}
         placeholder="github" onChange={e => setName(e.target.value.toLowerCase())} /></label>
       <label>{t("mcpTarget")}<input className="key-input" value={target} disabled={busy} spellCheck={false}

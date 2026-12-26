@@ -18,7 +18,8 @@ test("a paid or paused model is never taken, and nobody checks themselves", () =
   assert.equal(reviewerFor([mine, model("b/two", { free: false })], mine, scores), undefined);
   assert.equal(reviewerFor([mine, model("b/two", { ready: 0 })], mine, scores), undefined);
   assert.equal(reviewerFor([mine, model("b/whisper-1")], mine, scores), undefined);
-  assert.equal(reviewerFor([mine, model("b/two", { free: undefined })], mine, scores).id, "b/two");
+  // A direct key says nothing about the price, so the model counts as paid.
+  assert.equal(reviewerFor([mine, model("b/two", { free: undefined })], mine, scores), undefined);
 });
 
 test("the reviewer sees the request and the edits, but only as data", () => {

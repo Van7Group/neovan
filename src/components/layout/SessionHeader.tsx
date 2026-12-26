@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { MoreHorizontal, PanelRight, PencilLine, Trash2, Eraser } from "lucide-react";
+import { menuKeys } from "../ui/menuKeys";
+import { ChevronRight, Download, MoreHorizontal, PanelRight, PencilLine, Trash2, Eraser } from "lucide-react";
 import type { ProjectIcon, ProjectItem } from "../../types";
 import { ProjectIconMenu, ProjectTile } from "../ui/controls";
 import { SessionMeters, type MeterProps } from "./SessionMeters";
@@ -17,7 +18,7 @@ export default function SessionHeader({
   onRenameSession,
   onClearSession,
   onDeleteSession,
-  onProjectStyleChange,
+  onProjectStyleChange, onExport,
 }: {
   project: ProjectItem;
   title: string;
@@ -28,6 +29,7 @@ export default function SessionHeader({
   onRenameSession: (title: string) => void;
   onClearSession: () => void;
   onDeleteSession: () => void;
+  onExport?: () => void;
   onProjectStyleChange: (icon: ProjectIcon, color: string) => void;
 }) {
   const { t } = useLang();
@@ -61,6 +63,7 @@ export default function SessionHeader({
           type="button"
           className="proj-tile-btn"
           aria-label={`${t("changeProjectIcon")}: ${project.name}`}
+          aria-haspopup="dialog"
           aria-expanded={pickerOpen}
           onClick={() => setPickerOpen((v) => !v)}
         >
@@ -76,7 +79,7 @@ export default function SessionHeader({
         )}
       </span>
       <span className="crumb-proj" title={project.name}>{project.name}</span>
-      <span className="crumb-sep">/</span>
+      <ChevronRight size={13} className="crumb-sep" />
       {editing ? (
         <input
           autoFocus
@@ -109,6 +112,7 @@ export default function SessionHeader({
             type="button"
             className="head-dots"
             aria-label={t("more")}
+            aria-haspopup="menu"
             aria-expanded={!!menu}
             onClick={e => setMenu(menu ? null : { view: "actions", left: e.currentTarget.offsetLeft })}
           >
@@ -116,23 +120,29 @@ export default function SessionHeader({
           </button>
           {menu && (
             <>
-              <div className="drop-menu down head-menu" style={{
+              <div className="drop-menu down head-menu" onKeyDown={menuKeys}
+                role={menu.view === "actions" ? "menu" : "alertdialog"}
+                aria-label={t(menu.view === "actions" ? "more" : menu.view === "clear" ? "clearMessages" : "deleteSession")} style={{
                 left: `clamp(8px, ${menu.left}px, 100% - var(--menu-width) - 8px)`,
               }}>
                 {menu.view === "actions" ? (
                   <>
-                    <button type="button" autoFocus onClick={() => {
+                    <button type="button" role="menuitem" autoFocus onClick={() => {
                       setMenu(null);
                       setEditing(true);
                     }}>
                       <PencilLine size={14} />
                       {t("rename")}
                     </button>
-                    <button type="button" disabled={working} onClick={() => setMenu({ ...menu, view: "clear" })}>
+                    {onExport && <button type="button" role="menuitem" onClick={() => { closeMenu(); onExport(); }}>
+                      <Download size={14} />
+                      {t("exportChat")}
+                    </button>}
+                    <button type="button" role="menuitem" disabled={working} onClick={() => setMenu({ ...menu, view: "clear" })}>
                       <Eraser size={14} />
                       {t("clearMessages")}
                     </button>
-                    <button type="button" disabled={working} className="danger"
+                    <button type="button" role="menuitem" disabled={working} className="danger"
                       onClick={() => setMenu({ ...menu, view: "delete" })}>
                       <Trash2 size={14} />
                       {t("deleteSession")}
@@ -165,6 +175,7 @@ export default function SessionHeader({
           type="button"
           className={`head-icon${panelOpen ? " active" : ""}`}
           onClick={onTogglePanel}
+          aria-pressed={panelOpen}
           aria-label={t("panel")}
         >
           <PanelRight size={16} />

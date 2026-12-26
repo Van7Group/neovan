@@ -5,7 +5,8 @@ import type { ChatMessage } from "./protocols";
 import type { Outcome } from "./providerStore";
 import type { chatModels } from "./provider";
 import type { Approval } from "./agent";
-import { serverFailure } from "./remote.ts";
+import { freeModel, serverFailure } from "./remote.ts";
+import { refused as refusedAs } from "./refusal.ts";
 
 // An explicit disconnect wins. Never substitute an account for a missing saved one.
 export function startupProfile(ids: number[], saved: number, preference: string | null, direct: boolean) {
@@ -17,12 +18,22 @@ export function startupProfile(ids: number[], saved: number, preference: string 
 // Continuation turns per scope (profile, model, chat, folder, mode), so parallel
 // chats never take each other's live session. The native side has the same slots.
 export const LEAD_SLOTS = 3;
+// Agents of one Orchestrator run. The run of each chat has agents of its own on the native
+// side (TEAM and TEAMS in opencode.rs), so several runs work at once and stop alone.
+export const TEAM_SIZE = 6;
+export const teamWorker = (chat: number, agent: number) => (chat - 1) * TEAM_SIZE + agent;
 // Reserved lead pool for next-message hints. A worker pool would reject the
 // project-less hint prompt, and a chat slot would block a real message.
 export const SUGGESTION_SLOT = LEAD_SLOTS + 1;
 // Marks a prompt whose trailing JSON carries base64 images for the native side.
 export const IMAGE_PREFIX = "\u0001NVIMG1:";
 const cursors = new Map<string, string>();
+
+// How many keys the user stored for each provider. The native side moves to the next one
+// when a key is limited or turned down, so the same request can go on with it.
+let keyCounts: Record<string, number> = {};
+export const setKeyCounts = (counts: Record<string, number>) => { keyCounts = counts; };
+const keyProblem = (code: string) => /^(rate_limited|http:40[123])(:|$)|:credit$/.test(code);
 
 export function forgetCursor(predicate: (scope: unknown[]) => boolean) {
   for (const key of [...cursors.keys()]) {
@@ -172,7 +183,7 @@ const WRONG_REQUEST = new Set(["prompt", "turn", "scope", "worker_scope", "worke
 
 // The short class of a native error for the reply's log. Anything else may hold private text.
 export const failureCode = (error: unknown) =>
-  typeof error === "string" && /^[a-z_]{2,24}(:\d{1,12})?$/.test(error) ? error : "unknown";
+  typeof error === "string" && /^[a-z_]{2,24}(:\d{1,12}(:[a-z]{2,12})?)?$/.test(error) ? error : "unknown";
 
 export async function localChat(id: string, history: ChatMessage[], display: (text: string) => void,
   stopped: () => boolean, profile = 0, chat = "", project?: Project, worker?: number, progress?: OnStage,
@@ -188,6 +199,8 @@ export async function localChat(id: string, history: ChatMessage[], display: (te
   let approved = 0;
   let busy = false;
   let closed = false;
+  // The app itself could not go on, which is neither a decision of the user nor of the model.
+  let broken = false;
   const handle = async (event: Event) => {
     if (closed || stopped()) return;
     if (typeof event !== "string" && "busy" in event) {
@@ -264,7 +277,15 @@ export async function localChat(id: string, history: ChatMessage[], display: (te
     const notes = previous ? "" : await project?.memory?.() ?? "";
     if (stopped()) throw "closed";
     const stream = new Channel<Event>();
-    stream.onmessage = event => { void handle(event).catch(() => stopLocal(worker, slot)); };
+    stream.onmessage = event => { void handle(event).catch(async () => {
+      if (closed || stopped()) return;
+      broken = true;
+      // Turning down the question ends only this request. Stopping the pool would also end
+      // the other agents, which share its process.
+      if (typeof event !== "string" && "permission" in event) {
+        await invoke("answer_opencode", { id: event.permission, allow: false, ...(worker ? { worker } : slot ? { slot } : {}) }).catch(() => stopLocal(worker, slot));
+      }
+    }); };
     const turns = history.filter(m => m.role !== "system");
     const base = previous ? turns[turns.length - 1].content : wholePrompt(history, notes);
     // Photos travel as ACP image blocks. The native side recognises this
@@ -274,26 +295,52 @@ export async function localChat(id: string, history: ChatMessage[], display: (te
     const prompt = lastImages?.length
       ? IMAGE_PREFIX + JSON.stringify({ text: base, images: lastImages })
       : base;
-    return invoke("local_opencode", {
-      profile, model: id, prompt, stream, parent: previous, turn,
-      ...(worker ? { worker } : slot ? { slot } : {}),
-      ...(project && { root: project.root, build: project.mode === "Build",
-        ...(project.scope && { scope: project.scope }) }),
-    });
+    for (;;) {
+      try {
+        return await invoke("local_opencode", {
+          profile, model: id, prompt, stream, parent: previous, turn,
+          ...(worker ? { worker } : slot ? { slot } : {}),
+          ...(project && { root: project.root, build: project.mode === "Build",
+            ...(project.scope && { scope: project.scope }) }),
+        });
+      } catch (error) {
+        // An agent of another run is changing the same files. Nothing was sent yet, so wait for it.
+        if (error !== "conflict") throw error;
+        await new Promise(resolve => setTimeout(resolve, 1000));
+        if (stopped()) throw "closed";
+      }
+    }
   };
+  const others = Math.max(0, (keyCounts[id.split("/")[0]] ?? 1) - 1);
+  // When the first of the keys comes back, once all of them have reached their limit.
+  let soonest = Infinity;
+  const limitOf = (error: unknown) => /^rate_limited(?::(\d+))?$/.exec(String(error));
   try {
-    try {
-      await submit(parent);
-    } catch (error) {
-      if (!parent || error !== "restore" || stopped() || text) throw error;
-      await submit(null);
+    let previous = parent;
+    for (let used = 0; ;) {
+      try { await submit(previous); break; }
+      catch (error) {
+        if (stopped() || text || tools.size || approved) throw error;
+        if (previous && error === "restore") { previous = null; continue; }
+        const limit = limitOf(error);
+        if (limit?.[1]) soonest = Math.min(soonest, Date.now() + Number(limit[1]));
+        if (used >= others || !keyProblem(String(error))) throw error;
+        used++;
+        previous = null;
+      }
     }
     if (stopped()) return "cancelled";
     if (!worker && chat && text) cursors.set(scope, turn);
     return "ok";
   } catch (error) {
-    if (stopped() || error === "denied") return "cancelled";
+    if (stopped()) return "cancelled";
+    if (broken) { failure?.("handler"); return "localError"; }
+    if (error === "denied") return "cancelled";
     failure?.(failureCode(error));
+    // The agent kept asking for a tool or a path it may not use. The user stopped nothing.
+    if (error === "tool_denied") return "toolDenied";
+    // The model ended its turn halfway. Asking again elsewhere would spend another request.
+    if (error === "interrupted") return "interrupted";
     // The server could not be used at all. Another model or profile would fail the same way.
     if (serverFailure(error)) return error;
     // The app could not read the photos of this message, so no profile or model can take it.
@@ -306,19 +353,21 @@ export async function localChat(id: string, history: ChatMessage[], display: (te
     // Nothing reached the user and no approved tool ran yet: this exact prompt
     // has not started anywhere, so another profile may safely take it over.
     const progressed = !!text || tools.size > 0 || approved > 0;
-    const limit = /^rate_limited(?::(\d+))?$/.exec(String(error));
-    const refused = /^http:(4\d\d)$/.exec(String(error));
+    const limit = limitOf(error), free = freeModel(id);
+    const refused = /^http:(4\d\d)(?::([a-z]{2,12}))?$/.exec(String(error));
     // Cut off in the middle: the caller lets another profile or model go on
     // with a note of what was already done (see carry.ts).
     if (error === "stalled") return progressed ? "stalled" : "unavailable";
     if (progressed && (limit || refused?.[1] === "429")) {
-      return { name: id, until: Date.now() + Number(limit?.[1] ?? 5 * 60_000), free: true, partial: true };
+      return { name: id, until: Date.now() + Number(limit?.[1] ?? 5 * 60_000), free, partial: true, ...(others && { another: others }) };
     }
     if (refused) {
       const code = Number(refused[1]);
-      return !progressed && (code === 401 || code === 403) ? "unavailable" : code;
+      if (progressed || code === 429) return code;
+      return code === 401 || code === 403 ? "unavailable" : refusedAs(code, refused[2]);
     }
-    if (limit) return limit[1] ? { name: id, until: Date.now() + Number(limit[1]), free: true } : 429;
+    // Without a time from the provider the pause is ours, and the reply says so.
+    if (limit) return { name: id, until: Number.isFinite(soonest) ? soonest : Date.now() + 5 * 60_000, free, ...(!Number.isFinite(soonest) && { estimated: true }) };
     return progressed ? engineFailure(error) ?? "localError" : "unavailable";
   } finally {
     closed = true;

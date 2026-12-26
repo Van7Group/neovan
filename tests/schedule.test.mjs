@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { afterRun, due, KEEP_RUNS, nextRun, oldChats, readTasks, taskAccess } from "../src/app/schedule.ts";
+import { afterRun, due, edited, KEEP_RUNS, nextRun, oldChats, readTasks, taskAccess } from "../src/app/schedule.ts";
 
 const at = (...parts) => new Date(...parts).getTime();
 const task = (when, seen) => ({ id: "a", title: "Check", prompt: "go", projectId: "p", access: "prompt", on: true, when, seen, runs: [] });
@@ -13,6 +13,17 @@ test("a daily task is due once after its time", () => {
   assert.equal(due(daily(seen), at(2026, 11, 24, 9, 0)), at(2026, 11, 24, 9, 0));
   assert.equal(due(daily(at(2026, 11, 24, 9, 0)), at(2026, 11, 24, 23, 0)), undefined);
   assert.equal(nextRun(daily(seen), at(2026, 11, 24, 9, 30)), at(2026, 11, 25, 9, 0));
+});
+
+test("an edited task stays off and keeps a missed start, unless its time changes", () => {
+  const off = { ...daily(5), on: false };
+  assert.deepEqual(edited(off, { ...off, title: "New" }, 100), { ...off, title: "New" });
+  assert.deepEqual(edited(daily(5), { ...daily(5), prompt: "other" }, 100).seen, 5);
+  const moved = edited(off, { ...off, when: { kind: "daily", time: "10:00" } }, 100);
+  assert.equal(moved.on, false);
+  assert.equal(moved.seen, 100);
+  assert.equal(edited({ ...task({ kind: "once", at: 50 }, 50), on: false }, { ...off, when: { kind: "once", at: 900 } }, 100).on, true);
+  assert.equal(edited(daily(0), daily(0), 100).seen, 100);
 });
 
 test("missed runs become one, and only within a week", () => {

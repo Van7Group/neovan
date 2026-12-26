@@ -33,9 +33,11 @@ import {
   Zap,
   type LucideIcon,
 } from "lucide-react";
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, type ComponentProps } from "react";
 import type { ProjectIcon } from "../../types";
 import { useLang } from "../../app/i18n";
+import { colorNames, iconNames } from "./iconNames";
+import { gridKeys } from "./menuKeys";
 
 const PROJECT_ICONS: Record<ProjectIcon, LucideIcon> = {
   code: FolderCode,
@@ -114,8 +116,13 @@ export function ProjectIconMenu({
   onPick: (icon: ProjectIcon, color: string) => void;
   onClose: () => void;
 }) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
+  const icons = iconNames(lang), colors = colorNames(lang);
   const menu = useRef<HTMLDivElement>(null);
+  const close = () => {
+    menu.current?.parentElement?.querySelector<HTMLElement>(".proj-tile-btn")?.focus();
+    onClose();
+  };
   // Fixed to the window: the scrolling sidebar would otherwise cut the menu off.
   useLayoutEffect(() => {
     const el = menu.current;
@@ -123,18 +130,21 @@ export function ProjectIconMenu({
     if (!el || !anchor) return;
     el.style.left = Math.max(8, Math.min(anchor.left, window.innerWidth - el.offsetWidth - 8)) + "px";
     el.style.top = Math.max(8, Math.min(anchor.bottom + 8, window.innerHeight - el.offsetHeight - 8)) + "px";
+    (el.querySelector<HTMLElement>("[aria-pressed=true]") ?? el.querySelector("button"))?.focus();
   }, []);
   return (
     <>
-      <div ref={menu} className="proj-menu" role="dialog" aria-label={t("changeProjectIcon")}>
+      <div ref={menu} className="proj-menu" role="dialog" aria-label={t("changeProjectIcon")}
+        onKeyDown={e => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); } else gridKeys(e); }}
+        onBlur={e => { if (e.relatedTarget && !e.currentTarget.parentElement?.contains(e.relatedTarget)) onClose(); }}>
         <div className="proj-menu-label">{t("projectIcon")}</div>
         <div className="proj-menu-icons">
-          {PROJECT_ICON_OPTIONS.map(([id]) => (
+          {PROJECT_ICON_OPTIONS.map(([id], i) => (
             <button
               key={id}
               type="button"
               className={`proj-pick-icon${id === icon ? " active" : ""}`}
-              aria-label={id.replaceAll("-", " ")}
+              aria-label={icons[i]} title={icons[i]}
               aria-pressed={id === icon}
               onClick={() => onPick(id, color)}
             >
@@ -144,13 +154,13 @@ export function ProjectIconMenu({
         </div>
         <div className="proj-menu-label">{t("projectColor")}</div>
         <div className="proj-menu-colors">
-          {PROJECT_COLORS.map((c) => (
+          {PROJECT_COLORS.map((c, i) => (
             <button
               key={c}
               type="button"
               className={`proj-pick-color${c === color ? " active" : ""}`}
               style={{ background: c }}
-              aria-label={c}
+              aria-label={colors[i]} title={colors[i]}
               aria-pressed={c === color}
               onClick={() => onPick(icon, c)}
             >
@@ -159,7 +169,7 @@ export function ProjectIconMenu({
           ))}
         </div>
       </div>
-      <div className="proj-menu-backdrop" onClick={onClose} />
+      <div className="proj-menu-backdrop" onClick={close} />
     </>
   );
 }
@@ -195,7 +205,7 @@ export function PickButton({
   label,
   open,
   onClick,
-  instead, note, title,
+  instead, note, title, popup = "menu",
 }: {
   label: string;
   model?: boolean;
@@ -203,11 +213,13 @@ export function PickButton({
   instead?: boolean;
   note?: string;
   title?: string;
+  // What opens under it: a plain menu, or a window with a field in it.
+  popup?: "menu" | "dialog";
   open: boolean;
   onClick: () => void;
 }) {
   return (
-    <button type="button" title={title ?? label} className={(model ? "pick-btn model-pick" : "pick-btn") + (instead ? " instead" : "")} onClick={onClick} aria-expanded={open}>
+    <button type="button" title={title ?? label} className={(model ? "pick-btn model-pick" : "pick-btn") + (instead ? " instead" : "")} onClick={onClick} aria-haspopup={popup} aria-expanded={open}>
       {instead && <Shuffle size={14} />}
       <span>{label}</span>
       {note && <span className="pick-note">{note}</span>}
@@ -219,14 +231,15 @@ export function PickButton({
 export function DropMenu({
   items,
   onPick,
-}: {
+  ...rest
+}: Omit<ComponentProps<"div">, "children" | "className" | "role"> & {
   items: { label: string; value?: string; active?: boolean }[];
   onPick: (value: string) => void;
 }) {
   return (
-    <div className="drop-menu">
+    <div {...rest} className="drop-menu" role="menu">
       {items.map((it) => (
-        <button key={it.label} type="button" onClick={() => onPick(it.value ?? it.label)}>
+        <button key={it.label} type="button" role="menuitem" onClick={() => onPick(it.value ?? it.label)}>
           {it.label}
           {it.active && <Check size={14} className="check" />}
         </button>

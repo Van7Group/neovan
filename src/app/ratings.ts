@@ -47,9 +47,14 @@ export function scoreFor(model: Model, scores: Record<string, number>) {
 
 const NOT_CHAT = /whisper|tts|guard|embed|image|audio|live|orpheus/i;
 
+// The engine sends `reasoning_format` to every Groq model but gpt-oss, and models without
+// reasoning answer with HTTP 400. Such a model can be chosen by hand, never automatically.
+const FITS = (id: string) => !id.startsWith("groq/") || /^groq\/(openai\/gpt-oss-|qwen\/qwen3)/.test(id);
+const automatic = (m: Model) => !NOT_CHAT.test(m.id) && FITS(m.id);
+
 // Models to move to when one reaches its limit: free only, rated ones first, then one per provider.
 export function spareModels(models: (Model & { ready: number; free?: boolean })[], scores = baseline, count = 5): string[] {
-  const usable = models.filter(m => m.ready && m.free === true && !NOT_CHAT.test(m.id));
+  const usable = models.filter(m => m.ready && m.free === true && automatic(m));
   const rated = usable.map(m => ({ id: m.id, score: scoreFor(m, scores) }));
   const provider = (id: string) => id.split("/")[0];
   const known = rated.filter(m => m.score !== undefined).sort((a, b) => b.score! - a.score!).map(m => m.id);
@@ -65,7 +70,7 @@ export function spareModels(models: (Model & { ready: number; free?: boolean })[
 export function reviewerFor<T extends Model & { ready: number; value?: string; free?: boolean }>(models: T[], author: T, scores = baseline): T | undefined {
   const family = (id: string) => id.split("/").at(-1)!.split(/[-.:]/)[0].toLowerCase();
   const other = (m: T) => Number(family(m.id) !== family(author.id));
-  return models.filter(m => m.ready && m.free !== false && m.id !== author.id && !NOT_CHAT.test(m.id))
+  return models.filter(m => m.ready && m.free === true && m.id !== author.id && automatic(m))
     .sort((a, b) => other(b) - other(a) || (scoreFor(b, scores) ?? -1) - (scoreFor(a, scores) ?? -1))[0];
 }
 
@@ -77,11 +82,11 @@ export function teamModels<T extends Model & { ready: number; value?: string; fr
   const ranked = models.flatMap(model => {
     const score = scoreFor(model, scores);
     // Never spend money on the user's behalf: paid models are only used when chosen by hand.
-    return model.ready && model.free !== false && score !== undefined ? [{model, score}] : [];
+    return model.ready && model.free === true && FITS(model.id) && score !== undefined ? [{model, score}] : [];
   }).sort((a,b) => b.score - a.score);
   // A manual choice wins while that model is still offered. Otherwise the ranking decides.
   const pick = (value?: string) => value ? models.find(m => m.value === value && m.ready) : undefined;
-  const best = ranked[0]?.model ?? (selected.free === false ? models.find(m => m.ready && m.free) : undefined) ?? selected;
+  const best = ranked[0]?.model ?? (selected.free === false ? models.find(m => m.ready && m.free && automatic(m)) : undefined) ?? selected;
   const next = ranked.find(item => item.score < ranked[0].score)?.model ?? best;
   return { lead: pick(chosen.lead) ?? best, worker: pick(chosen.worker) ?? next };
 }

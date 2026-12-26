@@ -7,8 +7,13 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-const BUDGET = 22_000, READY = 15_000, TEXT = 5000;
+const READY = 15_000, STOP = 10_000, BROWSER = 10_000, LOAD = 9000, STEP = 3000, PAUSE = 5000, STEPS = 20, TEXT = 5000;
 const wait = ms => new Promise(done => setTimeout(done, ms));
+const stepsOf = input => (Array.isArray(input.steps) ? input.steps : []).slice(0, STEPS);
+const pauseOf = step => Math.min(PAUSE, Math.max(0, step.wait));
+// The limits of the parts together, so an ordinary slow page is not cut off, only one that hangs.
+export const budget = input => (input.start ? READY + STOP + 5000 : 0) + BROWSER + LOAD + 10_000
+  + stepsOf(input).reduce((sum, step) => sum + (Number.isFinite(step?.wait) ? pauseOf(step) : STEP + 500), 0);
 const TYPES = { html: "text/html", htm: "text/html", js: "text/javascript", mjs: "text/javascript", css: "text/css", json: "application/json",
   svg: "image/svg+xml", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", ico: "image/x-icon",
   woff: "font/woff", woff2: "font/woff2", ttf: "font/ttf", wasm: "application/wasm", mp4: "video/mp4", mp3: "audio/mpeg", txt: "text/plain", xml: "text/xml" };
@@ -59,6 +64,7 @@ function browserPath() {
     .flatMap(end => roots.map(root => path.join(root, end))).find(file => fs.existsSync(file));
 }
 
+const trash = [];
 async function browser(stop) {
   const file = browserPath();
   if (!file) throw Error("Neither Microsoft Edge nor Google Chrome was found on this computer.");
@@ -70,20 +76,27 @@ async function browser(stop) {
   const calls = new Map(), listeners = new Set();
   let socket, count = 0;
   const close = async () => {
-    try { socket?.send(JSON.stringify({ id: ++count, method: "Browser.close" })); } catch { /* already gone */ }
-    for (let i = 0; i < 30 && socket && !ended; i++) await wait(100);
-    if (!ended) kill(child.pid);
+    // Its profile is thrown away, so it does not need to end in order.
+    if (!ended) { kill(child.pid); child.kill(); }
+    else try { socket?.send(JSON.stringify({ id: ++count, method: "Browser.close" })); } catch { /* already gone */ }
+    ended = true;
     socket?.close();
-    for (let i = 0; i < 10; i++) { try { fs.rmSync(dir, { recursive: true, force: true }); break; } catch { await wait(200); } }
+    // A busy computer needs seconds to let go of the files. The answer does not wait for that.
+    trash.push((async () => { for (let i = 0; i < 100; i++) { try { fs.rmSync(dir, { recursive: true, force: true }); return; } catch { await wait(300); } } })());
   };
   // Known before the start is over, so a start that takes too long leaves nothing behind.
   stop.push(close);
   {
     let where;
-    for (let i = 0; i < 100 && !where?.[1] && !ended; i++) { await wait(100); try { where = fs.readFileSync(path.join(dir, "DevToolsActivePort"), "utf8").trim().split("\n"); } catch { /* starting */ } }
-    if (!where?.[1]) throw Error("The browser did not start.");
-    socket = new WebSocket("ws://127.0.0.1:" + where[0].trim() + where[1].trim());
-    await new Promise((done, fail) => { socket.onopen = done; socket.onerror = () => fail(Error("The browser did not answer.")); });
+    for (let i = 0; i < BROWSER / 100 && !where?.[1] && !ended; i++) { await wait(100); try { where = fs.readFileSync(path.join(dir, "DevToolsActivePort"), "utf8").trim().split("\n"); } catch { /* starting */ } }
+    if (!where?.[1] || ended) throw Error("The browser did not start.");
+    // On a busy computer the port is there a moment before the browser takes connections.
+    for (let i = 0; ; i++) {
+      socket = new WebSocket("ws://127.0.0.1:" + where[0].trim() + where[1].trim());
+      if (await new Promise(done => { socket.onopen = () => done(true); socket.onerror = () => done(false); })) break;
+      if (ended || i === 20) throw Error("The browser did not answer.");
+      await wait(200);
+    }
     socket.onmessage = event => {
       const message = JSON.parse(event.data);
       if (!message.id) { for (const listen of listeners) listen(message); return; }
@@ -92,11 +105,15 @@ async function browser(stop) {
       if (message.error) call?.fail(Error(message.error.message)); else call?.done(message.result);
     };
     socket.onclose = () => { for (const call of calls.values()) call.fail(Error("The browser closed.")); calls.clear(); };
-    const send = (method, params = {}, sessionId) => new Promise((done, fail) => { calls.set(++count, { done, fail }); socket.send(JSON.stringify({ id: count, method, params, sessionId })); });
+    const send = (method, params = {}, sessionId) => new Promise((done, fail) => {
+      // Nobody would answer: a closed socket takes a message without a word.
+      if (ended || socket.readyState !== WebSocket.OPEN) throw Error("The browser closed.");
+      calls.set(++count, { done, fail }); socket.send(JSON.stringify({ id: count, method, params, sessionId }));
+    });
     const { targetId } = await send("Target.createTarget", { url: "about:blank" });
     const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
     await send("Browser.setDownloadBehavior", { behavior: "deny" }).catch(() => {});
-    return { call: (method, params) => send(method, params, sessionId),
+    return { gone: () => ended, call: (method, params) => send(method, params, sessionId),
       listen: job => listeners.add(message => { if (message.sessionId === sessionId) job(message.method, message.params); }) };
   }
 }
@@ -146,13 +163,13 @@ async function look(address, input, stop) {
   await page.call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: width < 600 });
   const settle = async most => {
     const until = Date.now() + most;
-    while (Date.now() < until && !loaded) await wait(50);
-    while (Date.now() < until && (Date.now() - quiet < 400 || busy.size)) await wait(50);
+    while (Date.now() < until && !loaded && !page.gone()) await wait(50);
+    while (Date.now() < until && !page.gone() && (Date.now() - quiet < 400 || busy.size)) await wait(50);
     await wait(150);
   };
   const { errorText } = await page.call("Page.navigate", { url: address });
   if (errorText) throw Error("The page did not open: " + errorText);
-  await settle(9000);
+  await settle(LOAD);
   const run = async (job, ...args) => {
     const { result, exceptionDetails } = await page.call("Runtime.evaluate", { expression: "(" + job + ")(" + args.map(a => JSON.stringify(a)).join(",") + ")", returnByValue: true, awaitPromise: true });
     if (exceptionDetails) throw Error("The page could not be read.");
@@ -164,7 +181,7 @@ async function look(address, input, stop) {
     if (!spot) throw Error("Nothing on the page is called \"" + name + "\".");
     for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await page.call("Input.dispatchMouseEvent", { type, ...spot, button: type === "mouseMoved" ? "none" : "left", clickCount: 1 });
   };
-  for (const step of (Array.isArray(input.steps) ? input.steps : []).slice(0, 20)) {
+  for (const step of stepsOf(input)) {
     try {
       if (typeof step?.click === "string") { await press(step.click); done.push("clicked " + step.click); }
       else if (typeof step?.type === "string") {
@@ -177,11 +194,11 @@ async function look(address, input, stop) {
         await page.call("Input.dispatchKeyEvent", { type: "keyDown", key: key[0], code: key[0] === " " ? "Space" : key[0], windowsVirtualKeyCode: key[1], ...(key[2] && { text: key[2] }) });
         await page.call("Input.dispatchKeyEvent", { type: "keyUp", key: key[0], windowsVirtualKeyCode: key[1] });
         done.push("pressed " + key[0].trim());
-      } else if (Number.isFinite(step?.wait)) { await wait(Math.min(5000, Math.max(0, step.wait))); continue; }
+      } else if (Number.isFinite(step?.wait)) { await wait(pauseOf(step)); continue; }
       else throw Error("A step is {click}, {type, into}, {press} or {wait}.");
     } catch (error) { done.push("stopped here: " + error.message); break; }
     quiet = Date.now();
-    await settle(3000);
+    await settle(STEP);
   }
   const seen = await run(() => ({ title: document.title, url: location.href, text: document.body?.innerText ?? "",
     wide: document.documentElement.scrollWidth - document.documentElement.clientWidth, view: document.documentElement.clientWidth, tall: document.documentElement.scrollHeight }));
@@ -203,14 +220,26 @@ async function look(address, input, stop) {
 
 // The site's own server, started once and kept until the engine ends.
 const servers = new Map();
+let closing = false;
 const answers = address => new Promise(done => {
   const request = http.get(address, { timeout: 2000 }, response => { response.resume(); done(true); });
   request.on("error", () => done(false)).on("timeout", () => { request.destroy(); done(false); });
 });
-async function start(command, address, root) {
+export async function start(command, address, root) {
   if (!/^http:\/\/(localhost|127\.0\.0\.1|\[::1\])[:/]/i.test(address)) throw Error("start works only together with an http://localhost address.");
   if (await answers(address)) return;
+  // The engine ended meanwhile, a server started now would stay.
+  if (closing) throw Error("Closed.");
   let server = servers.get(command);
+  const { port } = new URL(address);
+  // It was ready at another port, so its settings have changed since: only a new start takes them.
+  if (server?.port !== undefined && server.port !== port && !server.ended) {
+    kill(server.child.pid);
+    // On a busy computer the processes under the shell live on for seconds after the command that ends them.
+    for (const until = Date.now() + STOP; Date.now() < until && (!server.ended || await answers(server.address));) await wait(100);
+    if (closing) throw Error("Closed.");
+    server = undefined;
+  }
   if (!server || server.ended) {
     const { BUN_BE_BUN, ...env } = process.env;
     server = { log: "", ended: false, child: spawn(command, { cwd: root, shell: true, windowsHide: true, env: { ...env, BROWSER: "none" }, stdio: ["ignore", "pipe", "pipe"] }) };
@@ -220,17 +249,18 @@ async function start(command, address, root) {
     server.child.once("error", error => { keep(error.message); server.ended = true; }).once("exit", () => { server.ended = true; });
     servers.set(command, server);
   }
-  for (const until = Date.now() + READY; Date.now() < until && !server.ended;) { if (await answers(address)) return; await wait(300); }
+  for (const until = Date.now() + READY; Date.now() < until && !server.ended;) { if (await answers(address)) { Object.assign(server, { port, address }); return; } await wait(300); }
   throw Error((server.ended ? "The command ended and nothing answers at " : "The command is still running, but nothing answers yet at ") + address
     + (server.ended ? "." : ". Call the tool again in a moment or check the address.") + "\nIts output:\n" + (server.log.trim() || "none"));
 }
 export function stopServers() { for (const { child, ended } of servers.values()) if (!ended) kill(child.pid); servers.clear(); }
 
-let queue = Promise.resolve();
+let queue = Promise.resolve(), cancel = () => {};
 export async function open(input, root) {
-  const stop = [];
+  if (closing) return { content: [{ type: "text", text: "Closed." }], isError: true };
+  const stop = [], clean = async () => { while (stop.length) await stop.pop()(); };
   let timer;
-  const job = async () => {
+  const job = (async () => {
     const { address, file } = target(input.url);
     let where = address;
     if (file !== undefined) {
@@ -240,16 +270,23 @@ export async function open(input, root) {
       stop.push(site.close);
       where = site.origin + "/" + file;
     } else if (typeof input.start === "string" && input.start.trim()) await start(input.start.trim(), address, root);
+    if (closing) throw Error("Closed.");
     return look(where, input, stop);
-  };
+  })();
   try {
-    const { data, report } = await Promise.race([job(), new Promise((_, fail) => { timer = setTimeout(() => fail(Error("The page took too long.")), BUDGET); })]);
+    const { data, report } = await Promise.race([job, new Promise((_, fail) => {
+      timer = setTimeout(() => fail(Error("The page took too long.")), budget(input));
+      cancel = () => fail(Error("Closed."));
+    })]);
     return { content: [{ type: "text", text: report }, { type: "image", data, mimeType: "image/jpeg" }] };
   } catch (error) {
     return { content: [{ type: "text", text: error.message }], isError: true };
   } finally {
     clearTimeout(timer);
-    for (const end of stop.reverse()) await end();
+    await clean();
+    // Without its browser the work ends soon. The next page waits for that, there is only one browser at a time.
+    if (!closing) await job.catch(() => {});
+    await clean();
   }
 }
 
@@ -303,6 +340,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process
     }
   });
   // The engine is gone, so nothing started here may stay. A page still open closes first.
-  const end = () => { stopServers(); void Promise.race([queue, wait(5000)]).then(() => process.exit(0)); };
+  const end = () => { closing = true; stopServers(); cancel(); void Promise.race([queue.then(() => Promise.all(trash)), wait(8000)]).then(() => process.exit(0)); };
   process.stdin.on("end", end).on("close", end);
 }

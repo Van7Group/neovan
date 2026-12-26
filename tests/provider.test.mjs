@@ -183,6 +183,24 @@ for (const status of [401,403,503]) test("rotates through every key on HTTP " + 
   assert.equal(rows()[0].record.cooldownUntil > Date.now(),status===503);
 });
 
+test("a refused request keeps its reason and does not spend the other keys", async () => {
+  let posts = 0, status = 400;
+  globalThis.fetch = async url => {
+    if (url === CATALOG) return Response.json(catalog);
+    posts++;
+    return Response.json({ error: { message: "`reasoning_format` is not supported with this model, private" } }, { status });
+  };
+  for (let i=0;i<3;i++) store.add("fixture-" + i);
+  await wait();
+  const value = rows()[0].models[0].value;
+  assert.equal(await store.chat("s",value,"",[],()=>{}),"refused:400:parameter");
+  assert.equal(posts,1);
+  // No money on one account says nothing about the next one.
+  posts = 0; status = 402;
+  assert.equal(await store.chat("s",value,"",[],()=>{}),"refused:402:credit");
+  assert.equal(posts,3);
+});
+
 test("agent steps count as separate attempts but one message for the first key", async () => {
   globalThis.fetch = async url => url===CATALOG ? Response.json(catalog) : reply();
   store.add("a"); store.add("b");
@@ -395,4 +413,18 @@ test("effort levels depend on model, protocol, provider and advertised capabilit
   assert.deepEqual(effortOptions(readCatalog({opencode:list(standard,"gpt-5")})[0]),["Auto","Minimal","Low","Medium","High"]);
   assert.equal(readCatalog({data:[{id:"llama",context_window:8192}]},"groq")[0].context,8192);
   assert.equal(readCatalog({data:[{id:"a/b",context_length:131072}]},"openrouter")[0].context,131072);
+});
+
+test("an old pause is kept when it is not clear which model it was for", async () => {
+  const until = Date.now() + 600_000;
+  for (const [lastModel, kept] of [["Gone model", true], [undefined, false]]) {
+    globalThis.fetch = async () => Response.json(routed);
+    const name = lastModel ?? "a/b";
+    memory.set(saved, JSON.stringify([direct({ id: "old", secret: "fixture", lastStatus: 429, lastModel: name, cooldownUntil: until })]));
+    store = new ProviderStore();
+    store.refresh(); await wait();
+    const { record } = rows()[0];
+    assert.equal(record.cooldownUntil, kept ? until : 0);
+    assert.equal(Object.keys(record.modelPauses ?? {}).length, kept ? 0 : 1);
+  }
 });

@@ -25,6 +25,43 @@ const samples = new Map([
   ["cleanup", "Clean up old files"],
 ]);
 
+// Something is saved, but not a workspace. The caller keeps it before saving over it.
+export function damaged(raw: string | null): boolean {
+  if (!raw) return false;
+  try {
+    const saved = JSON.parse(raw);
+    return !Array.isArray(saved?.projects) || (!saved.projects.length && rescued(saved).length > 0);
+  }
+  catch { return true; }
+}
+
+// Without its list of projects a workspace still has the chats. They come back in one project.
+function rescued(saved: Workspace): ProjectItem[] {
+  const all = saved.blocksBySession;
+  if (!all || typeof all !== "object") return [];
+  const sessions = Object.entries(all).flatMap(([id, blocks]) => {
+    if (!Array.isArray(blocks) || !blocks.length) return [];
+    const asked = blocks.find(b => b?.type === "user" && typeof b.text === "string" && b.text.trim());
+    const title = asked && "text" in asked ? asked.text.trim().split("\n")[0].slice(0, 60) : id.slice(0, 8);
+    return [{ id, title, letter: "R" }];
+  });
+  return sessions.length ? [{ id: "rescued", name: "NeoVan", dot: "#4f83cc", icon: "folder", sessions }] : [];
+}
+
+// Fields of a reply that name records elsewhere. A wrong type there must not break the page.
+function plain<T extends object>(reply: T): T {
+  const copy = { ...reply } as Record<string, unknown>;
+  for (const key of ["journal", "undo", "by", "swap", "review"]) if (key in copy && typeof copy[key] !== "string") delete copy[key];
+  if ("shots" in copy) copy.shots = Array.isArray(copy.shots) ? copy.shots.filter(id => typeof id === "string") : [];
+  return copy as T;
+}
+
+// Entries of chats that still exist. The same object when nothing has to go.
+export function onlyChats<T>(map: Record<string, T>, ids: Set<string>): Record<string, T> {
+  const kept = Object.entries(map).filter(([sid]) => ids.has(sid));
+  return kept.length === Object.keys(map).length ? map : Object.fromEntries(kept);
+}
+
 export function restoreWorkspace(raw: string | null): Workspace {
   const empty: Workspace = {
     runs: [], projects: [], activeProjectId: "", activeSessionId: "unsaved", blocksBySession: {}, drafts: {},
@@ -37,7 +74,7 @@ export function restoreWorkspace(raw: string | null): Workspace {
     const drafts: Workspace["drafts"] = {};
     const quoteDrafts: Record<string, Quote[]> = {};
     const seen = new Set<string>();
-    for (const p of saved.projects) {
+    for (const p of Array.isArray(saved.projects) && saved.projects.length ? saved.projects : rescued(saved)) {
       if (!p?.id || typeof p.id !== "string" || typeof p.name !== "string" || !Array.isArray(p.sessions)) continue;
       const sessions: ProjectItem["sessions"] = [];
       for (const s of p.sessions) {
@@ -51,8 +88,8 @@ export function restoreWorkspace(raw: string | null): Workspace {
         if (Array.isArray(messages)) for (const m of messages) {
           if (!m || (m.type !== "user" && m.type !== "assistant") || typeof m.text !== "string") continue;
           const away = m.type === "assistant" ? readAway(m.away) : undefined;
-          if (m.type === "assistant" && (m.text || away)) {
-            blocks.push({ ...m, ...("away" in m && { away }), ...("changes" in m && { changes: readChanges(m.changes) }), ...("check" in m && { check: readCheckResult(m.check) }) });
+          if (m.type === "assistant") {
+            blocks.push({ ...plain(m), ...(!m.text && !away && { cut: true }), ...("away" in m && { away }), ...("changes" in m && { changes: readChanges(m.changes) }), ...("check" in m && { check: readCheckResult(m.check) }) });
           } else if (m.type === "user") {
             const refs = readQuotes(m.quotes);
             const images = readImages(m.images);
@@ -127,17 +164,50 @@ function restoreRuns(runs: TeamRun[] | undefined, sessions: Set<string>) {
   return result;
 }
 
-// Prefer messages and drafts over older reports if the WebView quota is exhausted.
-export function saveWorkspace(workspace: Workspace, storage: Pick<Storage, "setItem">) {
-  let runs = workspace.runs;
-  for (;;) {
-    try {
-      storage.setItem(SESSION_KEY, JSON.stringify({ ...workspace, runs }));
-      return runs;
-    } catch (error) {
-      if (!(error instanceof Error) || error.name !== "QuotaExceededError" || !runs.length) throw error;
-      runs = runs.slice(0, Math.floor(runs.length / 2));
+const LONG = 4000;
+const cut = (text: string, size: number) => text.length > size ? text.slice(0, size) + "\n…" : text;
+const lighter: ((block: Block) => Block)[] = [
+  // What takes the most room and is needed the least goes first.
+  b => b.type === "assistant" && b.changes ? { ...b, changes: b.changes.map(c => ({ ...c, lines: [], cut: true })) } : b,
+  b => b.type === "user" && b.images ? (({ images, ...rest }) => rest)(b) : b,
+  b => "text" in b && b.text.length > LONG ? { ...b, text: cut(b.text, LONG) } : b,
+];
+
+// What to save instead, smaller each time: fewer reports, then lighter old chats, the open chat last.
+function* smaller(workspace: Workspace): Generator<Workspace> {
+  let ws = workspace;
+  while (ws.runs.length) yield ws = { ...ws, runs: ws.runs.slice(0, Math.floor(ws.runs.length / 2)) };
+  const old = ws.projects.flatMap(p => p.sessions.map(s => s.id)).filter(id => id !== ws.activeSessionId && ws.blocksBySession[id]);
+  const trim = (ids: string[], how: (block: Block) => Block, keep = 0) => {
+    const blocksBySession = { ...ws.blocksBySession };
+    for (const id of ids) blocksBySession[id] = blocksBySession[id]?.map((b, i, all) => i < all.length - keep ? how(b) : b) ?? [];
+    return ws = { ...ws, blocksBySession };
+  };
+  for (const how of lighter) for (const part of old.length > 1 ? [old.slice(0, Math.ceil(old.length / 2)), old] : [old]) if (part.length) yield trim(part, how);
+  if (ws.blocksBySession[ws.activeSessionId]) {
+    for (const how of lighter) yield trim([ws.activeSessionId], how, 1);
+    // One message can fill the storage alone. Its beginning is better than nothing saved at all.
+    yield trim([ws.activeSessionId], lighter[0]);
+    yield trim([ws.activeSessionId], lighter[1]);
+    for (const size of [200_000, 20_000]) yield trim([ws.activeSessionId], b => "text" in b ? { ...b, text: cut(b.text, size) } : b);
+  }
+  const long = 100_000;
+  yield ws = { ...ws, drafts: Object.fromEntries(Object.entries(ws.drafts).map(([id, text]) => [id, cut(text, long)])),
+    quoteDrafts: Object.fromEntries(Object.entries(ws.quoteDrafts ?? {}).map(([id, all]) => [id, all.map(q => ({ ...q, text: cut(q.text, long), comment: cut(q.comment, long) }))])) };
+}
+
+// Returns what was saved: the same object, or a lighter one if the WebView quota is exhausted.
+export function saveWorkspace(workspace: Workspace, storage: Pick<Storage, "setItem">): Workspace {
+  const full = (error: unknown) => error instanceof Error && error.name === "QuotaExceededError";
+  const save = (ws: Workspace) => { storage.setItem(SESSION_KEY, JSON.stringify(ws)); return ws; };
+  try { return save(workspace); }
+  catch (error) {
+    let last = error;
+    if (full(error)) for (const ws of smaller(workspace)) {
+      try { return save(ws); }
+      catch (again) { last = again; if (!full(again)) break; }
     }
+    throw last;
   }
 }
 
@@ -170,6 +240,20 @@ export function removeQueued<T>(queued: Record<string, T[]>, sid: string, index:
   const copy = { ...queued };
   if (next.length) copy[sid] = next; else delete copy[sid];
   return copy;
+}
+
+// Swap a waiting message with the one before it.
+export function raiseQueued<T>(queued: Record<string, T[]>, sid: string, index: number): Record<string, T[]> {
+  const list = queued[sid];
+  if (!list || index < 1 || index >= list.length) return queued;
+  const next = [...list];
+  [next[index - 1], next[index]] = [next[index], next[index - 1]];
+  return { ...queued, [sid]: next };
+}
+
+// Chats whose first waiting message can go now, the open one first.
+export function readyQueues(queued: Record<string, unknown[]>, working: (sid: string) => boolean, open: string): string[] {
+  return Object.keys(queued).filter(sid => queued[sid].length && !working(sid)).sort((a, b) => Number(b === open) - Number(a === open));
 }
 
 // Walk the sent-message history in the composer. `history` is oldest-first;

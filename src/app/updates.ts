@@ -5,6 +5,7 @@ export const APP_VERSION = app.version;
 const REPO = "Van7Group/neovan";
 export const RELEASE_URL = `https://github.com/${REPO}/releases/latest`;
 const CHECK_INTERVAL = 15 * 60_000;
+const RETRY_INTERVAL = 90_000;
 const CHECK_TIMEOUT = 20_000;
 
 export type UpdateCheck =
@@ -67,6 +68,7 @@ export function watchUpdates(notify: (notice: UpdateNotice | null) => void, work
   let due = Date.now() + 1_500;
   let pending: Promise<UpdateCheck> | null = null;
   let installRequested = false;
+  let retries = 0;
   let dismissed = "";
   let offered = "";
   // The native handle owns the verified download. Closing it discards the bytes.
@@ -75,11 +77,27 @@ export function watchUpdates(notify: (notice: UpdateNotice | null) => void, work
     void staged?.close().catch(() => {});
     staged = null;
   }
+  // A package the installer turned down once. It gets a second try, then it is downloaded again.
+  let broken: Update | null = null;
+  // This version is in place already, only the running app is still the old one.
+  let installed = "";
+  let shown: UpdateNotice | null = null;
   let activity = 0;
   const markActivity = () => { activity++; };
   const show = (notice: UpdateNotice | null) => {
-    if (!signal.aborted) notify(notice);
+    if (signal.aborted) return;
+    shown = notice;
+    notify(notice);
   };
+
+  async function restart(version: string) {
+    try {
+      const { relaunch } = await import("@tauri-apps/plugin-process");
+      await relaunch();
+    } catch {
+      show({ version, phase: "restart" });
+    }
+  }
 
   async function check(trigger: Trigger): Promise<UpdateCheck> {
     let native: Update | null = null;
@@ -112,6 +130,12 @@ export function watchUpdates(notify: (notice: UpdateNotice | null) => void, work
 
       const { version } = result;
       offered = version;
+      if (version === installed) {
+        show({ version, phase: "restart" });
+        return result;
+      }
+      // An error stays until the user acts, a background check must not turn it into an offer.
+      if (trigger === "periodic" && shown?.phase === "failed" && shown.version === version) return result;
       if (!native || requested !== version || !canInstall()) {
         show({ version, phase: staged ? "ready" : "available" });
         return result;
@@ -144,13 +168,14 @@ export function watchUpdates(notify: (notice: UpdateNotice | null) => void, work
       }
       staged = null;
       show({ version, phase: "installing" });
-      await native.install();
       try {
-        const { relaunch } = await import("@tauri-apps/plugin-process");
-        await relaunch();
-      } catch {
-        show({ version, phase: "restart" });
+        await native.install();
+      } catch (error) {
+        if (native !== broken && !signal.aborted) staged = broken = native;
+        throw error;
       }
+      installed = version;
+      await restart(version);
       return result;
     } catch (error) {
       if (requested) show({ version: offered, phase: "failed" });
@@ -164,7 +189,13 @@ export function watchUpdates(notify: (notice: UpdateNotice | null) => void, work
     if (pending) return pending;
     due = Date.now() + CHECK_INTERVAL;
     window.clearTimeout(timer);
-    pending = check(trigger).finally(() => {
+    pending = check(trigger).then(result => {
+      // A release can be out before its files are. Look again soon, a few times.
+      if (result.status !== "error" || trigger === "install") retries = 0;
+      else if (navigator.onLine && retries < 3) { retries++; due = Date.now() + RETRY_INTERVAL; }
+      else retries = 0;
+      return result;
+    }).finally(() => {
       pending = null;
       if (!signal.aborted) timer = window.setTimeout(whenDue, Math.max(0, due - Date.now()));
     });
@@ -198,6 +229,11 @@ export function watchUpdates(notify: (notice: UpdateNotice | null) => void, work
       installRequested = true;
       const requested = offered;
       const clicked = activity;
+      if (requested === installed) {
+        await restart(requested);
+        installRequested = false;
+        return;
+      }
       // An automatic check may already be running when the user clicks.
       if (pending) await pending;
       if (!signal.aborted && !working() && clicked === activity && requested === offered && requested !== dismissed) {
@@ -207,7 +243,8 @@ export function watchUpdates(notify: (notice: UpdateNotice | null) => void, work
     },
     dismiss() {
       discard();
-      dismissed = offered;
+      // Closing an error only puts the message away. The version is offered again later.
+      dismissed = shown?.phase === "failed" ? "" : offered;
       show(null);
     },
     stop() {

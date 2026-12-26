@@ -1,8 +1,11 @@
 import { useEffect, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isTauri } from "../../app/updates";
+import { describe, record } from "../../app/diagnostics";
 import { Menu, PanelLeft, Minus, Square, Copy, X } from "lucide-react";
 import { useLang } from "../../app/i18n";
+
+const act = (done: Promise<void>) => { void done.catch(error => record("window", describe(error))); };
 
 function WindowControls() {
   const { t } = useLang();
@@ -19,13 +22,13 @@ function WindowControls() {
   }, []);
   return (
     <div className="window-controls">
-      <button type="button" aria-label={t("minimize")} onClick={() => void getCurrentWindow().minimize()}>
+      <button type="button" aria-label={t("minimize")} onClick={() => act(getCurrentWindow().minimize())}>
         <Minus size={14} />
       </button>
-      <button type="button" aria-label={t(maximized ? "restoreWindow" : "maximize")} onClick={() => void getCurrentWindow().toggleMaximize()}>
+      <button type="button" aria-label={t(maximized ? "restoreWindow" : "maximize")} onClick={() => act(getCurrentWindow().toggleMaximize())}>
         {maximized ? <Copy size={13} /> : <Square size={12} />}
       </button>
-      <button type="button" aria-label={t("close")} onClick={() => void getCurrentWindow().close()}>
+      <button type="button" aria-label={t("close")} onClick={() => act(getCurrentWindow().close())}>
         <X size={16} />
       </button>
     </div>
@@ -51,6 +54,7 @@ export default function Titlebar({
         type="button"
         className={`tb-icon${sideOpen ? " active" : ""}`}
         onClick={onToggleSide}
+        aria-pressed={sideOpen}
         aria-label={t("sidebar")}
       >
         <PanelLeft size={15} />

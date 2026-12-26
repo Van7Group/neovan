@@ -53,6 +53,17 @@ export function due(task: Task, now: number): number | undefined {
   return last !== undefined && last <= now && last > seen && now - last < WEEK ? last : undefined;
 }
 
+// What became of a single start whose time has passed. It never says "done" about one that did not happen.
+export function pastOnce(task: Task, now: number): "done" | "missed" | undefined {
+  if (task.when.kind !== "once" || task.when.at > now || due(task, now) !== undefined) return undefined;
+  const { at } = task.when;
+  return task.runs.some(run => run.sid && run.at >= at) ? "done" : "missed";
+}
+
+// Only a new time has to be in the future. The text of an old task can be changed as it is.
+export const lateOnce = (task: Task, when: When, now: number) => when.kind === "once" && !(when.at > now)
+  && !(task.seen && JSON.stringify(task.when) === JSON.stringify(when));
+
 export function nextRun(task: Task, now: number): number | undefined {
   const { when, seen } = task;
   if (when.kind === "manual") return undefined;
@@ -66,6 +77,13 @@ export function nextRun(task: Task, now: number): number | undefined {
     if (at !== undefined && at > now) return at;
   }
   return undefined;
+}
+
+// A task switched off stays off, and a new text does not drop a start that was missed.
+// Another time is a new plan that counts from now. One set again for once is meant to run.
+export function edited(task: Task, change: Pick<Task, "title" | "prompt" | "projectId" | "access" | "when">, now = Date.now()): Task {
+  const moved = !task.seen || JSON.stringify(task.when) !== JSON.stringify(change.when);
+  return { ...task, ...change, on: task.on || (moved && change.when.kind === "once"), seen: moved ? now : task.seen };
 }
 
 // `slot` is the planned moment. A start by hand has none and leaves the plan as it is.
@@ -97,6 +115,15 @@ function validWhen(when: When): boolean {
 export const validTask = (t: Task) => !!t && [t.id, t.title, t.prompt, t.projectId].every(v => typeof v === "string" && !!v.trim()) &&
   ["prompt", "edits", "autoaccept"].includes(t.access) && typeof t.on === "boolean" && Number.isSafeInteger(t.seen) &&
   Array.isArray(t.runs) && validWhen(t.when);
+
+// Something is saved that will not come back. The caller keeps it before saving over it.
+export function damagedTasks(raw: string | null): boolean {
+  if (!raw) return false;
+  try {
+    const all = JSON.parse(raw);
+    return !Array.isArray(all) || all.some(task => !validTask(task));
+  } catch { return true; }
+}
 
 export function readTasks(raw: string | null): Task[] {
   try {

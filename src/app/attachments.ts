@@ -32,6 +32,11 @@ export function attachmentPrompt(text: string, label: string, files: readonly At
   return parts.join("\n\n");
 }
 
+// The text of a sent message with its files, as the model gets it again.
+export function resentPrompt(text: string, label: string, files: readonly AttachedFile[] | undefined, room = FILES_ROOM) {
+  return attachmentPrompt(text, files ? label : label + "\n[The contents of these files are not stored any more, only their names]", files ?? [], room);
+}
+
 // The names are stored with the chat, the contents in a database of their own.
 export function readFileNames(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) return undefined;
@@ -57,8 +62,9 @@ function readAsDataUrl(file: File): Promise<string> {
 
 // Downscale large photos so a chat does not carry multi-megabyte originals.
 async function shrink(file: File): Promise<string> {
+  let bitmap: ImageBitmap | undefined;
   try {
-    const bitmap = await createImageBitmap(file);
+    bitmap = await createImageBitmap(file);
     const max = 1280;
     const scale = Math.min(1, max / Math.max(bitmap.width, bitmap.height));
     if (scale >= 1 && file.size <= 1_500_000) return readAsDataUrl(file);
@@ -68,11 +74,10 @@ async function shrink(file: File): Promise<string> {
     const ctx = canvas.getContext("2d");
     if (!ctx) return readAsDataUrl(file);
     ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    bitmap.close?.();
     return canvas.toDataURL("image/jpeg", 0.85);
   } catch {
     return readAsDataUrl(file);
-  }
+  } finally { bitmap?.close?.(); }
 }
 
 // Read every picked photo into base64 parts for the model. Oversized or
@@ -104,11 +109,12 @@ export function toImagePart(url: string): ImagePart | undefined {
 export function readImages(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const urls = value.filter((item): item is string => typeof item === "string" &&
-    item.length <= 2_000_000 && /^data:image\/(png|jpeg|gif|webp);base64,/.test(item)).slice(0, 4);
+    item.length <= 2_000_000 && /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(item)).slice(0, 4);
   return urls.length ? urls : undefined;
 }
 
-// A saved picture as a file again, for the message box.
+// Saved files and pictures as files again, for the message box.
+export const asFile = (file: AttachedFile) => new File([file.text ?? ""], file.name);
 export function imageFile(url: string, index: number): File {
   const [head, data] = url.split(",", 2), type = head.slice(5).split(";")[0];
   return new File([Uint8Array.from(atob(data), c => c.charCodeAt(0))], `image-${index + 1}.${type.split("/")[1]}`, { type });

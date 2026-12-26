@@ -36,7 +36,7 @@ function setup(t, web = false) {
   window.clearTimeout = key => timers.delete(key);
   if (!web) window.__TAURI_INTERNALS__ = {};
   const fake = globalThis.__mock = {
-    version: "1.0.0", busy: false, duringDownload() {},
+    version: "1.0.0", busy: false, duringDownload() {}, duringInstall() {},
     async check(opts) {
       events.push("check");
       assert.equal(opts.timeout, 20_000);
@@ -52,7 +52,7 @@ function setup(t, web = false) {
           emit({ event: "Finished" });
         },
         async close() { events.push("close"); },
-        async install() { events.push("install"); },
+        async install() { events.push("install"); await fake.duringInstall(); },
       };
     },
     async relaunch() { events.push("relaunch"); },
@@ -212,4 +212,107 @@ test("recheck retains a downloaded package until superseded or dismissed", async
   await watcher.install();
   watcher.dismiss();
   assert.equal(events.at(-1), "close");
+});
+
+test("a failed automatic check is repeated soon, a few times, then at the usual pace", async t => {
+  const { events, tick, fake } = setup(t);
+  const works = fake.check;
+  fake.check = async () => { events.push("check"); throw Error("404"); };
+  const checks = () => events.filter(e => e === "check").length;
+  await tick(1_500);
+  assert.equal(checks(), 1);
+  for (const n of [2, 3, 4]) { await tick(90_000); assert.equal(checks(), n); }
+  await tick(90_000);
+  assert.equal(checks(), 4);
+  await tick(interval);
+  assert.equal(checks(), 5);
+  fake.check = works;
+  await tick(90_000);
+  assert.equal(checks(), 6);
+  await tick(90_000);
+  assert.equal(checks(), 6);
+});
+
+test("a downloaded package survives a failed installer once, then it is downloaded again", async t => {
+  const { watcher, events, fake, notices } = setup(t);
+  fake.duringInstall = () => { throw new Error("installer"); };
+  await watcher.checkForUpdates();
+  events.length = 0;
+  await watcher.install();
+  assert.equal(notices.at(-1).phase, "failed");
+  assert.deepEqual(events, ["check", "download", "install"]);
+  // The second try uses the same bytes. They failed twice, so they are not kept any longer.
+  await watcher.install();
+  assert.deepEqual(events.slice(3), ["install", "close"]);
+  fake.duringInstall = () => {};
+  await watcher.install();
+  assert.deepEqual(events.slice(5), ["check", "download", "install", "relaunch", "close"]);
+});
+
+test("a failed installation stays on screen until the user acts, closing it does not hide the version", async t => {
+  const { watcher, events, fake, notices, tick } = setup(t);
+  fake.duringInstall = () => { throw new Error("installer"); };
+  await tick(1_500);
+  await watcher.install();
+  events.length = 0;
+  await tick(90_000);
+  assert.deepEqual(events, []);
+  await tick(interval);
+  assert.deepEqual(events, ["check", "close"]);
+  assert.equal(notices.at(-1).phase, "failed");
+  await watcher.checkForUpdates();
+  assert.equal(notices.at(-1).phase, "ready");
+  await watcher.install();
+  assert.equal(notices.at(-1).phase, "failed");
+  watcher.dismiss();
+  assert.equal(notices.at(-1), null);
+  await tick(interval);
+  assert.deepEqual(notices.at(-1), { version: "1.0.0", phase: "available" });
+});
+
+test("an installed update only waits for a restart, it is not installed twice", async t => {
+  const { watcher, events, fake, notices, tick } = setup(t);
+  fake.relaunch = async () => { events.push("relaunch"); throw new Error("denied"); };
+  await tick(1_500);
+  await watcher.install();
+  assert.equal(notices.at(-1).phase, "restart");
+  await tick(interval);
+  assert.equal(notices.at(-1).phase, "restart");
+  await watcher.checkForUpdates();
+  assert.equal(notices.at(-1).phase, "restart");
+  events.length = 0;
+  await watcher.install();
+  assert.deepEqual(events, ["relaunch"]);
+  assert.equal(notices.at(-1).phase, "restart");
+  fake.busy = true;
+  await watcher.install();
+  assert.deepEqual(events, ["relaunch"]);
+  fake.busy = false;
+  fake.version = "1.1.0";
+  await watcher.checkForUpdates();
+  assert.deepEqual(notices.at(-1), { version: "1.1.0", phase: "available" });
+});
+
+test("the banner speaks of a restart only before one and offers it when it is due", async () => {
+  const { outputFiles } = await build({
+    stdin: { resolveDir: ".", loader: "tsx", contents: `import { renderToStaticMarkup } from "react-dom/server.browser";
+      import { LanguageProvider } from "./src/app/i18n";
+      import { UpdateBanner } from "./src/app/useUpdates";
+      export const show = (phase, lang, working = false) => renderToStaticMarkup(<LanguageProvider>
+        <UpdateBanner notice={{ version: "1.0.0", phase }} lang={lang} working={working} onInstall={() => {}} onDismiss={() => {}} /></LanguageProvider>);` },
+    bundle: true, format: "esm", write: false, jsx: "automatic", define: { "process.env.NODE_ENV": '"production"' },
+    // The renderer would keep a real channel open, and the test run with it.
+    banner: { js: "class MessageChannel { port1 = {}; port2 = { postMessage() {} }; }" },
+  });
+  globalThis.window = Object.assign(new EventTarget(), { __TAURI_INTERNALS__: {} });
+  globalThis.localStorage ??= { getItem: () => null, setItem() {} };
+  const { show } = await import("data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64"));
+  const restart = { en: "Restart NeoVan", ru: "Перезапустить NeoVan", uk: "Перезапустити NeoVan", ro: "Repornește NeoVan" };
+  for (const lang of Object.keys(restart)) {
+    // Unsent files stay in the draft, so nothing asks to attach them again.
+    for (const phase of ["available", "ready"]) assert.match(show(phase, lang), /set-btn primary/);
+    assert.match(show("failed", lang), /set-btn primary/);
+    assert.ok(show("restart", lang).includes(">" + restart[lang] + "</button>"), lang);
+  }
+  assert.match(show("restart", "en", true), /disabled=""/);
 });

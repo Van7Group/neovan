@@ -1,13 +1,15 @@
 import { PROVIDERS, validEndpoint, type ProviderId, type Rate } from "./provider";
 import { isTauri } from "./updates";
 
-// Provider API keys entered by the user in Settings. They live only in this
-// device's local storage (profile of the installed app / browser) and are
-// never sent anywhere except to the provider itself.
+// Provider API keys used directly, without the bundled engine. They live in the local storage
+// of this device. The desktop app moves keys the engine can use to Windows Credential Manager
+// (moveKeys.ts). They are sent to the provider only.
 
 export type ModelPause = { name: string; until: number; estimated?: boolean; free?: boolean; clientHint?: boolean;
   // Set when the limit came after the model had already written or done something.
-  partial?: boolean };
+  partial?: boolean;
+  // How many other keys of the same provider can take the request over at once.
+  another?: number };
 
 export interface KeyRecord {
   id: string;
@@ -75,27 +77,20 @@ export function maskKey(secret: string): string {
 }
 
 /** Remember which key a request actually used, so the next one starts after it. */
-export function advanceKeyPtr(index: number) {
+export function rememberKey(id: string) {
   try {
-    localStorage.setItem(PTR_KEY, String(index + 1));
+    localStorage.setItem(PTR_KEY, id);
   } catch { /* storage unavailable */ }
 }
 
-/** Next usable key index in a round-robin scan, or -1 when none is ready. */
-export function pickKeyIndex(eligible: boolean[]): number {
-  let ptr = 0;
+/** Ready keys in the order to try them: round and round, from the one after the key used last. */
+export function keyOrder(all: string[], ready: (id: string) => boolean): string[] {
+  let last = "";
   try {
-    ptr = Number.parseInt(localStorage.getItem(PTR_KEY) || "0", 10);
+    last = localStorage.getItem(PTR_KEY) ?? "";
   } catch { /* storage unavailable */ }
-  if (!Number.isSafeInteger(ptr) || ptr < 0) ptr = 0;
-  for (let n = 0; n < eligible.length; n++) {
-    const i = (ptr + n) % eligible.length;
-    if (eligible[i]) {
-      advanceKeyPtr(i);
-      return i;
-    }
-  }
-  return -1;
+  const from = all.indexOf(last) + 1;
+  return [...all.slice(from), ...all.slice(0, from)].filter(ready);
 }
 
 /** fetch that goes through the Tauri HTTP plugin on desktop (no CORS limits). */

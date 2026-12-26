@@ -23,11 +23,12 @@ class End(Exception):
     pass
 
 
-# The attempt is over and another model or a new engine goes on. `until` is set for a limit.
+# The attempt is over and another model or a new engine goes on. `until` is set for a limit,
+# `lasting` when asking the same model again will hardly help.
 class Cut(Exception):
-    def __init__(self, why, until=0):
+    def __init__(self, why, until=0, lasting=False):
         super().__init__(why)
-        self.why, self.until = why, until
+        self.why, self.until, self.lasting = why, until, lasting
 
 
 said, waiting, flushed = "", "", time.monotonic()
@@ -65,10 +66,14 @@ def mark(ok, name):
     said += ("" if not said or said.endswith("\n") else "\n") + ("✓ " if ok else "✗ ") + name + "\n"
 
 
+def ending():
+    return began + job["hours"] * 3600
+
+
 def check():
     if os.path.exists(here + "/stop"):
         raise End("stopped")
-    if time.time() - began > job["hours"] * 3600:
+    if time.time() > ending():
         raise End("time")
 
 
@@ -253,26 +258,36 @@ class Engine:
 
 
 def failure(error):
-    data = error.get("data") if isinstance(error.get("data"), dict) else {}
-    status = data.get("status") or data.get("statusCode") or error.get("code")
-    if str(status) == "429":
-        return Cut("limit", time.time() + (data.get("retryAfterMs") or 300000) / 1000)
-    return Cut("rejected")
+    # The engine passes the provider's answer on at different depths, the same places as in opencode.rs.
+    levels = [error.get("data")]
+    for name in ("error", "data"):
+        levels.append(levels[-1].get(name) if isinstance(levels[-1], dict) else None)
+    levels = [level for level in levels if isinstance(level, dict)]
+    codes = [str(level[name]) for level in levels for name in ("statusCode", "status") if level.get(name)]
+    kind = next((level["errorName"] for level in levels if isinstance(level.get("errorName"), str)), "")
+    # The status may be missing, the kind of the error is not.
+    if "429" in codes or str(error.get("code")) == "429" or not codes and kind in ("provider.rate-limit", "provider.free-limit", "provider.go-limit"):
+        pause = next((level["retryAfterMs"] for level in levels if level.get("retryAfterMs")), 300000)
+        return Cut("limit", time.time() + pause / 1000)
+    # Wrong key, unknown model, a request it does not take. A timeout or a conflict may pass.
+    # The engine turns a refused key into its own error -32000, without a status.
+    return Cut("rejected", lasting=error.get("code") == -32000 or kind in ("provider.auth", "provider.quota") or any(len(code) == 3 and code[0] == "4" and code not in ("408", "409", "425") for code in codes))
 
 
-def pick(held):
-    # The first model without a pause. When all are at their limit, wait here for the first one back.
+def pick(models, held, limited):
+    # The first model without a pause. When all have one, wait here for the first one back.
     while True:
         now = time.time()
-        for model in job["models"]:
+        for model in models:
             if held.get(model, 0) <= now:
                 return model
-        until = min(held[model] for model in job["models"])
-        if until > began + job["hours"] * 3600:
+        until = min(held[model] for model in models)
+        # Only a pause the provider asked for is a limit, the others are our own.
+        limit = all(model in limited for model in models if held[model] == until)
+        if limit and (until > ending() or until - now > 20):
             tell({"limit": int(until * 1000)})
-            raise End("limit")
-        if until - now > 20:
-            tell({"limit": int(until * 1000)})
+        if until > ending():
+            raise End("limit" if limit else "time")
         while time.time() < until:
             check()
             time.sleep(1)
@@ -289,7 +304,7 @@ def attempt(model):
                 break
             time.sleep(pause)
         else:
-            raise Cut("model")
+            raise Cut("model", lasting=True)
         key = session["sessionId"]
         for name, value in (("mode", "build" if job["build"] else "plan"), ("model", model)):
             engine.call("session/set_config_option", {"sessionId": key, "configId": name, "value": value})
@@ -309,24 +324,38 @@ def attempt(model):
 
 
 def lead():
-    held, failures = dict(job.get("held") or {}), 0
+    models, held, failures = list(job["models"]), dict(job.get("held") or {}), 0
+    limited, refused = set(held), set()
     while True:
-        model = pick(held)
+        model = pick(models, held, limited)
         length = len(said)
         try:
             return attempt(model)
         except Cut as cut:
+            progress = len(said) > length + 200
+            if progress:
+                refused.discard(model)
+            limited.discard(model)
             if cut.why == "limit":
                 held[model] = max(cut.until, time.time() + 5)
+                limited.add(model)
+            elif cut.lasting:
+                # Asked once more in case it was a passing fault. The task goes on without it after that.
+                if model in refused:
+                    models.remove(model)
+                refused.add(model)
+                held[model] = time.time() + 30
             else:
                 # Work done since counts as progress, so only failures in a row end the task.
-                failures = 1 if len(said) > length + 200 else failures + 1
+                failures = 1 if progress else failures + 1
                 if failures >= 6:
                     raise End("failed")
-                held[model] = time.time() + (5 if cut.why == "engine" else 600)
-                if len(job["models"]) == 1:
-                    held[model] = time.time() + 30
+                pause = 30 if len(models) == 1 else 5 if cut.why == "engine" else 600
+                # A long pause must not use up the rest of the time.
+                held[model] = time.time() + (pause if time.time() + pause < ending() else 30)
             tell({"cut": cut.why, "until": int(cut.until * 1000)})
+            if not models:
+                raise End("refused")
             if said and not said.endswith("\n"):
                 say("\n\n")
 

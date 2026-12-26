@@ -69,6 +69,7 @@ export function tools(build: boolean, root?: string) {
       'Create or replace a UTF-8 file: {"tool":"write","path":"file.txt","content":"full text"}',
       'Replace one unique substring: {"tool":"edit","path":"file.txt","find":"exact text","replace":"new text"}',
       `Run a noninteractive ${place(root) ? "Linux shell" : "Windows PowerShell"} command: {"tool":"run","command":"git status"}`,
+      ...(place(root) ? [] : ["This is Windows PowerShell 5.1. Write files with the write and edit tools, not with Set-Content, Out-File or >, which change the encoding."]),
       "Read existing files before changing them. Each change and command requires user approval.",
     ].join("\n") : "Read only. You may list, read and search files only.",
     "If a tool fails, read the error and try another way. Keep working until the task is finished.",

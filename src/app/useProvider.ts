@@ -5,7 +5,9 @@ import { limitedUntil, type Limits } from "./fallback";
 import { spareModels, teamModels, type TeamChoice } from "./ratings";
 import { invoke } from "@tauri-apps/api/core";
 import { isTauri } from "./updates";
-import { startupProfile, type EngineStage, engineFailure, localCatalog, stopLocal } from "./localOpenCode";
+import { moveKeys } from "./moveKeys";
+import { record } from "./diagnostics";
+import { startupProfile, type EngineStage, engineFailure, localCatalog, stopLocal, setKeyCounts } from "./localOpenCode";
 import { chatModels } from "./provider";
 import { recordTurn, type ProfileUsage } from "./profileUsage";
 import { ProviderStore, type Outcome } from "./providerStore";
@@ -69,7 +71,7 @@ export function useProvider(working: boolean) {
     if (!isTauri()) return;
     try {
       const counts = await invoke<Record<string, number>>("provider_counts");
-      if (counts && typeof counts === "object") setProviderCounts(counts);
+      if (counts && typeof counts === "object") { setProviderCounts(counts); setKeyCounts(counts); }
     } catch { /* counts are decoration; the engine still gets its key */ }
   };
   useEffect(() => { void refreshProviderCounts(); }, []);
@@ -104,15 +106,6 @@ export function useProvider(working: boolean) {
       }
       localStorage.setItem(LOCAL_LIMITS_KEY, JSON.stringify(saved));
     } catch { /* pauses stay in memory */ }
-    // The bundled engine holds one key per provider at a time. When an attempt
-    // on a connected provider is limited (or never started), advance to the
-    // next stored key so the next engine launch uses a different account.
-    // Running engines keep the key they started with.
-    const owner = model.split("/")[0];
-    if (isTauri() && owner && owner !== "opencode" && providerIds.includes(owner)
-      && (until !== undefined || outcome === "unavailable")) {
-      void invoke("provider_advance_key", { id: owner }).catch(() => {});
-    }
   };
   const chooseLocal = (value: string) => {
     choices.current.set(profile, value);
@@ -150,6 +143,7 @@ export function useProvider(working: boolean) {
     } catch (error) {
       const reason = engineFailure(error);
       setFailed(reason ?? "localFailed");
+      record("engine", reason ?? "localFailed", undefined, target);
       if (automatic && reason) setRetry(target);
     } finally { connecting.current = false; setStage(undefined); }
   };
@@ -165,18 +159,12 @@ export function useProvider(working: boolean) {
     if (!isTauri()) return;
     let active = true;
     void (async () => {
-      let ids = await invoke<string[]>("provider_ids");
+      const ids = await invoke<string[]>("provider_ids");
       if (!Array.isArray(ids)) return;
-      // Move keys saved by earlier versions out of the interface storage, one per provider.
-      let moved = false;
-      for (const { record } of connections) {
-        if (!record.provider || !["openai", "groq", "openrouter"].includes(record.provider) || ids.includes(record.provider)) continue;
-        ids = await invoke<string[]>("provider_key", { id: record.provider, key: record.secret });
-        store.remove(record.id);
-        moved = true;
-      }
-      if (!active) return;
       setProviderIds(ids);
+      const moved = await moveKeys(connections.map(c => c.record), (id, key) => invoke<string[]>("provider_key", { id, key }), id => store.remove(id));
+      if (!active) return;
+      if (moved) { setProviderIds(moved); void refreshProviderCounts(); }
       if (moved && !local && !connecting.current) void toggleLocal(profile, true, true);
     })().catch(() => { /* settings show the current state */ });
     return () => { active = false; };

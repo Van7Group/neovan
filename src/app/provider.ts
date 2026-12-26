@@ -170,8 +170,9 @@ export function available(c: Connection, m: ListedModel, now: number) {
     && (c.record.modelPauses?.[m.value]?.until ?? 0) <= now;
 }
 
-// A client restriction can affect the whole route. Ordinary limits belong
-// only to the responding key. Show the earliest retry when all keys wait.
+// A client restriction affects the whole route until the last of them ends, also for keys
+// that are ready. Ordinary limits belong only to the responding key: the earliest retry
+// counts, and only when all keys wait.
 export function modelPause(connections: Connection[], value: string, now: number) {
   let first: ModelPause | undefined;
   let client: ModelPause | undefined;

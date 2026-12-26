@@ -1,9 +1,12 @@
 import { readRate } from "./provider";
+import { refusalReason, type RefusalReason } from "./refusal";
 
 export type ProviderFailure = {
   reason: "client" | "free" | "rate" | "denied" | "auth" | "other";
   until?: number;
   estimated?: boolean;
+  // Why the request was turned down, when that is known.
+  why?: RefusalReason;
 };
 
 function pause(headers: Headers, now: number) {
@@ -30,7 +33,13 @@ function pause(headers: Headers, now: number) {
   return until > now ? { until } : { until: now + 60_000, estimated: true };
 }
 
-function limitReason(value: unknown) {
+function limitReason(text: string) {
+  let value: unknown;
+  try { value = JSON.parse(text); }
+  catch {
+    // Not JSON, or cut in the middle. The same marks are looked for in the text itself.
+    return /\bFree models work in OpenCode\b/i.test(text) ? "client" : /"(?:type|name|code)"\s*:\s*"(?:RateLimit\.)?FreeUsageLimitError"/.test(text) ? "free" : "rate";
+  }
   let free = false;
   const stack = [value];
   while (stack.length) {
@@ -48,8 +57,8 @@ function limitReason(value: unknown) {
 }
 
 // Never expose a server message, even when parsing or reading fails.
-async function readLimitReason(body: ReadableStream<Uint8Array>, signal?: AbortSignal) {
-  const bytes = new Uint8Array(8192);
+async function readBody<T>(body: ReadableStream<Uint8Array>, parse: (text: string) => T, otherwise: T, signal?: AbortSignal): Promise<T> {
+  const bytes = new Uint8Array(65_536);
   const reader = body.getReader();
   const cancel = () => { void reader.cancel().catch(() => {}); };
   const timer = setTimeout(cancel, 800);
@@ -59,13 +68,15 @@ async function readLimitReason(body: ReadableStream<Uint8Array>, signal?: AbortS
     while (length < bytes.length) {
       const { value, done } = await reader.read();
       if (done) break;
-      if (!value.length || length + value.length > bytes.length) return "rate";
-      bytes.set(value, length);
-      length += value.length;
+      if (!value.length) return otherwise;
+      // The start of a very long answer still names the reason.
+      const part = value.subarray(0, bytes.length - length);
+      bytes.set(part, length);
+      length += part.length;
     }
-    return limitReason(JSON.parse(new TextDecoder().decode(bytes.subarray(0, length))));
+    return parse(new TextDecoder().decode(bytes.subarray(0, length)));
   } catch {
-    return "rate";
+    return otherwise;
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", cancel);
@@ -75,12 +86,18 @@ async function readLimitReason(body: ReadableStream<Uint8Array>, signal?: AbortS
 }
 
 export async function providerError(res: Response, now: number, signal?: AbortSignal): Promise<ProviderFailure> {
+  if (res.status >= 400 && res.status < 500 && ![401, 403, 429].includes(res.status) && !signal?.aborted) {
+    const text = res.body && !res.body.locked ? await readBody(res.body, said => said, "", signal) : "";
+    signal?.throwIfAborted();
+    const why = refusalReason(res.status, text);
+    return { reason: "other", ...(why && { why }) };
+  }
   if (res.status !== 429 || signal?.aborted) {
     if (res.body && !res.body.locked) void res.body.cancel().catch(() => {});
     signal?.throwIfAborted();
     return { reason: res.status === 401 ? "auth" : res.status === 403 ? "denied" : "other" };
   }
-  const reason = res.body && !res.body.locked ? await readLimitReason(res.body, signal) : "rate";
+  const reason = res.body && !res.body.locked ? await readBody<"client" | "free" | "rate">(res.body, limitReason, "rate", signal) : "rate";
   signal?.throwIfAborted();
   return { reason, ...pause(res.headers, now) };
 }

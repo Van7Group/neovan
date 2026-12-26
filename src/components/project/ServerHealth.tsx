@@ -42,12 +42,12 @@ export function ServerHealth({ host, onFix }: { host: string; onFix: (health: He
   const size = (bytes: number) => t("healthSize", { size: gigabytes(bytes).toLocaleString(lang, { maximumFractionDigits: gigabytes(bytes) < 10 ? 1 : 0 }) });
   const days = health ? Math.floor(health.uptime / 86400) : 0;
   return <>
-    <button type="button" className={bad ? "set-btn health-btn bad" : "set-btn health-btn"} title={t("healthTitle", { host })} onClick={() => { setOpen(true); if (!busy && Date.now() - at > 60_000) void look(); }}>
-      <Server size={13} />{bad ? t("healthBad", { count: bad }) : t("server")}</button>
+    <button type="button" className={bad || error ? "set-btn health-btn bad" : "set-btn health-btn"} title={t("healthTitle", { host })} onClick={() => { setOpen(true); if (!busy && Date.now() - at > 60_000) void look(); }}>
+      <Server size={13} />{error ? t("healthLost") : bad ? t("healthBad", { count: bad }) : t("server")}</button>
     {open && <dialog className="remove-project health-dialog" ref={dialog} aria-labelledby="health-title" onCancel={e => { e.preventDefault(); setOpen(false); }}>
       <header><h3 id="health-title">{t("healthTitle", { host })}</h3>
         <button type="button" className="tb-icon" disabled={busy} title={t("healthAgain")} aria-label={t("healthAgain")} onClick={() => void look()}><RefreshCw size={15} /></button></header>
-      {error && <p role="alert">{error}</p>}
+      {error && <p role="alert">{error}{health && " " + t("healthOld")}</p>}
       {!health ? !error && <p role="status">{t("checking")}</p> : <>
         <p role="status">{busy ? t("checking") : t("healthAt", { time: new Date(at).toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit" }) })}</p>
         <section>
@@ -72,11 +72,11 @@ export function ServerHealth({ host, onFix }: { host: string; onFix: (health: He
             <ul>{health.containers.map(({ name, state }) => <li key={name}><code>{name}</code><small>{t(state === "unhealthy" ? "healthIll" : state === "restarting" ? "healthLoop" : "healthDead")}</small></li>)}</ul></>}
         </section>
         {health.restart && <p>{t("healthRestart")}</p>}
-        {bad > 0 && <p>{t("healthFixNote")}</p>}
+        {bad > 0 && !error && <p>{t("healthFixNote")}</p>}
       </>}
       <footer>
         <button type="button" className="set-btn" onClick={() => setOpen(false)}>{t("close")}</button>
-        {bad > 0 && health && <button type="button" className="set-btn primary" onClick={() => { setOpen(false); onFix(health); }}>{t("healthFix")}</button>}
+        {bad > 0 && health && !error && <button type="button" className="set-btn primary" onClick={() => { setOpen(false); onFix(health); }}>{t("healthFix")}</button>}
       </footer>
     </dialog>}
   </>;

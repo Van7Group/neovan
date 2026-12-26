@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { open, reply, serve, served, stopServers, target } from "../src-tauri/src/site.mjs";
+import { fileURLToPath } from "node:url";
+import { budget, open, reply, serve, served, start, stopServers, target } from "../src-tauri/src/site.mjs";
 
 function folder(t) {
   const top = fs.mkdtempSync(path.join(os.tmpdir(), "neovan-site-")), root = path.join(top, "project");
-  t.after(() => fs.rmSync(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
+  t.after(() => fs.rmSync(top, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 }));
   fs.mkdirSync(path.join(root, "dist", "assets"), { recursive: true });
   fs.writeFileSync(path.join(top, "outside.html"), "outside");
   for (const [name, text] of [["index.html", "<h1>Home</h1>"], [".env", "KEY=1"], ["my.key", "k"], ["dist/index.html", "built"], ["dist/assets/a.js", "1"]]) fs.writeFileSync(path.join(root, name), text);
@@ -68,4 +70,76 @@ test("a real browser shows the page, does the steps and reports problems", { ski
   stopServers();
   await new Promise(done => setTimeout(done, 500));
   await assert.rejects(get(own.url));
+});
+
+test("a command that now serves another address is started again", async t => {
+  const root = folder(t), port = 59331;
+  fs.writeFileSync(path.join(root, "port.txt"), String(port));
+  fs.writeFileSync(path.join(root, "server.mjs"), "import fs from 'node:fs'; import http from 'node:http'; http.createServer((q, r) => r.end('up')).listen(+fs.readFileSync('port.txt', 'utf8'), '127.0.0.1');");
+  const at = port => "http://127.0.0.1:" + port + "/";
+  await start("node server.mjs", at(port), root);
+  assert.deepEqual(await get(at(port)), [200, "up"]);
+  fs.writeFileSync(path.join(root, "port.txt"), String(port + 1));
+  await start("node server.mjs", at(port + 1), root);
+  assert.deepEqual(await get(at(port + 1)), [200, "up"]);
+  await assert.rejects(get(at(port)));
+  stopServers();
+});
+
+test("a page may take as long as its own steps are allowed to", () => {
+  assert.ok(budget({}) >= 9_000 + 10_000);
+  assert.ok(budget({ start: "npm run dev" }) >= budget({}) + 15_000);
+  assert.ok(budget({ steps: Array(5).fill({ click: "a" }) }) >= budget({}) + 5 * 3_000);
+  assert.ok(budget({ steps: [{ wait: 5000 }, { wait: 1e9 }, { wait: -1 }] }) >= budget({}) + 10_000);
+  assert.equal(budget({ steps: Array(500).fill({ wait: 1e9 }) }), budget({ steps: Array(20).fill({ wait: 5000 }) }));
+  assert.equal(budget({ steps: "x" }), budget({}));
+});
+
+// The helper as the engine runs it.
+function helper(t, root) {
+  const child = spawn(process.execPath, [fileURLToPath(new URL("../src-tauri/src/site.mjs", import.meta.url)), root], { stdio: ["pipe", "pipe", "inherit"], env: { ...process.env, TEMP: path.dirname(root), TMP: path.dirname(root), TMPDIR: path.dirname(root) } });
+  t.after(() => child.kill());
+  let id = 0;
+  return { ask: args => child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: ++id, method: "tools/call", params: { name: "open", arguments: args } }) + "\n"),
+    end: () => new Promise(done => { const from = Date.now(); child.once("exit", () => done(Date.now() - from)); child.stdin.end(); }) };
+}
+const until = async (what, most = 15_000) => { for (const end = Date.now() + most; Date.now() < end; await new Promise(done => setTimeout(done, 100))) { try { if (await what()) return; } catch { /* not yet */ } } throw Error("Nothing happened"); };
+
+test("nothing the helper started is left when the engine ends, also not what still waits", async t => {
+  const root = folder(t);
+  fs.writeFileSync(path.join(root, "server.mjs"), "import http from 'node:http'; http.createServer((q, r) => r.end('up')).listen(59341, '127.0.0.1');");
+  const { ask, end } = helper(t, root);
+  ask({ url: "http://127.0.0.1:59342/", start: "node server.mjs" });
+  ask({ url: "http://127.0.0.1:59343/", start: "node -e \"require('fs').writeFileSync('second.txt', '')\"" });
+  await until(() => get("http://127.0.0.1:59341/"));
+  assert.ok(await end() < 9_000);
+  // A killed process may take a moment to go on a busy computer.
+  await until(() => get("http://127.0.0.1:59341/").then(() => false, () => true));
+  assert.ok(!fs.existsSync(path.join(root, "second.txt")));
+});
+
+test("a browser is closed with its profile when the engine ends", { skip: !process.env.NEOVAN_LIVE_SITE }, async t => {
+  const root = folder(t), top = path.dirname(root), profiles = () => fs.readdirSync(top).filter(name => name.startsWith("page-"));
+  // The page never finishes loading.
+  const site = http.createServer((q, r) => q.url === "/" ? r.end("<img src=/slow>") : undefined).listen(0, "127.0.0.1");
+  t.after(() => { site.close(); site.closeAllConnections(); });
+  await new Promise(done => site.once("listening", done));
+  const url = "http://127.0.0.1:" + site.address().port + "/";
+  const { ask, end } = helper(t, root);
+  ask({ url, steps: Array(20).fill({ wait: 5000 }) });
+  await until(() => profiles().some(name => fs.existsSync(path.join(top, name, "DevToolsActivePort"))));
+  await new Promise(done => setTimeout(done, 1500));
+  assert.ok(await end() < 9_000);
+  assert.deepEqual(profiles(), []);
+});
+
+test("many ordinary steps fit into the time of a page", { skip: !process.env.NEOVAN_LIVE_SITE }, async t => {
+  const root = folder(t);
+  // Every click asks for something slow, so each step takes its whole time.
+  const site = http.createServer((q, r) => q.url === "/" ? r.end("<title>Slow</title><button onclick=\"fetch('/slow?' + Math.random())\">Go</button>") : undefined).listen(0, "127.0.0.1");
+  t.after(() => { site.close(); site.closeAllConnections(); });
+  await new Promise(done => site.once("listening", done));
+  const { content, isError } = await open({ url: "http://127.0.0.1:" + site.address().port + "/", steps: Array(8).fill({ click: "Go" }) }, root);
+  assert.ok(!isError, content[0].text);
+  assert.equal(content[0].text.match(/clicked Go/g).length, 8);
 });

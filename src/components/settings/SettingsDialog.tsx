@@ -13,11 +13,14 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
+import { invoke } from "@tauri-apps/api/core";
 import { useLang, type Lang } from "../../app/i18n";
 import { THEMES } from "../../themes/themes";
 import type { CustomCommand } from "../../app/commands";
 import type { ProjectItem } from "../../types";
-import { APP_VERSION, type UpdateCheck } from "../../app/updates";
+import { APP_VERSION, isTauri, type UpdateCheck } from "../../app/updates";
+import { copyText } from "../../app/copyText";
+import { report } from "../../app/diagnostics";
 import type { Provider } from "../../app/useProvider";
 import { McpPage } from "./McpPage";
 import { SkillsPage } from "./SkillsPage";
@@ -53,6 +56,24 @@ function Row({ name, desc, children }: { name: string; desc?: string; children: 
 
 function Toggle({ label, on, onClick }: { label: string; on: boolean; onClick: () => void }) {
   return <button type="button" aria-label={label} aria-pressed={on} className={`switch${on ? " on" : ""}`} onClick={onClick} />;
+}
+
+// Windows keeps this choice, so it is read from there each time.
+function Autostart() {
+  const { t } = useLang();
+  const [on, setOn] = useState<boolean>();
+  const [failed, setFailed] = useState(false);
+  useEffect(() => { void invoke<boolean>("autostart", { on: null }).then(setOn).catch(() => setFailed(true)); }, []);
+  const change = () => {
+    setFailed(false);
+    void invoke<boolean>("autostart", { on: !on }).then(setOn).catch(() => setFailed(true));
+  };
+  return <>
+    <Row name={t("autostart")} desc={t("autostartDesc")}>
+      <Toggle label={t("autostart")} on={!!on} onClick={change} />
+    </Row>
+    {failed && <p className="set-note" role="alert">{t("autostartFailed")}</p>}
+  </>;
 }
 
 interface SettingsDialogProps {
@@ -163,14 +184,18 @@ export default function SettingsDialog({
     },
   ];
 
+  // A form with typed text is not dropped by one key or a click beside the window.
+  const [leaving, setLeaving] = useState<{ go: () => void }>();
+  const asking = !!leaving;
+  const leave = (go: () => void) => { if (dialog.current?.querySelector("[data-unsaved]")) setLeaving({ go }); else go(); };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing || e.defaultPrevented || document.querySelector("dialog[open]")) return;
       if (e.key === "Escape" && e.target instanceof HTMLInputElement && e.target.type === "search" && e.target.value) return;
-      if (e.key === "Escape") { onClose(); return; }
+      if (e.key === "Escape") { e.preventDefault(); if (asking) setLeaving(undefined); else leave(onClose); return; }
       if (e.key !== "Tab" || !dialog.current) return;
       const items = Array.from(dialog.current.querySelectorAll<HTMLElement>(
-        "button:enabled, input:enabled, select:enabled, a[href], summary, [tabindex='0']",
+        "button:enabled, input:enabled, select:enabled, textarea:enabled, a[href], summary, [tabindex='0']",
       )).filter(el => el.tabIndex >= 0 && el.getClientRects().length);
       const first = items[0], last = items.at(-1);
       if (!first || !last) return;
@@ -181,8 +206,9 @@ export default function SettingsDialog({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [onClose, asking]);
 
+  const [copied, setCopied] = useState<"copyDetails" | "copied" | "copyFailed">("copyDetails");
   const [upd, setUpd] = useState<UpdateCheck | "checking" | null>(null);
   const runUpdateCheck = async () => {
     setUpd("checking");
@@ -201,7 +227,7 @@ export default function SettingsDialog({
             : t("updateCheckFailed", { message: upd.message });
 
   return (
-    <div className="dialog-scrim" onClick={onClose}>
+    <div className="dialog-scrim" onClick={() => leave(onClose)}>
       <div ref={dialog} className="settings-dialog" aria-label={t("settings")} onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
         <nav className="settings-nav">
           <h2>{t("settings")}</h2>
@@ -214,7 +240,7 @@ export default function SettingsDialog({
                   type="button"
                   className={`nav-item${page === id ? " active" : ""}`}
                   aria-current={page === id ? "page" : undefined}
-                  onClick={() => { setThemeSearch(""); setPage(id); }}
+                  onClick={() => { if (id !== page) leave(() => { setThemeSearch(""); setPage(id); }); }}
                 >
                   <Icon size={15} />
                   {label}
@@ -225,8 +251,13 @@ export default function SettingsDialog({
         </nav>
 
         <div className="settings-body">
+          {asking && <div className="settings-leave" role="alertdialog" aria-label={t("unsavedForm")}>
+            <span>{t("unsavedForm")}</span>
+            <button type="button" className="set-btn" autoFocus onClick={() => setLeaving(undefined)}>{t("keepEditing")}</button>
+            <button type="button" className="set-btn danger" onClick={() => { leaving?.go(); setLeaving(undefined); }}>{t("dropForm")}</button>
+          </div>}
           <div className="settings-body-head">
-            <button type="button" className="x" onClick={onClose} aria-label={t("close")}>
+            <button type="button" className="x" onClick={() => leave(onClose)} aria-label={t("close")}>
               <X size={16} />
             </button>
           </div>
@@ -252,6 +283,7 @@ export default function SettingsDialog({
                     <Row name={t("autoScroll")} desc={t("autoScrollDesc")}>
                       <Toggle label={t("autoScroll")} on={autoScroll} onClick={() => onAutoScrollChange(!autoScroll)} />
                     </Row>
+                    {isTauri() && <Autostart />}
                   </div>
                 </>
               )}
@@ -400,6 +432,12 @@ export default function SettingsDialog({
                           {t("checkUpdates")}
                         </button>
                       )}
+                    </Row>
+                    <Row name={t("diagnostics")} desc={t("diagnosticsHint")}>
+                      <button type="button" className="set-btn" onClick={() => void copyText(report(APP_VERSION)).then(ok => {
+                        setCopied(ok ? "copied" : "copyFailed");
+                        window.setTimeout(() => setCopied("copyDetails"), 1500);
+                      })}>{t(copied)}</button>
                     </Row>
                     <Row name={t("interfaceRow")}><span className="kbd">React + Vite + TypeScript</span></Row>
                     <Row name={t("themesRow")}><span className="kbd">{t("themesValue", { count: THEMES.length })}</span></Row>

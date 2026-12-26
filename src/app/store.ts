@@ -21,6 +21,8 @@ export function records<T extends Kept>(database: string, store: string, keep: n
   return {
     save: (record: T) => use("readwrite", s => s.put(record)),
     load: (id: string) => use<T | undefined>("readonly", s => s.get(id)),
+    all: () => use<T[]>("readonly", s => s.getAll()),
+    remove: (id: string) => use("readwrite", s => s.delete(id)),
     // Records of deleted chats go away with them, and only the newest replies keep theirs.
     async prune(sids: Set<string>) {
       const all = await use<T[]>("readonly", s => s.getAll());

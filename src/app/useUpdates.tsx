@@ -5,41 +5,40 @@ import { isTauri, RELEASE_URL, watchUpdates, type UpdateNotice } from "./updates
 
 const strings = {
   uk: {
-    ready: "Оновлення завантажено.", warning: "Після перезапуску знову додайте ненадіслані файли.",
+    ready: "Оновлення завантажено.",
     install: "Встановити й перезапустити", wait: "Дочекайтеся відповіді.",
     downloading: "Завантаження NeoVan", installing: "Встановлення та перезапуск…",
-    failed: "Помилка оновлення. Спробуйте ще раз.", restart: "Перезапустіть NeoVan.",
+    failed: "Помилка оновлення. Спробуйте ще раз.", restart: "Оновлення встановлено. Перезапустіть NeoVan.", relaunch: "Перезапустити NeoVan",
   },
   ro: {
-    ready: "Actualizare descărcată.", warning: "Reatașează fișierele netrimise după repornire.",
+    ready: "Actualizare descărcată.",
     install: "Instalează și repornește", wait: "Așteaptă finalul răspunsului.",
     downloading: "Se descarcă NeoVan", installing: "Instalare și repornire…",
-    failed: "Actualizare eșuată. Încearcă din nou.", restart: "Repornește NeoVan.",
+    failed: "Actualizare eșuată. Încearcă din nou.", restart: "Actualizare instalată. Repornește NeoVan.", relaunch: "Repornește NeoVan",
   },
   en: {
     ready: "Update downloaded. Ready to install.",
-    warning: "You’ll need to reattach unsent files after restart.",
     install: "Install and restart",
     wait: "Wait for the response to finish.",
     downloading: "Downloading NeoVan",
     installing: "Installing NeoVan and restarting…",
     failed: "Update failed. Try again.",
     restart: "Update installed. Restart NeoVan to finish.",
+    relaunch: "Restart NeoVan",
   },
   ru: {
     ready: "Обновление загружено и готово к установке.",
-    warning: "После перезапуска неотправленные файлы нужно будет прикрепить заново.",
     install: "Установить и перезапустить",
     wait: "Дождитесь конца ответа.",
     downloading: "Загрузка NeoVan",
     installing: "Устанавливаем NeoVan и перезапускаем…",
     failed: "Не удалось обновить приложение. Попробуйте ещё раз.",
     restart: "Обновление установлено. Перезапустите NeoVan.",
+    relaunch: "Перезапустить NeoVan",
   },
 };
 
 export function useUpdates(lang: Lang, working: boolean) {
-  const { t } = useLang();
   const [notice, setNotice] = useState<UpdateNotice | null>(null);
   const busy = useRef(working);
   const watcher = useRef<ReturnType<typeof watchUpdates> | null>(null);
@@ -62,6 +61,17 @@ export function useUpdates(lang: Lang, working: boolean) {
   const installing = notice?.phase === "installing";
   if (!notice) return { banner: null, checkForUpdates, installing };
 
+  const banner = (
+    <UpdateBanner notice={notice} lang={lang} working={working}
+      onInstall={() => watcher.current?.install()} onDismiss={() => watcher.current?.dismiss()} />
+  );
+  return { banner, checkForUpdates, installing };
+}
+
+export function UpdateBanner({ notice, lang, working, onInstall, onDismiss }: {
+  notice: UpdateNotice; lang: Lang; working: boolean; onInstall: () => void; onDismiss: () => void;
+}) {
+  const { t } = useLang();
   const s = strings[lang];
   const { version, phase, percent } = notice;
   const mb = (n: number) => (n / 1_000_000).toLocaleString(lang, { maximumFractionDigits: 1 });
@@ -69,6 +79,7 @@ export function useUpdates(lang: Lang, working: boolean) {
     + (lang === "ru" || lang === "uk" ? " МБ" : " MB") : "";
   const desktop = isTauri();
   const offer = phase === "ready" || phase === "available" || phase === "failed";
+  const restart = phase === "restart";
   const message = {
     available: t("updateAvailable", { version }) + (desktop ? "." : ""),
     ready: s.ready,
@@ -80,25 +91,24 @@ export function useUpdates(lang: Lang, working: boolean) {
     restart: s.restart,
   }[phase];
 
-  const banner = (
+  return (
     <div className="update-banner release-notice" role="status">
       <Download size={17} />
       {phase === "downloading" && percent != null && <progress value={percent} max={100} />}
-      <span>{message} {desktop && offer && (working ? s.wait : s.warning)}</span>
-      {offer && (desktop ? (
+      <span>{message} {desktop && working && (offer || restart) && s.wait}</span>
+      {(offer || restart) && (desktop ? (
         <button type="button" className="set-btn primary" disabled={working}
-          onClick={() => watcher.current?.install()}>
-          {s.install}
+          onClick={onInstall}>
+          {restart ? s.relaunch : s.install}
         </button>
       ) : (
         <a href={RELEASE_URL} target="_blank" rel="noreferrer">{t("openRelease")}</a>
       ))}
-      {(offer || phase === "restart") && (
-        <button type="button" aria-label={t("close")} onClick={() => watcher.current?.dismiss()}>
+      {(offer || restart) && (
+        <button type="button" aria-label={t("close")} onClick={onDismiss}>
           <X size={14} />
         </button>
       )}
     </div>
   );
-  return { banner, checkForUpdates, installing };
 }

@@ -73,7 +73,7 @@ test("storage quota favors the workspace over reports and propagates non-quota e
     if (stored.runs.length) throw new DOMException("full","QuotaExceededError");
     assert.deepEqual(stored.drafts,base.drafts);
   }});
-  assert.deepEqual(kept,[]);
+  assert.deepEqual(kept.runs,[]);
   assert.throws(()=>saveWorkspace(ws,{setItem(){throw Error("denied")}}), /denied/);
 });
 

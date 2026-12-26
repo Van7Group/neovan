@@ -14,6 +14,8 @@ export function keepJournal(id: string, sid: string) {
     timer = undefined;
     if (latest) void store.save({ id, sid, at: latest.startedAt, journal: latest }).catch(() => {});
   };
+  // Closing the window right after a reply still starts the last write.
+  window.addEventListener("pagehide", write);
   const log = recorder(journal => { latest = journal; timer ??= setTimeout(write, 1000); });
-  return { ...log, end: (...how: Parameters<typeof log.end>) => { log.end(...how); write(); } };
+  return { ...log, end: (...how: Parameters<typeof log.end>) => { log.end(...how); write(); window.removeEventListener("pagehide", write); } };
 }

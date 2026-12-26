@@ -1,5 +1,6 @@
 import type { Outcome } from "./providerStore";
 import type { FileChange } from "./diff";
+import { readRefusal } from "./refusal.ts";
 
 // Agents running at once, and tasks per run. The native side has the same number of slots.
 export const MAX_AGENTS = 6;
@@ -17,6 +18,8 @@ export type Job = {
   log?: string;
   changes?: FileChange[];
   model?: string;
+  // A limit cut it off after it had begun, so its files may already be changed.
+  cut?: boolean;
 };
 // Brief reports apply only to delegated jobs. The lead writes the user-facing answer.
 export function workerPrompt(job: Pick<Job, "kind" | "task" | "files">) {
@@ -124,7 +127,8 @@ export async function orchestrate(o: Options): Promise<Outcome> {
   const fail = (job: Job, reason: Outcome) => {
     lastFailure = reason;
     job.status = "failed";
-    job.report = "This agent failed (" + (typeof reason === "string" ? reason : "error") + "). Its task is not finished" +
+    const refusal = readRefusal(reason);
+    job.report = "This agent failed (" + (refusal ? "HTTP " + refusal.status : typeof reason === "string" ? reason : "error") + "). Its task is not finished" +
       (job.kind === "edit" ? " and its files may be partly changed." : ".");
     publish("exploring");
   };
@@ -150,13 +154,12 @@ export async function orchestrate(o: Options): Promise<Outcome> {
         if (o.stopped()) return abort("cancelled");
         if (reply.outcome === 429 || typeof reply.outcome === "object") {
           limited = reply.outcome;
+          if (typeof reply.outcome === "object" && reply.outcome.partial) job.cut = true;
           job.status = "cancelled";
           publish("exploring");
           continue;
         }
-        if (reply.outcome === "cancelled" || typeof reply.outcome === "number") {
-          return abort(reply.outcome, job);
-        }
+        if (reply.outcome === "cancelled") return abort(reply.outcome, job);
         const report = reply.text.trim();
         if (reply.outcome !== "ok" || !report) { fail(job, reply.outcome === "ok" ? "localError" : reply.outcome); continue; }
         job.report = report.length > 6000 ? report.slice(0, 6000) + " [truncated]" : report;

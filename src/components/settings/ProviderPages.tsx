@@ -376,7 +376,7 @@ export function ModelsPage({ provider, onAdd, variant, onVariantChange }: Props 
     <p className="sub">{t("localHint")}</p>
     <RatingsSettings provider={provider} />
     <label className="pv-search"><Search size={15}/>
-      <input value={query} onChange={e=>setQuery(e.target.value)} placeholder={t("searchModel")}/>
+      <input value={query} onChange={e=>setQuery(e.target.value)} placeholder={t("searchModel")} aria-label={t("searchModel")}/>
     </label>
     {mixed && <div className="source-switch model-filter">
       <button aria-pressed={freeOnly} onClick={() => setFreeOnly(true)}>{t("onlyFree")}</button>
@@ -426,7 +426,7 @@ export function ModelsPage({ provider, onAdd, variant, onVariantChange }: Props 
 
       <div className="set-group pv-catalog">
         <label className="pv-search"><Search size={15} />
-          <input value={query} placeholder={t("searchModel")} onChange={e => setQuery(e.target.value)} />
+          <input value={query} placeholder={t("searchModel")} aria-label={t("searchModel")} onChange={e => setQuery(e.target.value)} />
         </label>
         {!items.length && <div className="set-row pv-muted">{t(query ? "noMatches" : provider.loading ? "checking" : "noModels")}</div>}
         {items.map(m => {

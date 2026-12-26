@@ -1,8 +1,9 @@
 import { Fragment, memo, useEffect, useRef, useState } from "react";
-import { Clock, Check, Copy, FileText, GitFork, Globe, ListChecks, NotebookPen, ScanEye, Shuffle, Wrench, X, Pencil, Plug, Search, Terminal, CloudOff, MoonStar } from "lucide-react";
+import { Clock, RotateCcw, Check, Copy, FileText, GitFork, Globe, ListChecks, NotebookPen, ScanEye, Shuffle, Wrench, X, Pencil, Plug, Search, Terminal, CloudOff, MoonStar } from "lucide-react";
 import type { Step } from "../../app/localOpenCode";
 import type { Block } from "../../types";
 import { useLang } from "../../app/i18n";
+import { copyText } from "../../app/copyText";
 import type { TeamRun } from "../../app/sessions";
 import type { Quote } from "../../app/quotes";
 import { QuotedText, SelectionReply } from "./Quotes";
@@ -62,7 +63,7 @@ function MessageList({
   autoScroll,
   onUndo,
   undoBusy = false,
-  onBranch, onNotes, onCheckSetup, onReview, reviewer, onFix,
+  onBranch, onNotes, onCheckSetup, onReview, reviewer, onFix, onRetry, onConnect,
 }: {
   blocks: Block[];
   runs?: TeamRun[];
@@ -88,6 +89,10 @@ function MessageList({
   reviewer?: string;
   // Hands what the check or the other model found to the agent.
   onFix?: (index: number) => void;
+  // Sends the message of a failed reply again.
+  onRetry?: (index: number) => void;
+  // Set while there is no model to answer: a new chat says what to do first.
+  onConnect?: () => void;
 }) {
   const { t } = useLang();
   // Runs saved by older versions do not know their reply.
@@ -96,6 +101,7 @@ function MessageList({
   // Follow new text only while the reader is at the bottom.
   const follow = useRef(true);
   const [copiedAt, setCopiedAt] = useState<number | null>(null);
+  const [refusedAt, setRefusedAt] = useState<number | null>(null);
 
   useEffect(() => {
     if (!autoScroll || !follow.current) return;
@@ -103,13 +109,9 @@ function MessageList({
   }, [blocks, working, autoScroll, runs]);
 
   const copyBlock = async (index: number, text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedAt(index);
-      setTimeout(() => setCopiedAt((cur) => (cur === index ? null : cur)), 1500);
-    } catch {
-      // clipboard unavailable (permissions): leave the button as-is
-    }
+    const show = await copyText(text) ? setCopiedAt : setRefusedAt;
+    show(index);
+    setTimeout(() => show((cur) => (cur === index ? null : cur)), 1500);
   };
 
   return (
@@ -120,7 +122,9 @@ function MessageList({
       <SelectionReply root={ref} source={quoteSource} onQuote={onQuote} />
       <div className="chat-col">
         {blocks.length === 0 && !working && (
-          <div className="empty-chat">{t("emptySession")}</div>
+          <div className="empty-chat">{t(onConnect ? "emptyConnect" : "emptySession")}
+            {onConnect && <button type="button" className="set-btn primary empty-connect" onClick={onConnect}>{t("connectModel")}</button>}
+          </div>
         )}
         {blocks.map((b, i) => {
           if (b.type === "user")
@@ -143,17 +147,19 @@ function MessageList({
                 {b.away?.on && <p className="reviewed away-on"><MoonStar size={15} />{t("awayOn")}</p>}
                 {b.swap && <p className="reviewed swapped"><Shuffle size={15} />{b.swap}</p>}
                 {b.review && <p className="reviewed"><ScanEye size={13} />{t("reviewedBy", { model: b.review })}</p>}
-                <Markdown text={b.text} />
+                <Markdown text={b.text || (b.cut && !working ? t("interruptedReply") : "")} />
                 {!!b.shots?.length && <Shots ids={b.shots} />}
                 {b.check && <details className={b.check.ok ? "check-result" : "check-result bad"}>
                   <summary>{b.check.ok ? <Check size={14} /> : <X size={14} />}{t(b.check.broken ? "checkBroken" : b.check.ok ? "checkPassed" : "checkBad")}<code>{b.check.command}</code></summary>
                   <pre>{b.check.output || t("checkSilent")}</pre>
                 </details>}
                 <div className="reply-actions">
+                {onRetry && (b.failed || b.cut) && !b.review && !working && i === blocks.length - 1 && !(onResume && runs.some(run => run.at === i)) && <button type="button" className="reply-copy"
+                  onClick={() => onRetry(i)}><RotateCcw size={13} />{t("retryReply")}</button>}
                 {b.text && <button type="button" className="reply-copy"
                   onClick={() => void copyBlock(i, b.text)}>
                   {copiedAt === i ? <Check size={13} /> : <Copy size={13} />}
-                  {copiedAt === i ? t("copied") : t("copy")}
+                  {t(copiedAt === i ? "copied" : refusedAt === i ? "copyFailed" : "copy")}
                 </button>}
                 {onBranch && b.text && !(working && i === lastReply) && <button type="button" className="reply-copy" title={t("branchHint")}
                   onClick={() => onBranch(i)}><GitFork size={13} />{t("branch")}</button>}
@@ -187,8 +193,8 @@ function MessageList({
               {b.text}
               <button
                 type="button"
-                aria-label={copiedAt === i ? t("copied") : t("copy")}
-                title={copiedAt === i ? t("copied") : t("copy")}
+                aria-label={t(copiedAt === i ? "copied" : refusedAt === i ? "copyFailed" : "copy")}
+                title={t(copiedAt === i ? "copied" : refusedAt === i ? "copyFailed" : "copy")}
                 onClick={() => void copyBlock(i, b.text)}
               >
                 {copiedAt === i ? <Check size={13} /> : <Copy size={13} />}

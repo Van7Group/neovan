@@ -33,10 +33,11 @@ async function prepare() {
   }
   if (entries.some(e => e.name === "opencode.exe") && await digest(binary) === exeHash) return;
 
+  if (!process.env.SystemRoot) throw Error("SystemRoot is not set, so curl.exe and tar.exe of Windows cannot be found.");
+  const system = join(process.env.SystemRoot, "System32");
   const work = await mkdtemp(join(tmpdir(), "neovan-build-"));
   const zip = join(work, "release.zip");
   const unpacked = join(work, "opencode.exe");
-  const system = join(process.env.SystemRoot, "System32");
   try {
     execFileSync(join(system, "curl.exe"), [
       "--disable", "--fail", "--silent", "--show-error", "--location", "--proto", "=https",

@@ -418,7 +418,7 @@ fn start(root: &Path, command: &str) -> io::Result<(std::process::Child, fs::Fil
         let system = PathBuf::from(std::env::var_os("SystemRoot").ok_or(io::ErrorKind::NotFound)?);
         let mut cmd = Command::new(system.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
         cmd.creation_flags(0x08000000).args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"])
-            .arg(format!("[Console]::OutputEncoding=[Text.Encoding]::UTF8; $ErrorActionPreference='Stop';\n{command}\nif (!$?) {{ exit 1 }}"));
+            .arg(format!("[Console]::OutputEncoding=[Text.Encoding]::UTF8; $PSDefaultParameterValues['Get-Content:Encoding']='UTF8'; $ErrorActionPreference='Stop';\n{command}\nif (!$?) {{ exit 1 }}"));
         cmd
     };
     #[cfg(not(windows))]
@@ -557,7 +557,7 @@ mod tests {
         assert_eq!(perform(&root, Action::Files {}).unwrap().unwrap(), "src/test.txt");
         assert!(perform(&root, Action::Search { path: "..".into(), query: "a".into() }).is_err());
         assert!(perform(&root, Action::Search { path: ".".into(), query: " ".into() }).is_err());
-        let output = run(&root, if cfg!(windows) { "Get-Content -Encoding UTF8 src/test.txt" } else { "cat src/test.txt" }).unwrap();
+        let output = run(&root, if cfg!(windows) { "Get-Content src/test.txt" } else { "cat src/test.txt" }).unwrap();
         assert!(output.contains("Привет"), "{output}");
         remove("Привет").unwrap();
         assert!(!root.join("src/test.txt").exists());

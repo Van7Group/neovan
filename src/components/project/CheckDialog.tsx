@@ -48,7 +48,7 @@ export function CheckDialog({ root, check, onSave, onClose }: { root: string; ch
     <p>{t(place(root) ? "checkServerNote" : "checkNote")}</p>
     <footer>
       <button type="button" className="set-btn" onClick={onClose}>{t("cancel")}</button>
-      <button type="button" className="set-btn primary" onClick={() => onSave(command.trim() ? { command: command.trim(), on } : undefined)}>{t("save")}</button>
+      <button type="button" className="set-btn primary" disabled={trying} onClick={() => onSave(command.trim() ? { command: command.trim(), on } : undefined)}>{t("save")}</button>
     </footer>
   </dialog>;
 }

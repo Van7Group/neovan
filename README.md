@@ -35,7 +35,8 @@ and may use requests to free models for training. Check the provider's terms bef
 A list of free models with sources is kept by [Van7Labs](https://van7-moldova.com/labs/access/).
 
 Models without the **Free** mark may cost money at the provider. NeoVan never picks them by itself.
-Keys are kept in Windows Credential Manager. Agents run through the bundled OpenCode engine.
+In the installed app, keys are kept in Windows Credential Manager. If you run the interface in a browser
+instead, keys stay in the data of that browser, which is less protected. Agents run through the bundled OpenCode engine.
 
 ## Stay safe
 

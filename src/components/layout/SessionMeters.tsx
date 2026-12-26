@@ -39,13 +39,15 @@ export function SessionMeters({ provider, userTokens, tokens, messages, modelNam
     const timer = setTimeout(() => tick(n => n+1), Math.min(2147483647, Math.max(0,nextReset - Date.now()) + 10));
     return () => clearTimeout(timer);
   }, [nextReset,clock]);
+  const toButton = () => box.current?.querySelector<HTMLButtonElement>('[aria-expanded="true"]')?.focus();
   useEffect(() => {
     if (!menu) return;
+    box.current?.querySelector<HTMLElement>(".meter-pop")?.focus();
     const outside = (e: Event) => { if (!box.current?.contains(e.target as Node)) setMenu(null); };
     const escape = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !e.isComposing && !e.defaultPrevented) {
         e.stopPropagation();
-        box.current?.querySelector<HTMLButtonElement>('[aria-expanded="true"]')?.focus();
+        toButton();
         setMenu(null);
       }
     };
@@ -65,15 +67,15 @@ export function SessionMeters({ provider, userTokens, tokens, messages, modelNam
   const rateText = (r: Rate) => fmt(r.remaining) + (r.limit ? " / " + fmt(r.limit) : "");
   const stats = usage[profile];
   return <div className="session-meters" ref={box}>
-    <button className="meter-btn" title={context} aria-label={context} aria-expanded={menu==="context"}
+    <button className="meter-btn" title={context} aria-label={context} aria-haspopup="dialog" aria-expanded={menu==="context"}
       onClick={() => setMenu(menu==="context" ? null : "context")}>
       <TokenRing label={tokens < 1000 ? String(tokens) : (tokens / 1000).toFixed(1) + "k"} ratio={max ? tokens/max : 0} />
     </button>
-    <button className="meter-btn" title={limit} aria-label={limit} aria-expanded={menu==="limits"}
+    <button className="meter-btn" title={limit} aria-label={limit} aria-haspopup="dialog" aria-expanded={menu==="limits"}
       onClick={() => setMenu(menu==="limits" ? null : "limits")}>
       {ratio === undefined ? <Gauge size={18}/> : <TokenRing label={Math.round(ratio*100)+"%"} ratio={ratio}/>}
     </button>
-    {menu && <section className="meter-pop" aria-label={menu==="context"?context:limit}>
+    {menu && <section className="meter-pop" role="dialog" tabIndex={-1} aria-label={menu==="context"?context:limit}>
       <strong>{menu==="context"?context:limit}</strong>
       {menu === "context" && modelName ? <p>{modelName}</p> : selected && <p>{selected.name} ({local ? "ACP" : "API"})</p>}
       {menu==="context" ? <>
@@ -93,7 +95,7 @@ export function SessionMeters({ provider, userTokens, tokens, messages, modelNam
 
         {selected?.pause && <p>{t(selected.pause.estimated ? "localPause":"retryTime",{time:new Date(selected.pause.until).toLocaleString(lang)})}</p>}
         {!local && !requests && !tokensLeft && <p>{t(matching.length>1 ? "multiKeys" : "quotaUnavailable")}</p>}
-        <button onClick={() => { setMenu(null); onLimits(); }}>{t("settings")} <ArrowRight size={14}/></button>
+        <button onClick={() => { toButton(); setMenu(null); onLimits(); }}>{t("settings")} <ArrowRight size={14}/></button>
       </>}
     </section>}
   </div>;

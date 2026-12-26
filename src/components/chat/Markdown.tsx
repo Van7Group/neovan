@@ -3,18 +3,19 @@ import { Check, ChevronRight, Copy, X } from "lucide-react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { useLang } from "../../app/i18n";
+import { copyText } from "../../app/copyText";
 
 const Diagram = lazy(() => import("./Diagram"));
 
 function Code({ text, language }: { text: string; language: string }) {
   const { t } = useLang();
-  const [copied, setCopied] = useState(false);
+  const [state, setState] = useState<"copy" | "copied" | "copyFailed">("copy");
   return <div className="code-block">
-    <header><span>{language}</span><button type="button" aria-label={t(copied ? "copied" : "copy")} title={t(copied ? "copied" : "copy")}
-      onClick={() => void navigator.clipboard.writeText(text).then(() => {
-        setCopied(true);
-        window.setTimeout(() => setCopied(false), 1500);
-      }).catch(() => {})}>{copied ? <Check size={13} /> : <Copy size={13} />}</button></header>
+    <header><span>{language}</span><button type="button" aria-label={t(state)} title={t(state)}
+      onClick={() => void copyText(text).then(ok => {
+        setState(ok ? "copied" : "copyFailed");
+        window.setTimeout(() => setState("copy"), 1500);
+      })}>{state === "copied" ? <Check size={13} /> : state === "copyFailed" ? <X size={13} /> : <Copy size={13} />}</button></header>
     <pre><code>{text}</code></pre>
   </div>;
 }

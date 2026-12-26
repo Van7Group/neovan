@@ -221,9 +221,19 @@ test("pre-start engine and auth failures are skippable, but not after an approve
   assert.deepEqual(decisions, [{id: 3, allow: true}]);
 });
 
+test("a request the model does not take keeps its status and reason for the next model", async () => {
+  for (const [error, expected] of [["http:400:parameter", "refused:400:parameter"], ["http:422", "refused:422"], ["http:402:credit", "refused:402:credit"]]) {
+    native(async () => { throw error; });
+    let code = "";
+    assert.equal(await localChat(model, history, () => {}, () => false, 0, "", undefined, undefined, undefined, undefined, value => { code = value; }), expected);
+    assert.equal(code, error);
+  }
+  assert.equal(failureCode("http:400:Private words"), "unknown");
+});
+
 test("ACP distinguishes a timeout from a lost engine without replaying partial work", async () => {
   for (const [error, expected] of [["timeout","engineTimeout"], ["exited","engineDisconnected"],
-    ["pipe","engineDisconnected"], ["http:401",401], ["http:402",402], ["http:999","localError"], ["closed","localError"]]) {
+    ["pipe","engineDisconnected"], ["http:401",401], ["http:402",402], ["http:400:parameter",400], ["http:999","localError"], ["closed","localError"]]) {
     let calls = 0;
     const shown = [];
     native(async args => {
@@ -240,7 +250,10 @@ test("ACP distinguishes a timeout from a lost engine without replaying partial w
 test("a limit or a silent model in the middle of work is marked, so another profile can go on", async () => {
   // Before any progress: the limit is reported so another profile can take over.
   native(async () => { throw "rate_limited"; });
-  assert.equal(await localChat(model, history, () => {}, () => false), 429);
+  const unknown = await localChat(model, history, () => {}, () => false);
+  assert.equal(unknown.name, model);
+  assert.equal(unknown.estimated, true);
+  assert.ok(unknown.until > Date.now());
   native(async () => { throw "rate_limited:5000"; });
   const pause = await localChat(model, history, () => {}, () => false);
   assert.equal(typeof pause === "object" && pause.free, true);

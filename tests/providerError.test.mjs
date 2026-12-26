@@ -76,3 +76,9 @@ test("user cancellation reaches a pending error read", async () => {
   await assert.rejects(pending, { name: "AbortError" });
   assert.equal(body.locked, false);
 });
+
+test("the reason is still found in a very long answer", async () => {
+  const long = (head, size) => JSON.stringify({ error: { ...head, details: "x".repeat(size) } });
+  for (const size of [20_000, 500_000]) assert.equal((await providerError(response(long({ type: "FreeUsageLimitError" }, size)), now)).reason, "free", String(size));
+  assert.equal((await providerError(response(long({ message: "FreeUsageLimitError" }, 500_000)), now)).reason, "rate");
+});

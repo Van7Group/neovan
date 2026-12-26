@@ -1,7 +1,7 @@
-import { recentImages } from "./carry";
+import { recentImages, wasCut } from "./carry";
 import type { Question, Reply } from "./questions.ts";
 import type { Approval } from "./agent";
-import { localChat, stopLocal, type Step, type Touch } from "./localOpenCode";
+import { localChat, stopLocal, TEAM_SIZE, teamWorker, type Step, type Touch } from "./localOpenCode";
 import { orchestrate, workerPrompt, type Job, type Progress } from "./orchestrator";
 import type { ChatMessage } from "./protocols";
 import { limitedUntil, profileCandidates, rotationOrder, workerStart, withCandidates, type Limits } from "./fallback";
@@ -56,18 +56,24 @@ interface Team {
   question?: (questions: Question[]) => Promise<Reply | undefined>;
 }
 
+// The lead of a chat and every agent of its run.
+export function stopTeam(chat: number) {
+  stopLocal(undefined, chat);
+  for (let n = 1; n <= TEAM_SIZE; n++) stopLocal(teamWorker(chat, n));
+}
+
 export async function runTeam(o: Team) {
   let aborted = false;
   let owner: number | undefined;
   let queue = Promise.resolve();
+  const chat = o.slot ?? 1;
   const stopped = () => aborted || o.stopped();
   const cancel = () => {
     if (aborted) return;
     aborted = true;
     o.dismiss();
-    // Only this run's pools: its lead slot and the worker slots it owns exclusively.
-    stopLocal(undefined, o.slot);
-    for (let n = 1; n <= 6; n++) stopLocal(n);
+    // Only this run's pools: other chats, also other runs, go on.
+    stopTeam(chat);
   };
   // Both workers can request a read at once. Each dialog belongs to one live request.
   const all = changeLog(o.root);
@@ -110,10 +116,11 @@ export async function runTeam(o: Team) {
   // A new model starts the task again, so it must not trust half-finished work.
   const again = (retry: boolean) => retry ? "An earlier attempt was cut off. Files may already be partly changed: read them first.\n" : "";
   const rotation = rotationOrder(o.profile, o.profiles ?? []);
+  let leadCut = false;
   const lead = (attempt: (model: string, retry: boolean, profile: number) => ReturnType<typeof localChat>) =>
     withCandidates(profileCandidates([o.model, ...o.spare], rotation), o.limits, stopped,
       ({ model, profile }, retry) => attempt(model, retry, profile),
-      ({ value: { model, profile } }, outcome) => o.record?.(profile, model, outcome));
+      ({ value: { model, profile } }, outcome) => { leadCut ||= wasCut(outcome); o.record?.(profile, model, outcome); });
   try {
     return await orchestrate({
       resume: o.resume, maxRounds: 24,
@@ -127,7 +134,7 @@ export async function runTeam(o: Team) {
         const outcome = await lead((model, _retry, profile) => {
           text = "";
           return localChat(model, turn(context + prompt, true), value => { text = value; },
-            stopped, profile, "", project(1, "Plan", model), 1);
+            stopped, profile, "", project(1, "Plan", model), teamWorker(chat, 1));
         });
         return { outcome, text };
       },
@@ -141,18 +148,18 @@ export async function runTeam(o: Team) {
         const outcome = await withCandidates(profileCandidates([o.workerModel, ...o.spare], rotation, workerStart(slot, rotation.length)), o.limits, stopped, ({ model, profile }, retry) => {
           text = "";
           update({ model });
-          return localChat(model, turn(again(retry || !!o.resume) + prompt), show,
+          return localChat(model, turn(again(retry || !!o.resume || !!job.cut) + prompt), show,
           stopped, profile, "", project(slot, (edit ? "Edit " : "Explore ") + slot + ": " + job.title, model,
             edit ? job.files : undefined, (tool, changes) => {
               // Failed calls already appear in the agent's text.
               if (tool.ok) log += (log && !log.endsWith("\n") ? "\n" : "") + "✓ " + relative(o.root, tool.name) + "\n";
               update({ log: log.slice(-8000), ...(changes && { changes }) });
-            }), slot);
+            }), teamWorker(chat, slot));
         }, ({ value: { model, profile } }, attemptOutcome) => o.record?.(profile, model, attemptOutcome));
         return { outcome, text };
       },
-      review: prompt => lead((model, retry, profile) => localChat(model, turn(context + again(retry) + prompt, true), o.display, stopped, profile, "",
-        project(0, "Orchestrator", model), undefined, undefined, o.slot)),
+      review: prompt => lead((model, retry, profile) => localChat(model, turn(context + again(retry || leadCut) + prompt, true), o.display, stopped, profile, "",
+        project(0, "Orchestrator", model), undefined, undefined, chat)),
     });
   } finally { o.dismiss(); }
 }

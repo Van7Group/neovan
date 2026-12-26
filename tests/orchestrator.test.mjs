@@ -153,7 +153,7 @@ test("edit scopes are normalised and unsafe paths fail the whole plan",async()=>
 });
 
 test("rank ready models, keep manual fallback, leave catalog order intact", () => {
-  const [unknown, muse, deep] = ["other","muse-ember-1.1","deepseek-v4.1-flash"].map(name => ({id:"opencode/"+name+"-free",ready:1}));
+  const [unknown, muse, deep] = ["other","muse-ember-1.1","deepseek-v4.1-flash"].map(name => ({id:"opencode/"+name+"-free",ready:1,free:true}));
   deep.name = "OpenCode API / DeepSeek V4.1 Flash 1214 Free";
   const catalog = [unknown, muse, deep];
   assert.deepEqual(teamModels(catalog, unknown), {lead:deep,worker:muse});

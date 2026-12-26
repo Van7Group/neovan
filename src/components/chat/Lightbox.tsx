@@ -1,14 +1,21 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { X } from "lucide-react";
 
 export function Lightbox({ src, onClose, closeLabel }: { src: string; onClose: () => void; closeLabel: string }) {
+  const close = useRef<HTMLButtonElement>(null);
+  // The focus goes to the only button and comes back where it was.
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); onClose(); } };
+    const back = document.activeElement;
+    close.current?.focus();
+    return () => { if (back instanceof HTMLElement && back.isConnected) back.focus(); };
+  }, []);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); onClose(); } if (e.key === "Tab") { e.preventDefault(); close.current?.focus(); } };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [onClose]);
   return <div className="lightbox" role="dialog" aria-modal="true" onClick={onClose}>
-    <button type="button" className="lightbox-close" aria-label={closeLabel} onClick={onClose}><X size={20} /></button>
+    <button ref={close} type="button" className="lightbox-close" aria-label={closeLabel} onClick={onClose}><X size={20} /></button>
     {src && <img src={src} alt="" onClick={e => e.stopPropagation()} />}
   </div>;
 }

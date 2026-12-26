@@ -4,7 +4,7 @@ import { Search, ArrowLeft, FileText, Folder, RefreshCw } from "lucide-react";
 import type { Approval } from "./agent";
 import { useLang } from "./i18n";
 import { diffFile, type FileChange } from "./diff";
-import { place, serverProblem } from "./remote";
+import { fileProblem, place, serverProblem } from "./remote";
 import { Counts, DiffView } from "../components/chat/Changes";
 import { QuestionDialog } from "../components/chat/QuestionDialog";
 import type { Question, Reply } from "./questions";
@@ -122,7 +122,7 @@ export const FileBrowser = memo(function FileBrowser({ root, revision, changes =
     const action = { tool: file ? "read" : "list", path: path + file || "." };
     invoke<string | null>("project_action", { root, action })
       .then(text => { if (active) setContent(text ?? ""); })
-      .catch(e => { const known = serverProblem(e); if (active) setError(known ? t(known) : String(e)); });
+      .catch(e => { const known = serverProblem(e) ?? fileProblem(e); if (active) setError(known ? t(known) : String(e)); });
     return () => { active = false; };
   }, [root, path, file, refresh, revision]);
   const sorted = useMemo(() => {

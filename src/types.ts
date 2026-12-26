@@ -36,6 +36,8 @@ export type Block =
       journal?: string; stale?: boolean;
       // The project's check after these edits, and the name of the model when it reviewed the work of another.
       check?: import("./app/check").CheckResult; review?: string;
+      // The reply ended with an error, or the app closed before its first word.
+      failed?: boolean; cut?: boolean;
       // Why another model answers instead of the chosen one, and its name.
       swap?: string; by?: string;
       // The reply is still being written on a server, see app/away.ts.

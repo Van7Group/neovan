@@ -1,10 +1,11 @@
-import { advanceKeyPtr, httpFetch, loadKeys, pickKeyIndex, saveKeys, type KeyRecord, type ModelPause } from "./keys";
+import { httpFetch, keyOrder, loadKeys, rememberKey, saveKeys, type KeyRecord, type ModelPause } from "./keys";
 import {
   available, catalogURL, effortOptions, PROVIDERS, type ProviderId, readCatalog, readRate, modelPause, sourceName,
   type Connection, type ListedModel,
 } from "./provider";
 import { buildRequest, readReply, type ChatMessage, type ReplyUsage } from "./protocols";
 import { providerError } from "./providerError";
+import { refused } from "./refusal";
 
 const MINUTE = 60_000;
 
@@ -39,9 +40,12 @@ function countAttempt(k: KeyRecord, firstStep: boolean) {
 
 function migratePause(k: KeyRecord, models: ListedModel[]) {
   if (k.lastStatus !== 429 || !k.cooldownUntil) return k;
+  const active = k.cooldownUntil > Date.now();
   const matches = models.filter(m => m.route && m.name === k.lastModel);
   const modelPauses = { ...k.modelPauses };
-  if (matches.length === 1 && k.cooldownUntil > Date.now()) {
+  // Not clear which model was limited: the whole key keeps waiting as it did.
+  if (active && matches.length !== 1) return k;
+  if (active) {
     modelPauses[matches[0].value] = { name: matches[0].name, until: k.cooldownUntil, estimated: true };
   }
   return { ...k, cooldownUntil: 0, modelPauses };
@@ -72,7 +76,7 @@ function finish(k: KeyRecord, m: ListedModel, firstStep: boolean, res?: Response
 
 type Snapshot = { connections: Connection[]; saveFailed: boolean };
 type Listener = () => void;
-export type Outcome = `ssh${string}` | "engineTimeout" | "stalled" | "engineDisconnected" | "localError" | "badImage" | "emptyReply" | "ok" | "unavailable" | "interrupted" | "cancelled" | number | ModelPause;
+export type Outcome = `ssh${string}` | `refused:${string}` | "engineTimeout" | "stalled" | "engineDisconnected" | "localError" | "toolDenied" | "badImage" | "emptyReply" | "ok" | "unavailable" | "interrupted" | "cancelled" | number | ModelPause;
 
 const USER_STOP = "user-stop";
 
@@ -177,7 +181,8 @@ export class ProviderStore {
   start() {
     let catalogAt = 0;
     const poll = () => {
-      if (document.hidden || !navigator.onLine) return;
+      // A start straight into the tray needs the first list too, planned tasks choose from it.
+      if (document.hidden && catalogAt || !navigator.onLine) return;
       const now = Date.now();
       if (now - catalogAt >= 15 * MINUTE) {
         catalogAt = now;
@@ -204,25 +209,25 @@ export class ProviderStore {
     const now = Date.now();
     const paused = modelPause(list, value, now);
     if (paused) return paused;
-    const eligible = list.map(c => !!c.models?.some(m => m.value === value && available(c, m, now)));
-    const start = pickKeyIndex(eligible);
-    if (start < 0) return "unavailable";
+    const ready = (id: string) => list.some(c => c.record.id === id && !!c.models?.some(m => m.value === value && available(c, m, now)));
     // Round-robin order from the picked key on: when a key answers with a limit
-    // (429), a refusal (401/403) or a server error before any reply text, the
+    // (429), a refusal (401/402/403) or a server error before any reply text, the
     // same turn continues on the next ready key instead of ending there. A
     // route-wide client restriction is not per-key, so it never rotates.
-    const order = eligible.flatMap((ready, i) => ready ? [i] : [])
-      .sort((a, b) => ((a - start + list.length) % list.length) - ((b - start + list.length) % list.length));
+    const order = keyOrder(this.state.connections.map(c => c.record.id), ready);
+    if (!order.length) return "unavailable";
+    // Parallel chats start on different keys.
+    rememberKey(order[0]);
     const controller = new AbortController();
     const { signal } = controller;
     const timeout = setTimeout(() => controller.abort(), 10 * MINUTE);
     let counted = false;
     let bestLimit: ModelPause | undefined;
-    let lastStatus = 0;
+    let last: Outcome | undefined;
     try {
-      for (const idx of order) {
+      for (const next of order) {
         if (signal.aborted) break;
-        const { record, models } = list[idx];
+        const { record, models } = list.find(c => c.record.id === next)!;
         const m = models?.find(x => x.value === value);
         if (!m?.route) continue;
         const { id } = record;
@@ -253,7 +258,7 @@ export class ProviderStore {
             });
             signal.throwIfAborted();
             this.patch(id, c => ({ record: finish(c.record, m, stepFirst, res, usage) }));
-            advanceKeyPtr(idx);
+            rememberKey(id);
             return "ok";
           }
           const failure = await providerError(res, Date.now(), signal);
@@ -264,14 +269,11 @@ export class ProviderStore {
           };
           this.patch(id, c => ({ record: finish(c.record, m, stepFirst, res, undefined, limit) }));
           counted = true;
-          lastStatus = res.status;
+          last = res.status < 400 || res.status >= 500 || [401, 403, 429].includes(res.status) ? res.status : refused(res.status, failure.why);
           if (limit && (!bestLimit || limit.until < bestLimit.until)) bestLimit = limit;
           const rotate = failure.reason !== "client" &&
-            (res.status === 429 || res.status === 401 || res.status === 403 || res.status >= 500);
-          if (!rotate) {
-            advanceKeyPtr(idx);
-            return limit ?? res.status;
-          }
+            ([401, 402, 403, 429].includes(res.status) || res.status >= 500);
+          if (!rotate) return limit ?? last;
         } catch {
           if (signal.reason === USER_STOP) {
             // Count the attempt but don't mark the provider unavailable or failed.
@@ -284,7 +286,7 @@ export class ProviderStore {
         }
       }
       if (signal.reason === USER_STOP) return "cancelled";
-      return bestLimit ?? (lastStatus || "unavailable");
+      return bestLimit ?? last ?? "unavailable";
     } finally {
       clearTimeout(timeout);
       if (this.active.get(sid)?.controller === controller) this.active.delete(sid);

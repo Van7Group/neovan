@@ -22,7 +22,7 @@ export function ProviderKeys({ provider }: { provider: Provider }) {
     const error = await setProviderKey(id, key).catch(() => "storage");
     setPending(false);
     setConfirm("");
-    if (error) return setProblem(error === "key" ? t("keyFormat") : t("keyStorage"));
+    if (error) return setProblem(t(error === "key" ? "keyFormat" : error === "busy" ? "keyBusy" : error === "provider" ? "keyProvider" : "keyStorage"));
     setOpen("");
     setDraft("");
     setQuery("");
@@ -46,7 +46,7 @@ export function ProviderKeys({ provider }: { provider: Provider }) {
         <button className="set-btn" onClick={() => setConfirm("")}>{t("cancel")}</button>
         <button className="set-btn danger" disabled={busy} onClick={() => void change(info.id, null)}>{t("disconnect")}</button>
       </> : connected ? <>
-        <span className="key-state ready">{t("connected")}{(providerCounts[info.id] ?? 0) > 1 && <span className="pv-count">×{providerCounts[info.id]}</span>}</span>
+        <span className="key-state ready">{t("connected")}{(providerCounts[info.id] ?? 0) > 1 && <span className="pv-count">{providerCounts[info.id]}</span>}</span>
         {!info.local && <button className="set-btn" aria-expanded={open === info.id} disabled={busy} onClick={() => select(info.id)}>{t("addKey")}</button>}
         <button className="pv-icon" disabled={busy} title={t("disconnect")} aria-label={t("disconnect") + " " + info.name}
           onClick={() => { select(""); setConfirm(info.id); }}><Trash2 size={15} /></button>
@@ -55,7 +55,7 @@ export function ProviderKeys({ provider }: { provider: Provider }) {
           if (info.local) { select(""); void change(info.id, "local"); }
           else select(info.id);
         }}>{t("connect")}</button>}
-      {open === info.id && <form className="prov-form" onSubmit={e => { e.preventDefault(); if (!busy && draft.trim()) void change(info.id, draft.trim()); }}>
+      {open === info.id && <form className="prov-form" data-unsaved={!!draft || undefined} onSubmit={e => { e.preventDefault(); if (!busy && draft.trim()) void change(info.id, draft.trim()); }}>
         {site && <a className="set-btn" href={site} target="_blank" rel="noreferrer"><ExternalLink size={13} />{t(offer ? "getKey" : "openDocs")}</a>}
         <input autoFocus className="key-input" type="password" autoComplete="off" spellCheck={false} value={draft} disabled={busy}
           onChange={e => { setDraft(e.target.value); setProblem(""); }} placeholder={t("pasteKey")} aria-label={t("pasteKey")} />

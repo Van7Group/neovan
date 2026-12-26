@@ -238,6 +238,32 @@ fn resumes(stop: &Value, refused: u8, used: u8) -> bool {
     stop == "cancelled" && refused > 0 && used < RESUMES
 }
 
+// Why a provider turned a request down, in a word of our own. The same rules as refusal.ts.
+fn reason(code: u64, error: &Value) -> Option<&'static str> {
+    fn words(value: &Value, out: &mut String) {
+        match value {
+            Value::String(s) if out.len() < 16_384 => { out.push_str(&s.to_lowercase()); out.push('\n'); }
+            Value::Array(all) => all.iter().for_each(|v| words(v, out)),
+            Value::Object(all) => all.values().for_each(|v| words(v, out)),
+            _ => {}
+        }
+    }
+    let mut said = String::new();
+    words(error, &mut said);
+    let has = |list: &[&str]| list.iter().any(|word| said.contains(word));
+    if code == 402 || has(&["insufficient", "credit balance", "billing"]) { return Some("credit"); }
+    if code == 413 || has(&["context length", "context window", "context_length", "too many tokens", "prompt is too long", "too large"]) { return Some("length"); }
+    if code == 404 || (has(&["model"]) && has(&["not found", "not exist", "decommissioned", "no longer available", "not a valid model"])) { return Some("model"); }
+    if has(&["not supported", "unsupported", "not support", "unknown parameter", "unrecognized", "invalid parameter"]) { return Some("parameter"); }
+    None
+}
+
+// The provider turned the key down or its limit is used up. Another stored key may still work.
+fn key_failure(error: &str) -> bool {
+    error.starts_with("rate_limited") || error.ends_with(":credit")
+        || ["http:401", "http:402", "http:403"].iter().any(|code| error.starts_with(code))
+}
+
 // Return a stable classification only. RPC error text may contain sensitive data.
 // A server-provided pause is a plain number and may be appended to the limit.
 fn rpc_failure(error: &Value) -> String {
@@ -251,17 +277,34 @@ fn rpc_failure(error: &Value) -> String {
             }
         }
     }
+    let name = error.pointer("/data/errorName").and_then(Value::as_str).unwrap_or_default();
+    // The engine turns a refused key into its own error, without a status.
+    if error["code"].as_i64() == Some(-32000) || name == "provider.auth" { return "http:401".into(); }
     // Wrong key, no credit or an unknown model at the user's own provider.
     for field in ["/data/statusCode", "/data/status", "/data/error/statusCode", "/data/error/data/statusCode"] {
         if let Some(code) = error.pointer(field).and_then(Value::as_u64).filter(|c| (400..500).contains(c)) {
-            return format!("http:{code}");
+            if code == 401 || code == 403 { return format!("http:{code}"); }
+            return reason(code, error).map_or_else(|| format!("http:{code}"), |why| format!("http:{code}:{why}"));
         }
     }
-    if error.pointer("/data/errorName").and_then(Value::as_str) == Some("ServerUnavailable") {
+    // The status may be missing, the kind of the error is not.
+    match name {
+        "provider.rate-limit" | "provider.free-limit" | "provider.go-limit" => {
+            return rpc_failure(&json!({"data":{"status":429,"retryAfterMs":error["data"]["retryAfterMs"]}}));
+        }
+        "provider.quota" => return "http:402:credit".into(),
+        // The provider's own trouble in the middle of an answer: another route may go on.
+        "provider.internal" | "provider.transport" | "provider.timeout" => return "stalled".into(),
+        _ => {}
+    }
+    if ["/data/statusCode", "/data/status"].iter().any(|f| error.pointer(f).and_then(Value::as_u64).is_some_and(|c| (500..600).contains(&c))) {
+        return "stalled".into();
+    }
+    if name == "ServerUnavailable" {
         return "unavailable".into();
     }
     // The model ended without text. A refusal looks the same: the engine drops its words.
-    if error.pointer("/data/errorName").and_then(Value::as_str) == Some("empty-response") {
+    if name == "empty-response" {
         return "empty_reply".into();
     }
     "rejected".into()
@@ -298,8 +341,14 @@ struct Pool {
     shared: Arc<Shared>,
 }
 
-// Agents that may run at once. They share processes, so memory barely grows with the number.
-const WORKERS: usize = 6;
+// Agents that may run at once in one Orchestrator run. They share processes, so memory barely
+// grows with the number.
+const TEAM: usize = 6;
+// Each of the three chats can hold a run of its own: agents 1..=6 belong to chat 1, 7..=12 to
+// chat 2, 13..=18 to chat 3 (teamWorker in localOpenCode.ts). Runs never share a process, so
+// stopping one leaves the others working.
+const TEAMS: usize = LEADS - 1;
+const WORKERS: usize = TEAM * TEAMS;
 
 // Simultaneous lead chats. Each slot owns one engine process and permission gate,
 // so several chats generate at once and stopping one leaves the others running.
@@ -321,6 +370,8 @@ struct Shared([Mutex<Option<Host>>; 2]);
 struct Host {
     profile: u8,
     root: PathBuf,
+    // The keys it was started with. After a change of key the next agent needs a new process.
+    keys: Vec<(String, String)>,
     process: Arc<Process>,
     last: Instant,
 }
@@ -361,6 +412,10 @@ struct Lease {
     claim: Option<(Claims, usize)>,
     // The user's own provider keys, by provider name.
     keys: Vec<(String, String)>,
+    // Which stored key of each provider that is.
+    places: crate::providers::Places,
+    // The provider whose key was turned down or used up, and which one it was.
+    spent: Mutex<Option<(String, crate::providers::KeyPlace)>>,
     // MCP servers the user added, as the engine takes them.
     servers: Vec<Value>,
     // The user's own skills, for the lead of a project on this computer.
@@ -387,8 +442,8 @@ impl Lease {
 impl Default for Local {
     fn default() -> Self {
         let leads: [Arc<Pool>; LEADS] = std::array::from_fn(|_| Arc::new(Pool::default()));
-        let shared = Arc::clone(&leads[0].shared);
-        let reap_shared = Arc::clone(&shared);
+        let shared: [Arc<Shared>; TEAMS] = std::array::from_fn(|_| Arc::default());
+        let reap_shared = shared.clone();
         let weaks: Vec<_> = leads.iter().map(Arc::downgrade).collect();
         std::thread::spawn(move || loop {
             std::thread::sleep(Duration::from_secs(10));
@@ -403,10 +458,10 @@ impl Default for Local {
                 };
             }
             if !any { break; }
-            reap_shared.reap();
+            for shared in &reap_shared { shared.reap(); }
         });
-        Self(leads, std::array::from_fn(|_| Arc::new(Pool {
-            explore: true, shared: Arc::clone(&shared), ..Pool::default()
+        Self(leads, std::array::from_fn(|n| Arc::new(Pool {
+            explore: true, shared: Arc::clone(&shared[n / TEAM]), ..Pool::default()
         })), Claims::default())
     }
 }
@@ -424,10 +479,12 @@ impl Local {
         }
     }
 
+    #[cfg(test)]
     fn channel(&self, worker: Option<u8>) -> Result<&Arc<Pool>, String> {
         self.channel_in(worker, None)
     }
 
+    #[cfg(test)]
     fn reserve(&self, worker: Option<u8>, scope: &[PathBuf]) -> Result<Lease, String> {
         self.reserve_in(worker, None, scope)
     }
@@ -447,13 +504,13 @@ impl Local {
             claims[me] = keys;
             (Arc::clone(&self.2), me)
         });
-        Ok(Lease { pool: Arc::clone(pool), epoch, claim, keys: Vec::new(), servers: Vec::new(), skills: Default::default(), folder: String::new() })
+        Ok(Lease { pool: Arc::clone(pool), epoch, claim, keys: Vec::new(), places: Default::default(), spent: Mutex::default(), servers: Vec::new(), skills: Default::default(), folder: String::new() })
     }
 
     pub fn stop(&self) {
         for pool in &self.0 { pool.stop(); }
         for pool in &self.1 { pool.stop(); }
-        self.0[0].shared.clear();
+        for team in self.1.chunks(TEAM) { team[0].shared.clear(); }
     }
 
     // Stop all pools when neither is given (disconnect, key change); otherwise one chat's.
@@ -530,9 +587,15 @@ impl Lease {
             }, || self.current())?);
         }
         let engine = slot.as_mut().ok_or("closed")?;
+        let owner = model.as_deref().and_then(|m| m.split_once('/')).map(|(provider, _)| provider.to_owned());
         let result = if self.current() {
             engine.submit(model, prompt, parent.is_some(), turn, emit)
         } else { Err("closed".into()) };
+        if let (Err(error), Some(owner)) = (&result, owner) {
+            if key_failure(error) {
+                if let (Some(place), Ok(mut spent)) = (engine.process.places.get(&owner), self.spent.lock()) { *spent = Some((owner, *place)); }
+            }
+        }
         engine.last = Instant::now();
         if self.pool.explore || result.is_err() || !self.current() {
             slot.take();
@@ -576,17 +639,20 @@ pub async fn local_opencode(
     let remote = project.as_ref().is_some_and(|p| crate::remote::place(&p.root).is_some());
     tauri::async_runtime::spawn_blocking(move || {
         // Keys and MCP servers of this computer never go to a server.
-        if !remote { lease.keys = crate::providers::keys(&app); }
+        if !remote { (lease.keys, lease.places) = crate::providers::keys(&app); }
         if !remote && !lease.pool.explore && project.as_ref().is_some_and(|p| p.build) { lease.servers = crate::mcp::servers(&app); }
         if !remote && !lease.pool.explore && project.is_some() { lease.skills = crate::skills::allowed(&app); }
         let lease = lease;
-        lease.request(profile, project, model, prompt, parent, turn, |chunk| {
+        let result = lease.request(profile, project, model, prompt, parent, turn, |chunk| {
             if !lease.current() { return false; }
             if let Some(tool) = chunk.get("ask") {
                 return lease.pool.gate.ask(tool, |event| lease.current() && stream.send(event).is_ok());
             }
             stream.send(chunk).is_ok()
-        })
+        });
+        // Before the interface hears of it, so its next request already gets the next key.
+        if let Some((id, place)) = lease.spent.lock().ok().and_then(|mut s| s.take()) { crate::providers::spent(&app, &id, place); }
+        result
     })
     .await
     .map_err(|_| "worker")?
@@ -630,6 +696,7 @@ struct Process {
     work: PathBuf,
     // Providers the user connected with their own key.
     providers: Vec<String>,
+    places: crate::providers::Places,
     // MCP servers go to the engine over its input: files and the environment are visible to agents.
     servers: Vec<Value>,
     // Folders of the user's own skills the agent may read.
@@ -788,6 +855,11 @@ impl Drop for Engine {
 
 pub const HOOK_PACKAGE: &str = r#"{"name":"neovan-context","version":"1.0.0","type":"module","main":"./index.js","exports":{".":"./index.js","./server":"./index.js"}}"#;
 
+// Without this the shell of Windows reads a UTF-8 file as the old code page and garbles it.
+const SHELL_RULES: &str = "The shell is Windows PowerShell 5.1. Read text files with your read tool, \
+or with Get-Content -Encoding UTF8: without it any text that is not English comes out garbled. \
+Write files with your edit and write tools, not with Set-Content, Out-File or >, which change the encoding.\n";
+
 // Load only our bundled hook, from this engine's private temporary directory.
 fn context_plugin(root: &Path) -> std::io::Result<PathBuf> {
     let dir = root.join("neovan-context");
@@ -866,14 +938,14 @@ impl Engine {
             // Others wait here while the first agent of this kind starts the process.
             let mut host = pool.shared.0[usize::from(folder.build)].lock().map_err(|_| "busy")?;
             if !lease.current() { return Err("closed".into()); }
-            let ready = host.as_ref().filter(|h| h.profile == profile && h.root == folder.root && h.process.alive())
+            let ready = host.as_ref().filter(|h| h.profile == profile && h.root == folder.root && h.keys == lease.keys && h.process.alive())
                 .map(|h| Arc::clone(&h.process));
             match ready {
                 Some(process) => process,
                 None => {
                     host.take();
                     let process = Self::launch(profile, project.clone(), lease, emit)?;
-                    *host = Some(Host { profile, root: folder.root.clone(), process: Arc::clone(&process), last: Instant::now() });
+                    *host = Some(Host { profile, root: folder.root.clone(), keys: lease.keys.clone(), process: Arc::clone(&process), last: Instant::now() });
                     process
                 }
             }
@@ -933,8 +1005,10 @@ impl Engine {
             // Works without a key. The engine picks no search service by itself.
             "websearch":{"provider":"exa"}});
         if let Some(folder) = &project {
-            let (rules, mut skills) = guidance(&folder.root);
+            let (mut rules, mut skills) = guidance(&folder.root);
             skills.extend(lease.skills.folders.iter().cloned());
+            let hint = root.join("neovan-shell.md");
+            if fs::write(&hint, SHELL_RULES).is_ok() { rules.push(hint); }
             config["instructions"] = json!(rules);
             config["skills"] = json!(skills);
             if let Ok(plugin) = context_plugin(root) {
@@ -1027,7 +1101,7 @@ impl Engine {
         let process = Arc::new(Process {
             child, input: Mutex::new(input), routes, seq: AtomicU64::new(0), pid, work, _temp: temp,
             providers: lease.keys.iter().map(|(id, _)| id.clone()).collect(), secrets: Mutex::new(secrets),
-            servers, skills: lease.skills.dirs.clone(),
+            places: lease.places.clone(), servers, skills: lease.skills.dirs.clone(),
         });
         // Stop may have raced with cmd.spawn before the child was registered.
         if !lease.current() { return Err("closed".into()); }
@@ -1167,7 +1241,8 @@ impl Engine {
                 let response = json!({"jsonrpc":"2.0","id":msg["id"],"result":{"outcome":outcome}});
                 self.process.send(&response)?;
                 if soft { self.refused += 1; continue; }
-                if !allowed { return Err("denied".into()); }
+                // The user said no, or the agent kept asking for what it may not do.
+                if !allowed { return Err(if fits && once.is_some() { "denied" } else { "tool_denied" }.into()); }
                 continue;
             }
             if msg["method"] == "elicitation/create" && msg.get("id").is_some() {
@@ -1385,8 +1460,8 @@ mod tests {
     fn worker_slots_are_bounded_and_stop_cancels_queued_calls() {
         let local = Local::default();
         assert!(local.reserve(Some(0), &[]).is_err());
-        assert!(local.reserve(Some(7), &[]).is_err());
-        assert!(local.reserve(Some(6), &[]).is_ok());
+        assert!(local.reserve(Some(19), &[]).is_err());
+        assert!(local.reserve(Some(18), &[]).is_ok());
         let main = local.reserve(None, &[]).unwrap();
         let first = local.reserve(Some(1), &[]).unwrap();
         let second = local.reserve(Some(2), &[]).unwrap();
@@ -1424,6 +1499,30 @@ mod tests {
         assert!(local.reserve_in(None, Some(2), &[]).unwrap().current());
         local.stop_one(Some(1), None);
         assert!(one.current());
+    }
+
+    #[test]
+    fn two_teams_share_no_process_and_stop_alone() {
+        let local = Local::default();
+        assert_eq!((TEAMS, WORKERS), (3, 18));
+        let shared = |n: usize| &local.1[n - 1].shared;
+        assert!(Arc::ptr_eq(shared(1), shared(6)) && Arc::ptr_eq(shared(7), shared(12)));
+        assert!(!Arc::ptr_eq(shared(6), shared(7)) && !Arc::ptr_eq(shared(12), shared(13)));
+        let one: Vec<_> = (1..=6).map(|n| local.reserve(Some(n), &[]).unwrap()).collect();
+        let two: Vec<_> = (7..=12).map(|n| local.reserve(Some(n), &[]).unwrap()).collect();
+        for n in 1..=6 { local.stop_one(Some(n), None); }
+        assert!(one.iter().all(|l| !l.current()) && two.iter().all(Lease::current));
+        // The same file is never written by two runs at once.
+        let path = [PathBuf::from("C:/p/a.txt")];
+        let _held = local.reserve(Some(13), &path).unwrap();
+        drop(one);
+        assert_eq!(local.reserve(Some(1), &path).err().unwrap(), "conflict");
+    }
+
+    #[test]
+    fn only_a_problem_of_the_key_moves_on_to_the_next_one() {
+        for error in ["rate_limited", "rate_limited:5000", "http:401", "http:402:credit", "http:403", "http:400:credit"] { assert!(key_failure(error), "{error}"); }
+        for error in ["model", "timeout", "rejected", "closed", "exited", "http:400:parameter", "http:404:model", "tool_denied"] { assert!(!key_failure(error), "{error}"); }
     }
 
     #[test]
@@ -1585,6 +1684,23 @@ mod tests {
         assert_eq!(rpc_failure(&json!({"code":-32603,"message":"private","data":{"service":"session","errorName":"empty-response"}})), "empty_reply");
         assert_eq!(rpc_failure(&json!({"data":{"status":401,"message":"private"}})), "http:401");
         assert_eq!(rpc_failure(&json!({"data":{"status":200}})), "rejected");
+        // Shapes of the engine 2.6.6: {service, errorName, status?, retryAfterMs?}, a refused key has none of them.
+        assert_eq!(rpc_failure(&json!({"code":-32000,"message":"Authentication required: private","data":{}})), "http:401");
+        let kind = |name: &str, status: Value| rpc_failure(&json!({"code":-32603,"message":"private","data":{"service":"session","errorName":name,"status":status}}));
+        assert_eq!(kind("provider.rate-limit", Value::Null), "rate_limited");
+        assert_eq!(rpc_failure(&json!({"data":{"errorName":"provider.free-limit","retryAfterMs":7000}})), "rate_limited:7000");
+        assert_eq!(kind("provider.quota", Value::Null), "http:402:credit");
+        assert_eq!(kind("provider.quota", json!(429)), "rate_limited");
+        for (name, status) in [("provider.internal", json!(502)), ("provider.transport", Value::Null), ("provider.unknown", json!(500))] {
+            assert_eq!(kind(name, status), "stalled");
+        }
+        assert_eq!(kind("provider.unknown", Value::Null), "rejected");
+        assert_eq!(kind("provider.invalid-request", json!(400)), "http:400");
+        assert_eq!(rpc_failure(&json!({"message":"`reasoning_format` is not supported with this model","data":{"status":400}})), "http:400:parameter");
+        assert_eq!(rpc_failure(&json!({"data":{"status":400,"message":"The model `private` does not exist"}})), "http:400:model");
+        assert_eq!(rpc_failure(&json!({"data":{"status":400,"message":"maximum context length is 8192"}})), "http:400:length");
+        assert_eq!(rpc_failure(&json!({"data":{"status":402}})), "http:402:credit");
+        assert_eq!(rpc_failure(&json!({"data":{"status":400,"message":"private"}})), "http:400");
         let paused = |ms: Value| rpc_failure(&json!({"message":"private","data":{"status":429,"retryAfterMs":ms}}));
         assert_eq!(paused(json!(4110000)), "rate_limited:4110000");
         for bad in [json!(0), json!(-5), json!("4110000"), json!(u64::MAX), Value::Null] {
@@ -1974,7 +2090,7 @@ mod tests {
             let (input, output) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
             let process = Arc::new(Process {
                 pid: child.id(), child: Arc::new(Mutex::new(child)), input: Mutex::new(input), routes: Arc::default(),
-                seq: AtomicU64::new(0), work: work.clone(), providers: vec![], servers: vec![], skills: vec![],
+                seq: AtomicU64::new(0), work: work.clone(), places: Default::default(), providers: vec![], servers: vec![], skills: vec![],
                 secrets: Mutex::default(), _temp: temp,
             });
             let mut engine = Engine::attach(process, 0, Some(Project { root: work, build: false, scope: None }));

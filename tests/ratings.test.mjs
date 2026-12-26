@@ -3,10 +3,10 @@ import assert from "node:assert/strict";
 import {baseline, downloadRatings, ratingKey, readRatings, scoreFor, teamModels} from "../src/app/ratings.ts";
 
 const deep = revision => ({
-  id:"opencode/deepseek-v4.1-flash-free", ready:1,
+  id:"opencode/deepseek-v4.1-flash-free", ready:1, free:true,
   name:"OpenCode API / DeepSeek V4.1 Flash " + revision + " Free",
 });
-const muse = {id:"opencode/muse-ember-1.1-free", name:"Muse Ember 1.1 Free", ready:1};
+const muse = {id:"opencode/muse-ember-1.1-free", name:"Muse Ember 1.1 Free", ready:1, free:true};
 const aa = (name,slug,score) => ({ name,slug, evaluations:{artificial_analysis_intelligence_index:score} });
 const page = (n, data) => ({
   intelligence_index_version:5.1,

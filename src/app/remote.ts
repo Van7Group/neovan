@@ -28,3 +28,16 @@ export function serverProblem(error: unknown): typeof PROBLEMS[keyof typeof PROB
   if (!serverFailure(error)) return undefined;
   return error in PROBLEMS ? PROBLEMS[error as keyof typeof PROBLEMS] : "serverLost";
 }
+
+// The native side names problems with files and folders in English. Here they become words for the user.
+const FILES: [RegExp, "gitNoPreview" | "fileOutside" | "fileChanged" | "fileReadOnly" | "folderMoved" | "folderReopen" | "folderBad" | "fileFailed"][] = [
+  [/^(Restricted name|Expected |Links are not)/, "gitNoPreview"],
+  [/^(Invalid relative path|Path outside project)/, "fileOutside"],
+  [/^File changed since preview/, "fileChanged"],
+  [/^Read only/, "fileReadOnly"],
+  [/^Project directory changed/, "folderMoved"],
+  [/^Reopen this folder/, "folderReopen"],
+  [/^(Select a project directory|Unsupported folder name)/, "folderBad"],
+  [/\(os error \d+\)|^File error/, "fileFailed"],
+];
+export const fileProblem = (error: unknown) => FILES.find(([words]) => words.test(String(error)))?.[1];
