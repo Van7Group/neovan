@@ -1754,7 +1754,7 @@ function Shell() {
               </div></div> : null}
               <Activity mode={viewed ? "hidden" : "visible"}>
                 <Composer
-                  codex={useCodexEngine ? { signedOut: codexSignedOut, name: codex.profiles.find(p => p.id === codex.profile)?.name, open: () => setSettingsPage("providers") } : undefined}
+                  codex={useCodexEngine ? { signedOut: codexSignedOut, name: codex.titles[codex.profile], open: () => setSettingsPage("providers") } : undefined}
                   key={activeSessionId}
                   answering={answering} limitUntil={limitUntil}
                   history={counts.history}

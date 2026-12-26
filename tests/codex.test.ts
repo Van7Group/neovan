@@ -1,3 +1,4 @@
+import { percentLeft, periodName, planName, profileTitles, savedEmails } from "../src/app/codexAccounts.ts";
 import { findAccount } from "../src/app/codexConnect.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -265,4 +266,16 @@ test("one press finds an account that is signed in or prepares one", async () =>
   const second = await run([["default", "Codex", true], ["nv1", "ChatGPT", true]], "", true);
   assert.deepEqual([second.found, second.made], [{ id: "nv9", signIn: true }, ["ChatGPT 2"]]);
   await assert.rejects(run([["default", "Codex", "cli"]]), e => e === "cli");
+});
+
+test("Codex accounts are shown by address, plan and the time of a limit", () => {
+  const rows = [{ id: "default", name: "Codex" }, { id: "acc2", name: "Codex 2" }, { id: "nv1", name: "Work" }];
+  assert.deepEqual(profileTitles(rows, { acc2: "a@b.c" }), { default: "Codex", acc2: "a@b.c", nv1: "Work" });
+  assert.deepEqual(profileTitles(rows, { default: "a@b.c", acc2: "a@b.c" }), { default: "a@b.c (Codex)", acc2: "a@b.c (Codex 2)", nv1: "Work" });
+  assert.deepEqual(savedEmails('{"acc2":"a@b.c","x y":"z","nv1":5}'), { acc2: "a@b.c" });
+  assert.deepEqual([savedEmails("broken"), savedEmails(null)], [{}, {}]);
+  assert.deepEqual(["plus", "enterprise_cbp_automation", "self_serve_business_prolite", "unknown", null].map(planName), ["Plus", "Enterprise", "Business", undefined, undefined]);
+  assert.deepEqual([300, 1440, 10080, 43200].map(m => periodName(m, "ru")?.replace(/\s/g, " ")), ["5 часов", "1 день", "7 дней", "30 дней"]);
+  assert.equal(periodName(null, "en"), undefined);
+  assert.deepEqual([54, 100, 130, -1].map(percentLeft), [46, 0, 0, 100]);
 });

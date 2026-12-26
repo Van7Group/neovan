@@ -396,6 +396,8 @@ fn account_summary(account: &Value, limits: &Value) -> Value {
     };
     // A provider with keys of its own needs no account of OpenAI.
     json!({"signedIn":!account["account"].is_null() || account["requiresOpenaiAuth"] == false,"ordinaryUsageAllowed":limits["ordinaryUsageAllowed"],
+        // Shown to the owner on this computer only.
+        "email":account["account"]["email"],"plan":account["account"]["planType"],
         "primary":window("primary"),"secondary":window("secondary")})
 }
 
@@ -799,14 +801,15 @@ mod tests {
         assert!(!valid_images(&vec!["data:image/png;base64,YWJj".into(); 9]));
     }
     #[test]
-    fn quota_and_account_results_do_not_expose_account_details() {
+    fn the_window_gets_the_address_and_the_plan_but_no_other_account_details() {
         assert_eq!(limit_reason(&json!({"codexErrorInfo":"usageLimitExceeded"})), Some("usageLimitExceeded"));
         assert_eq!(limit_reason(&json!({"codexErrorInfo":"unauthorized"})), None);
-        let summary = account_summary(&json!({"account":{"type":"chatgpt","email":"private"}}),
+        let summary = account_summary(&json!({"account":{"type":"chatgpt","email":"a@b.c","planType":"plus","workspaceName":"private"},"userId":"private"}),
             &json!({"ordinaryUsageAllowed":true,"rateLimits":{"primary":{"usedPercent":35,"resetsAt":123}}}));
         assert_eq!(summary["signedIn"], true);
         assert_eq!(summary["primary"]["usedPercent"], 35);
         assert!(summary.get("account").is_none());
-        assert!(summary.get("email").is_none());
+        assert_eq!((&summary["email"], &summary["plan"]), (&json!("a@b.c"), &json!("plus")));
+        assert!(!summary.to_string().contains("private"));
     }
 }

@@ -1,6 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Approval } from "./agent";
 import type { PermissionMode } from "./access";
 import type { Outcome } from "./providerStore";
@@ -10,12 +10,13 @@ import { relative, type FileChange } from "./diff";
 import { joinChanges, shownEdit, type CodexEdit } from "./codexEdits";
 import { signedIn } from "./codexTeam";
 import { findAccount } from "./codexConnect";
+import { profileTitles, savedEmails } from "./codexAccounts";
 import type { Step, StepKind } from "./localOpenCode";
 import type { ModelPause } from "./keys";
 
 export type CodexProfile = { id: string; name: string };
 export type CodexWindow = { usedPercent: number; windowDurationMins?: number | null; resetsAt?: number | null };
-export type CodexAccount = { signedIn: boolean; ordinaryUsageAllowed: boolean | null; primary: CodexWindow | null; secondary: CodexWindow | null };
+export type CodexAccount = { signedIn: boolean; ordinaryUsageAllowed: boolean | null; primary: CodexWindow | null; secondary: CodexWindow | null; email?: string | null; plan?: string | null };
 export type CodexLogin = { profile: string; status: "starting" | "pending" | "completed" | "failed" | "cancelled"; verificationUrl?: string; userCode?: string };
 type LoginEvent = { profile: string; status: "completed" | "failed" | "cancelled" };
 type CodexEvent =
@@ -179,6 +180,9 @@ export function useCodex() {
   }, []);
   const limitsOf = useCallback(() => routes.current, []);
   const [account, setAccount] = useState<CodexAccount>();
+  const [accounts, setAccounts] = useState<Record<string, CodexAccount>>({});
+  const [emails, setEmails] = useState(() => savedEmails(localStorage.getItem("neovan.codexEmails")));
+  const titles = useMemo(() => profileTitles(profiles, emails), [profiles, emails]);
   const [accountLoading, setAccountLoading] = useState(false);
   const [loginState, setLoginState] = useState<CodexLogin>();
   const [profileProblem, setProfileProblem] = useState<"create" | "account" | "login" | "cli" | undefined>();
@@ -200,6 +204,45 @@ export function useCodex() {
     }).catch(() => {});
   }, []);
   useEffect(refreshProfiles, [refreshProfiles]);
+  const take = useCallback((id: string, value: CodexAccount) => {
+    setAccounts(old => ({ ...old, [id]: value }));
+    setEmails(old => {
+      const next = { ...old };
+      if (value.email) next[id] = value.email; else delete next[id];
+      return next;
+    });
+    const blocked = [value.primary, value.secondary].filter((w): w is CodexWindow => !!w && w.usedPercent >= 100 && !!w.resetsAt && w.resetsAt * 1000 > Date.now());
+    if (value.ordinaryUsageAllowed === false && blocked.length) recordLimit(id, Math.max(...blocked.map(w => w.resetsAt! * 1000)));
+    else if (value.ordinaryUsageAllowed === true) { routes.current.delete(id); setLimits(old => {
+      if (!(id in old)) return old;
+      const next = { ...old }; delete next[id]; return next;
+    }); }
+  }, [recordLimit]);
+  const [checking, setChecking] = useState(false);
+  const checkingNow = useRef(false), checkedAt = useRef(0);
+  // Each check starts the program, so they go one after another and not again within a minute.
+  const refreshAccounts = useCallback(async (again = false) => {
+    if (!isTauri() || checkingNow.current || (!again && Date.now() - checkedAt.current < 60_000)) return;
+    checkingNow.current = true;
+    setChecking(true);
+    try {
+      const rows = await invoke<CodexProfile[]>("codex_profiles");
+      setProfiles(rows);
+      for (const { id } of rows) {
+        try {
+          const value = await invoke<CodexAccount>("codex_account", { profile: id, cliPath: path.current.trim() || undefined });
+          take(id, value);
+          if (id === profileNow.current) setAccount(value);
+        } catch (error) {
+          setAccounts(old => { const next = { ...old }; delete next[id]; return next; });
+          // Without the program itself no profile can be checked.
+          if (String(error) === "cli") break;
+        }
+      }
+      checkedAt.current = Date.now();
+    } catch { /* the list stays as it was */ }
+    finally { checkingNow.current = false; setChecking(false); }
+  }, [take]);
   const refreshAccount = useCallback(async (target = profileNow.current) => {
     if (!isTauri() || !target) return undefined;
     const request = ++accountRequest.current;
@@ -209,19 +252,14 @@ export function useCodex() {
       const value = await invoke<CodexAccount>("codex_account", { profile: target, cliPath: cliPath.trim() || undefined });
       if (request === accountRequest.current && target === profileNow.current) {
         setAccount(value);
-        const blocked = [value.primary, value.secondary].filter((w): w is CodexWindow => !!w && w.usedPercent >= 100 && !!w.resetsAt && w.resetsAt * 1000 > Date.now());
-        if (value.ordinaryUsageAllowed === false && blocked.length) recordLimit(target, Math.max(...blocked.map(w => w.resetsAt! * 1000)));
-        else if (value.ordinaryUsageAllowed === true) { routes.current.delete(target); setLimits(old => {
-          if (!(target in old)) return old;
-          const next = { ...old }; delete next[target]; return next;
-        }); }
+        take(target, value);
       }
       return value;
     } catch (error) {
       if (request === accountRequest.current && target === profileNow.current) { setAccount(undefined); setProfileProblem(String(error) === "cli" ? "cli" : "account"); }
       return undefined;
     } finally { if (request === accountRequest.current) setAccountLoading(false); }
-  }, [cliPath, recordLimit]);
+  }, [cliPath, take]);
   useEffect(() => {
     setAccount(undefined);
     if (engine !== "codex" || !profile) return;
@@ -306,10 +344,11 @@ export function useCodex() {
     try {
       localStorage.setItem("neovan.engine", engine); localStorage.setItem("neovan.codexProfile", profile); localStorage.setItem("neovan.codexPath", cliPath);
       localStorage.setItem("neovan.codexRotation", rotation ? "1" : "0"); localStorage.setItem("neovan.codexLimits", JSON.stringify(limits));
+      localStorage.setItem("neovan.codexEmails", JSON.stringify(emails));
     } catch { /* preferences are optional */ }
-  }, [engine, profile, cliPath, rotation, limits]);
+  }, [engine, profile, cliPath, rotation, limits, emails]);
   return { engine, setEngine, profile, setProfile, profiles, cliPath, setCliPath, refreshProfiles,
-    rotation, setRotation, limits, limitsOf, recordLimit, ready, signedOut, account, accountLoading, refreshAccount, createProfile, connect, connecting, startLogin, cancelLogin, loginState, profileProblem };
+    rotation, setRotation, limits, limitsOf, recordLimit, ready, signedOut, account, accounts, titles, checking, refreshAccounts, accountLoading, refreshAccount, createProfile, connect, connecting, startLogin, cancelLogin, loginState, profileProblem };
 }
 
 // Store only thread identifiers. Each profile and folder has a separate conversation.

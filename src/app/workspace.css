@@ -115,7 +115,22 @@
 .codex-login { flex-wrap:wrap }
 .codex-login > span { flex:1 0 100% }
 .codex-login a.set-btn { text-decoration:none }
-.set-group > .codex-more { display:block } .codex-more > summary { cursor:pointer; font-size:13.5px } .set-group .codex-more .set-row { padding-inline:0 }
+.codex-card .set-select { max-width:min(320px,45cqw); text-overflow:ellipsis }
+.codex-limits { padding:16px; margin-bottom:18px; font-variant-numeric:tabular-nums }
+.codex-limits header { display:flex; align-items:center; gap:12px }
+.codex-limits header .set-btn { margin-left:auto; display:inline-flex; align-items:center; gap:7px }
+.codex-limits article { border-top:1px solid var(--border); margin-top:14px; padding-top:14px }
+.codex-limits small { color:var(--dim); font-size:12px }
+.codex-who { display:flex; align-items:center; gap:8px; min-width:0 }
+.codex-who strong { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13.5px }
+.codex-who svg, .codex-who small { flex:none }
+.codex-who .kbd { margin-left:auto }
+.codex-window { display:grid; grid-template-columns:1fr auto; gap:6px 12px; margin-top:10px; font-size:13px }
+.codex-window progress, .codex-window small { grid-column:1 / -1 }
+.codex-window progress { appearance:none; width:100%; height:8px }
+.codex-window progress::-webkit-progress-bar { background:var(--border); border-radius:6px; overflow:hidden }
+.codex-window progress::-webkit-progress-value { background:var(--success); border-radius:6px }
+.codex-window progress.low::-webkit-progress-value { background:var(--warn) }
 .model-price { white-space:nowrap }
 .prov-logo img { width:24px; height:24px; object-fit:contain }
 /* Hundreds of rows: only those in view are drawn. */

@@ -23,10 +23,11 @@ import { APP_VERSION, isTauri, type UpdateCheck } from "../../app/updates";
 import { copyText } from "../../app/copyText";
 import { report } from "../../app/diagnostics";
 import type { Provider } from "../../app/useProvider";
-import { codexLabels, codexPathLabel, codexProfileWords, type CodexWindow, type useCodex } from "../../app/codex";
+import { codexLabels, codexPathLabel, codexProfileWords, type useCodex } from "../../app/codex";
 import { McpPage } from "./McpPage";
 import { SkillsPage } from "./SkillsPage";
 import { TasksPage, type TasksPageProps } from "./TasksPage";
+import { CodexLimits } from "./CodexLimits";
 import { ProviderIcon } from "./ProviderKeys";
 import { providerInfo } from "../../app/providerList";
 import { KeysPage, ModelsPage, LimitsPage } from "./ProviderPages";
@@ -83,29 +84,14 @@ function Autostart() {
 function CodexCard({ codex, locked }: { codex: ReturnType<typeof useCodex>; locked: boolean }) {
   const { t, lang } = useLang();
   const w = codexProfileWords(lang);
-  const [name, setName] = useState("");
-  const [creating, setCreating] = useState(false);
-  const { refreshAccount, loginState: login, account, profileProblem: problem } = codex;
+  const { refreshAccounts, loginState: login, account, profileProblem: problem } = codex;
   const on = codex.engine === "codex";
-  // The user may have signed in from Codex itself in the meantime.
-  const signedOut = on && account?.signedIn === false;
-  useEffect(() => { if (signedOut) void refreshAccount(); }, []);
+  // The user may have signed in from Codex itself in the meantime. The list shows the address of each account.
+  useEffect(() => { if (on) void refreshAccounts(account?.signedIn === false); }, [on]);
   const signing = login?.status === "starting" || login?.status === "pending";
-  const busy = locked || signing || codex.connecting || creating;
+  const busy = locked || signing || codex.connecting;
   const checking = codex.connecting || codex.accountLoading;
   const ready = on && !!account?.signedIn && !signing;
-  const create = async () => {
-    if (busy || !name.trim()) return;
-    setCreating(true);
-    try {
-      const made = await codex.createProfile(name);
-      if (made) { setName(""); await codex.startLogin(made.id); }
-    } finally { setCreating(false); }
-  };
-  const windowRow = (label: string, value: CodexWindow | null | undefined) => value && <Row name={label}
-    desc={value.resetsAt && Number.isFinite(value.resetsAt) ? w.reset + " " + new Date(value.resetsAt * 1000).toLocaleString(lang) : undefined}>
-    <span className="kbd">{Math.round(value.usedPercent)}%</span>
-  </Row>;
   return <>
     <h4 className="prov-title">Codex</h4>
     <div className="set-group codex-card">
@@ -139,35 +125,19 @@ function CodexCard({ codex, locked }: { codex: ReturnType<typeof useCodex>; lock
       {on && codex.profiles.length > 0 && <div className="set-row">
         <span className="info name">{codexLabels(lang)[1]}</span>
         <select className="set-select" aria-label={codexLabels(lang)[1]} disabled={busy} value={codex.profile} onChange={e => codex.setProfile(e.target.value)}>
-          {codex.profiles.map(p => <option key={p.id} value={p.id}>{p.name}{codex.limits[p.id] > Date.now()
+          {codex.profiles.map(p => <option key={p.id} value={p.id}>{codex.titles[p.id] ?? p.name}{codex.limits[p.id] > Date.now()
             ? " (" + w.reset + " " + new Date(codex.limits[p.id]).toLocaleString(lang) + ")" : ""}</option>)}
         </select>
         <button type="button" className="set-btn" disabled={busy} onClick={() => void codex.connect(true)}>{t("codexAnother")}</button>
       </div>}
-      {ready && windowRow(w.primary, account?.primary)}
-      {ready && windowRow(w.secondary, account?.secondary)}
-      {on && <details className="set-row codex-more">
-        <summary>{t("codexMore")}</summary>
-        <Row name={w.rotation} desc={w.rotationHelp}>
-          <button type="button" className={`switch${codex.rotation ? " on" : ""}`} aria-label={w.rotation}
-            aria-pressed={codex.rotation} disabled={busy} onClick={() => codex.setRotation(!codex.rotation)} />
-        </Row>
-        <Row name={w.newProfile}>
-          <form className="pv-line" onSubmit={e => { e.preventDefault(); void create(); }}>
-            <input className="key-input" aria-label={w.name} placeholder={w.name} maxLength={40} value={name}
-              disabled={busy} onChange={e => setName(e.target.value)} />
-            <button type="submit" className="set-btn" disabled={busy || !name.trim()}>{w.create}</button>
-          </form>
-        </Row>
-        <Row name={w.account}>
-          <button type="button" className="set-btn" disabled={busy || codex.accountLoading}
-            onClick={() => { codex.refreshProfiles(); void refreshAccount(); }}>{t("refresh")}</button>
-        </Row>
-        <Row name={codexPathLabel(lang)}>
-          <input className="key-input" aria-label={codexPathLabel(lang)} value={codex.cliPath}
-            disabled={busy} placeholder={"C:\\...\\codex.exe"} onChange={e => codex.setCliPath(e.target.value)} />
-        </Row>
-      </details>}
+      {on && codex.profiles.length > 1 && <Row name={w.rotation} desc={w.rotationHelp}>
+        <button type="button" className={`switch${codex.rotation ? " on" : ""}`} aria-label={w.rotation}
+          aria-pressed={codex.rotation} disabled={busy} onClick={() => codex.setRotation(!codex.rotation)} />
+      </Row>}
+      {on && (problem === "cli" || !!codex.cliPath) && <Row name={codexPathLabel(lang)}>
+        <input className="key-input" aria-label={codexPathLabel(lang)} value={codex.cliPath}
+          disabled={busy} placeholder={"C:\\...\\codex.exe"} onChange={e => codex.setCliPath(e.target.value)} />
+      </Row>}
     </div>
   </>;
 }
@@ -480,7 +450,9 @@ export default function SettingsDialog({
 
               {provider.saveFailed && <p role="alert" className="set-note">{t("storageFailed")}</p>}
               {page === "providers" && <KeysPage provider={provider} codex={isTauri() && <CodexCard codex={codex} locked={engineLocked} />} onLimits={() => leave(() => setPage("limits"))} />}
-              {page === "limits" && <LimitsPage provider={provider} onAdd={() => leave(() => setPage("providers"))} />}
+              {page === "limits" && <LimitsPage provider={provider}
+                codex={isTauri() && codex.profiles.length > 0 && (codex.engine === "codex" || Object.keys(codex.accounts).length > 0) && <CodexLimits codex={codex} />}
+                onAdd={() => leave(() => setPage("providers"))} />}
               {page === "models" && (
                 <ModelsPage provider={provider} variant={variant} onVariantChange={onVariantChange}
                   onAdd={() => leave(() => setPage("providers"))} />

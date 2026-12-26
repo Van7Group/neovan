@@ -476,7 +476,7 @@ function Remaining({ rate, label, now }: { rate?: Rate; label: string; now: numb
     {rate.resetsAt && ", " + t("reset", { time: time(rate.resetsAt) })}</div>;
 }
 
-export function LimitsPage({ provider, onAdd }: Props) {
+export function LimitsPage({ provider, onAdd, codex }: Props & { codex?: ReactNode }) {
   const { t, lang } = useLang();
   const [labels, setLabels] = useState<Record<number,string>>({});
   const [accounts, setAccounts] = useState<number[]>([]);
@@ -503,6 +503,7 @@ export function LimitsPage({ provider, onAdd }: Props) {
     ...(new Date(until).toDateString() !== new Date(now).toDateString() && { month: "short", day: "numeric" }) });
   return <>
     <h3>{t("limits")}</h3>
+    {codex}
     {labelsFailed && <p className="sub">{t("profileError")}</p>}
     {limited.length > 0 && <>
       <h4 className="prov-title">{t("limitTitle")}</h4>
@@ -530,7 +531,7 @@ export function LimitsPage({ provider, onAdd }: Props) {
       </section>
     </section>}
     {!!rows.length && <p className="sub">{t("usageSub")}</p>}
-    {!rows.length && !ids.length && <button className="set-btn" onClick={onAdd}>{t("missingKey")}</button>}
+    {!rows.length && !ids.length && !codex && <button className="set-btn" onClick={onAdd}>{t("missingKey")}</button>}
     {!!rows.length && <>
       <div className="pv-line pv-toolbar">
         <Scope provider={provider} id={id} onChange={setId} />
