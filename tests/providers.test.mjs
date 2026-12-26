@@ -1,10 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
 import { build } from "esbuild";
 
-const { outputFiles } = await build({ stdin: { contents: 'export * from "./src/app/providerList"; export * from "./src/app/ratings"', resolveDir: process.cwd() },
+const { outputFiles } = await build({ stdin: { contents: 'export * from "./src/app/providerList"; export * from "./src/app/ratings"; export * from "./src/app/prices"', resolveDir: process.cwd() },
   bundle: true, write: false, format: "esm" });
-const { byProvider, otherProviders, defaultLocalModel, PROVIDER_LIST, FREE_PROVIDERS, findProviders, freeModel, providerInfo, teamModels } =
+const { byProvider, restProviders, defaultLocalModel, PROVIDER_LIST, FREE_PROVIDERS, findProviders, freeModel, providerInfo, teamModels, priceOf, freeOf, dollars } =
   await import("data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64"));
 
 test("missing local choices do not select a paid model from the top of the catalog", () => {
@@ -52,9 +53,35 @@ test("models of one provider stand together in the menu, and none is lost", () =
   assert.equal(byProvider(direct).length, 1);
   assert.deepEqual(byProvider([]), []);
 });
-test("the full list adds every provider not shown above it, once and by name", () => {
-  const shown = ["groq", ...FREE_PROVIDERS.map(p => p.id)], rest = otherProviders(shown);
-  assert.equal(rest.length, PROVIDER_LIST.length - new Set(shown).size);
-  assert.ok(rest.every((p, i) => !shown.includes(p.id) && (!i || rest[i - 1].name.localeCompare(p.name) <= 0)));
+test("one list has every provider that is not connected, once, with free offers first", () => {
+  const rest = restProviders(["groq", "openai"]), free = FREE_PROVIDERS.filter(p => p.id !== "groq").length;
+  assert.equal(new Set(rest.map(p => p.id)).size, rest.length);
+  assert.equal(rest.length, PROVIDER_LIST.length - 2);
+  assert.ok(rest.slice(0, free).every(p => FREE_PROVIDERS.some(f => f.id === p.id)));
+  assert.ok(rest.slice(free).every((p, i, all) => !i || all[i - 1].name.localeCompare(p.name) <= 0));
   assert.ok(findProviders("ai").length > 8);
+});
+test("every provider has an icon of its own, small and in PNG", () => {
+  const files = new Set(readdirSync("public/providers"));
+  for (const id of [...PROVIDER_LIST.map(p => p.id), "opencode"]) assert.ok(files.has(id + ".png"), id);
+  for (const file of files) {
+    if (!file.endsWith(".png")) continue;
+    const data = readFileSync("public/providers/" + file);
+    assert.equal(data.toString("latin1", 1, 4), "PNG", file);
+    assert.ok(data.length < 20_000 && data.readUInt32BE(16) <= 64 && data.readUInt32BE(20) <= 64, file);
+  }
+});
+
+test("a price label says only what is known", () => {
+  const prices = { "deepinfra/a": [0.1, 0.4], "deepinfra/b": [0, 0], "deepinfra/auto": [0, 0], "kilo/x:free": [0, 0], "kilo/y": [1, 2], "gitlab/x": [0, 0],
+    "zai-coding-plan/glm": [0, 0], "groq/openai/gpt-oss-120b": [0.1, 0.5], "openrouter/z:free": [0.2, 0.2], "google/gemma-4-31b-it": [0, 0], "google/gemini-3.8-flash": [0.75, 3.75] };
+  const kind = id => priceOf(id, prices).kind;
+  for (const [id, want, auto] of [["deepinfra/a", "paid", false], ["deepinfra/b", "zero", undefined], ["deepinfra/auto", "unknown", false], ["kilo/x:free", "free", true],
+    ["gitlab/x", "unknown", false], ["zai-coding-plan/glm", "plan", false], ["groq/openai/gpt-oss-120b", "quota", true], ["openrouter/z:free", "paid", false],
+    ["google/gemma-4-31b-it", "free", true], ["google/gemini-3.8-flash", "quota", true], ["opencode/muse-ember-1.1-free", "free", true], ["lmstudio/any", "free", true],
+    ["my-demo.org/a", "unknown", false]]) {
+    assert.equal(kind(id), want, id);
+    assert.equal(freeOf(priceOf(id, prices)), auto, id);
+  }
+  assert.deepEqual([0.15, 2, 0.005, 12.5, 0.1, 120, 0].map(dollars), ["$0.15", "$2", "$0.005", "$12.5", "$0.1", "$120", "$0"]);
 });

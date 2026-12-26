@@ -1,6 +1,6 @@
 import { scoreFor } from "../../app/ratings";
 import { Activity } from "../ui/Activity";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowRight, Check, ChevronDown, RefreshCw, Search, Trash2 } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -12,7 +12,9 @@ import {
 } from "../../app/provider";
 import { limitedModels } from "../../app/fallback";
 import type { Provider } from "../../app/useProvider";
-import { ProviderKeys } from "./ProviderKeys";
+import { priceHint, priceLabel } from "../../app/prices";
+import { ProviderIcon, ProviderKeys } from "./ProviderKeys";
+import { providerInfo } from "../../app/providerList";
 import { Confirm, FocusForm } from "../ui/Confirm";
 
 
@@ -85,7 +87,7 @@ function KeyState({ c, now }: { c: Connection; now: number }) {
   return <span className={"key-state" + (ok && catalogError === undefined ? " ready" : "")}>{label}</span>;
 }
 
-export function KeysPage({ provider, onLimits }: { provider: Provider; onLimits: () => void }) {
+export function KeysPage({ provider, onLimits, codex }: { provider: Provider; onLimits: () => void; codex?: ReactNode }) {
   const { t } = useLang();
   const { time } = useFormat();
   const [draft, setDraft] = useState("");
@@ -207,6 +209,7 @@ export function KeysPage({ provider, onLimits }: { provider: Provider; onLimits:
     <h4 className="prov-title">OpenCode</h4>
     <section className="set-group profile-settings">
       <div className="set-row">
+        <ProviderIcon info={providerInfo("opencode")} />
         <div className="info">
           <strong className="name">{t("localTitle")}</strong>
           {provider.local && <div className="key-state ready">{t("localActive", {profile: profileName(provider.profile)})}</div>}
@@ -252,6 +255,7 @@ export function KeysPage({ provider, onLimits }: { provider: Provider; onLimits:
     {provider.localFailed && <p className="sub" role="alert">{t(provider.localFailed)}</p>}
     <p className="sub">{t("localHint")}</p>
     <button className="pv-link" onClick={onLimits}>{t("limits")} <ArrowRight size={14}/></button>
+    {codex}
     {isTauri() && <ProviderKeys provider={provider} />}
     </>}
     {showKeys && <>
@@ -314,7 +318,7 @@ function LocalModels({ provider }: { provider: Provider }) {
       onChange={e => provider.selectModel(e.target.value)}>
       {!provider.selected && <option disabled value="">{t("chooseModel")}</option>}
       {provider.models.map(m => <option key={m.value} value={m.value}>
-        {m.name}{m.free === false ? " (" + t("paidTag") + ")" : ""}
+        {m.name}{m.price ? " (" + priceLabel(m.price, t) + ")" : ""}
       </option>)}
     </select>
   </label>;
@@ -374,6 +378,7 @@ export function ModelsPage({ provider, onAdd, variant, onVariantChange }: Props 
   if (provider.local) return <>
     <h3>{t("modelsPage")}</h3>
     <p className="sub">{t("localHint")}</p>
+    <p className="sub">{t("priceNote")}</p>
     <RatingsSettings provider={provider} />
     <label className="pv-search"><Search size={15}/>
       <input value={query} onChange={e=>setQuery(e.target.value)} placeholder={t("searchModel")} aria-label={t("searchModel")}/>
@@ -385,7 +390,8 @@ export function ModelsPage({ provider, onAdd, variant, onVariantChange }: Props 
     <div className="set-group local-list">{visibleModels
       .map(m => <button key={m.value} aria-pressed={m.value === selected?.value} onClick={()=>selectModel(m.value)}>
         <span>{m.name}<small>{m.id}</small></span>
-        {m.free ? <span className="free-tag">{t("freeTag")}</span> : <small>{t("paidTag")}</small>}
+        {m.price && (m.free ? <span className="free-tag" title={priceHint(m.price, t)}>{priceLabel(m.price, t)}</span>
+          : <small className="model-price" title={priceHint(m.price, t)}>{priceLabel(m.price, t)}</small>)}
         <small>{scoreFor(m, provider.ratings.scores) ?? t("aaUnknown")}</small>{m.value === selected?.value && <Check size={16}/>}
       </button>)}</div>
     {!visibleModels.length && <p className="sub" role="status">{t(provider.checkingLocal ? "checking" : models.length ? "noMatches" : "noModels")}</p>}

@@ -26,7 +26,7 @@ The interface is available in English, Russian, Ukrainian and Romanian.
 
 1. Download the installer from the [latest release](https://github.com/Van7Group/neovan/releases/latest) and run it.
    The app is not signed with a paid certificate yet, so Windows may show a warning. Choose **More info**, then **Run anyway**.
-2. Open **Settings, Providers**. Connect OpenCode, or get a free key at one of the listed providers and paste it.
+2. Open **Settings, Providers**. Connect OpenCode, sign in to Codex with ChatGPT, paste a key of a listed provider, or add your own server by its address.
 3. Choose **Open folder** and write what you need.
 
 The close button hides NeoVan next to the clock, so scheduled tasks keep running. To quit, use the menu of the icon there.
@@ -40,7 +40,7 @@ NeoVan is free. Models belong to their providers, who decide which of them are f
 and may use requests to free models for training. Check the provider's terms before sending private files.
 A list of free models with sources is kept by [Van7Labs](https://van7-moldova.com/labs/access/).
 
-Models without the **Free** mark may cost money at the provider. NeoVan never picks them by itself.
+Prices of models come from the public models.dev catalog. Models without the **Free** or **Free limit** mark may cost money at the provider. NeoVan never picks them by itself.
 In the installed app, keys are kept in Windows Credential Manager. If you run the interface in a browser
 instead, keys stay in the data of that browser, which is less protected. Agents run through the bundled OpenCode engine.
 

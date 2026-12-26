@@ -6,6 +6,7 @@ mod engine;
 mod ratings;
 mod profiles;
 mod providers;
+mod servers;
 mod mcp;
 mod skills;
 mod git;
@@ -74,6 +75,7 @@ pub fn run() {
             profiles::rename_profile, profiles::login_profile, profiles::cancel_login_profile, profiles::profile_emails, opencode::local_opencode,
             ratings::aa_leaderboard, ratings::aa_configured, ratings::aa_page, ratings::aa_key,
             providers::provider_ids, providers::provider_counts, providers::provider_key,
+            servers::servers, servers::server_add, servers::server_refresh, servers::model_prices,
             mcp::mcp_list, mcp::mcp_save, mcp::mcp_change, mcp::mcp_check,
             skills::skills_list, skills::skills_add, skills::skills_change,
             opencode::stop_opencode, opencode::answer_opencode,

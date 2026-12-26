@@ -441,6 +441,8 @@ struct Lease {
     claim: Option<(Claims, usize)>,
     // The user's own provider keys, by provider name.
     keys: Vec<(String, String)>,
+    // Servers added by address.
+    own: crate::servers::Servers,
     // Which stored key of each provider that is.
     places: crate::providers::Places,
     // The provider whose key was turned down or used up, and which one it was.
@@ -533,7 +535,7 @@ impl Local {
             claims[me] = keys;
             (Arc::clone(&self.2), me)
         });
-        Ok(Lease { pool: Arc::clone(pool), epoch, claim, keys: Vec::new(), places: Default::default(), spent: Mutex::default(), servers: Vec::new(), skills: Default::default(), folder: String::new() })
+        Ok(Lease { pool: Arc::clone(pool), epoch, claim, keys: Vec::new(), own: Default::default(), places: Default::default(), spent: Mutex::default(), servers: Vec::new(), skills: Default::default(), folder: String::new() })
     }
 
     pub fn stop(&self) {
@@ -668,7 +670,7 @@ pub async fn local_opencode(
     let remote = project.as_ref().is_some_and(|p| crate::remote::place(&p.root).is_some());
     tauri::async_runtime::spawn_blocking(move || {
         // Keys and MCP servers of this computer never go to a server.
-        if !remote { (lease.keys, lease.places) = crate::providers::keys(&app); }
+        if !remote { (lease.keys, lease.places) = crate::providers::keys(&app); lease.own = crate::servers::load(&app); }
         if !remote && !lease.pool.explore && project.as_ref().is_some_and(|p| p.build) { lease.servers = crate::mcp::servers(&app); }
         if !remote && !lease.pool.explore && project.is_some() { lease.skills = crate::skills::allowed(&app); }
         let lease = lease;
@@ -737,14 +739,16 @@ struct Process {
 }
 
 // Hand keys over through files: the environment would be visible to agents' commands.
-fn provider_config(dir: &Path, keys: &[(String, String)]) -> std::io::Result<(Value, Vec<PathBuf>)> {
+fn provider_config(dir: &Path, keys: &[(String, String)], own: &crate::servers::Servers) -> std::io::Result<(Value, Vec<PathBuf>)> {
     let mut config = serde_json::Map::new();
     let mut files = Vec::new();
     for (i, (id, key)) in keys.iter().enumerate() {
         let file = dir.join(format!("p{i}"));
         fs::write(&file, key)?;
         let path = dunce::simplified(&file).to_string_lossy().replace('\\', "/");
-        config.insert(id.clone(), json!({"options":{"apiKey":format!("{{file:{path}}}")}}));
+        let mut entry = own.get(id).map_or_else(|| json!({"options":{}}), |server| server.config());
+        entry["options"]["apiKey"] = json!(format!("{{file:{path}}}"));
+        config.insert(id.clone(), entry);
         files.push(file);
     }
     Ok((Value::Object(config), files))
@@ -1056,7 +1060,7 @@ impl Engine {
             permission["question"] = json!("allow");
         }
         // NeoVan names chats itself. OpenCode would ask a paid model of the provider for a title.
-        let (provider, secrets) = provider_config(root, &lease.keys).map_err(|_| "temp")?;
+        let (provider, secrets) = provider_config(root, &lease.keys, &lease.own).map_err(|_| "temp")?;
         let mut config = json!({"permission":permission,"shell":shell,"provider":provider,
             "agent":{"title":{"disable":true}},
             // Works without a key. The engine picks no search service by itself.
@@ -1746,13 +1750,13 @@ mod tests {
     #[test]
     fn provider_keys_travel_in_short_lived_files_only() {
         let dir = tempfile::tempdir().unwrap();
-        let (config, files) = provider_config(dir.path(), &[("groq".into(), "sk-1".into()), ("io.net".into(), "sk-2".into())]).unwrap();
+        let (config, files) = provider_config(dir.path(), &[("groq".into(), "sk-1".into()), ("io.net".into(), "sk-2".into())], &Default::default()).unwrap();
         assert!(!config.to_string().contains("sk-"));
         assert_eq!(files.len(), 2);
         assert_eq!(fs::read_to_string(&files[1]).unwrap(), "sk-2");
         let reference = config["io.net"]["options"]["apiKey"].as_str().unwrap();
         assert!(reference.starts_with("{file:") && reference.ends_with("/p1}") && !reference.contains('\\'));
-        assert_eq!(provider_config(dir.path(), &[]).unwrap().0, json!({}));
+        assert_eq!(provider_config(dir.path(), &[], &Default::default()).unwrap().0, json!({}));
         let connected = ["openrouter".to_string()];
         for ok in ["opencode/muse-ember-1.1-free", "openrouter/a/b:free", "openrouter/a/b"] { assert!(offered(ok, &connected), "{ok}"); }
         for bad in ["opencode/gpt-6", "groq/x", "openrouter/", "openrouter", "openrouterx/a"] { assert!(!offered(bad, &connected), "{bad}"); }

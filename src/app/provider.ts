@@ -1,4 +1,5 @@
 import type { Protocol } from "./protocols";
+import type { Price } from "./prices";
 import type { KeyRecord, ModelPause } from "./keys";
 
 export const CATALOG = "https://opencode.ai/console/api/v1/models";
@@ -107,6 +108,7 @@ export interface ListedModel {
   efforts?: string[];
   // False when using the model may cost money. Undefined for direct API models.
   free?: boolean;
+  price?: Price;
   route?: { protocol: Protocol; base: string; output?: number };
 }
 

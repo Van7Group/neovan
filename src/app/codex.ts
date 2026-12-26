@@ -9,6 +9,7 @@ import type { Lang } from "./i18n";
 import { relative, type FileChange } from "./diff";
 import { joinChanges, shownEdit, type CodexEdit } from "./codexEdits";
 import { signedIn } from "./codexTeam";
+import { findAccount } from "./codexConnect";
 import type { Step, StepKind } from "./localOpenCode";
 import type { ModelPause } from "./keys";
 
@@ -180,7 +181,7 @@ export function useCodex() {
   const [account, setAccount] = useState<CodexAccount>();
   const [accountLoading, setAccountLoading] = useState(false);
   const [loginState, setLoginState] = useState<CodexLogin>();
-  const [profileProblem, setProfileProblem] = useState<"create" | "account" | "login" | undefined>();
+  const [profileProblem, setProfileProblem] = useState<"create" | "account" | "login" | "cli" | undefined>();
   const profileNow = useRef(profile);
   profileNow.current = profile;
   const accountRequest = useRef(0);
@@ -216,8 +217,8 @@ export function useCodex() {
         }); }
       }
       return value;
-    } catch {
-      if (request === accountRequest.current && target === profileNow.current) { setAccount(undefined); setProfileProblem("account"); }
+    } catch (error) {
+      if (request === accountRequest.current && target === profileNow.current) { setAccount(undefined); setProfileProblem(String(error) === "cli" ? "cli" : "account"); }
       return undefined;
     } finally { if (request === accountRequest.current) setAccountLoading(false); }
   }, [cliPath, recordLimit]);
@@ -268,12 +269,32 @@ export function useCodex() {
         throw Error("Invalid verification address");
       }
       setLoginState(old => old?.profile === target && old.status === "starting" ? { profile: target, status: "pending", ...info } : old);
-    } catch {
+    } catch (error) {
       // The Cancel button ends the wait the same way.
       if (cancelled.current.has(target)) return;
       setLoginState(old => old?.profile === target && old.status === "starting" ? { profile: target, status: "failed" } : old);
-      setProfileProblem("login");
+      setProfileProblem(String(error) === "cli" ? "cli" : "login");
     }
+  };
+  const [connecting, setConnecting] = useState(false);
+  const connect = async (another = false) => {
+    if (connecting || !isTauri()) return;
+    setConnecting(true);
+    setEngine("codex");
+    setProfileProblem(undefined);
+    setLoginState(undefined);
+    try {
+      const found = await findAccount({
+        profiles: () => invoke<CodexProfile[]>("codex_profiles"),
+        account: id => invoke<CodexAccount>("codex_account", { profile: id, cliPath: cliPath.trim() || undefined }),
+        create: createProfile,
+      }, profileNow.current, another);
+      if (!found) return;
+      setProfile(found.id);
+      if (found.signIn) await startLogin(found.id);
+      else if (found.id === profileNow.current) void refreshAccount(found.id);
+    } catch (error) { setProfileProblem(String(error) === "cli" ? "cli" : "account"); }
+    finally { setConnecting(false); }
   };
   const cancelLogin = async (target = loginState?.profile) => {
     if (!target) return;
@@ -288,7 +309,7 @@ export function useCodex() {
     } catch { /* preferences are optional */ }
   }, [engine, profile, cliPath, rotation, limits]);
   return { engine, setEngine, profile, setProfile, profiles, cliPath, setCliPath, refreshProfiles,
-    rotation, setRotation, limits, limitsOf, recordLimit, ready, signedOut, account, accountLoading, refreshAccount, createProfile, startLogin, cancelLogin, loginState, profileProblem };
+    rotation, setRotation, limits, limitsOf, recordLimit, ready, signedOut, account, accountLoading, refreshAccount, createProfile, connect, connecting, startLogin, cancelLogin, loginState, profileProblem };
 }
 
 // Store only thread identifiers. Each profile and folder has a separate conversation.

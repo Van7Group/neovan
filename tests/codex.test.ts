@@ -1,3 +1,4 @@
+import { findAccount } from "../src/app/codexConnect.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -234,4 +235,34 @@ test("every code of the native side has words in every language", () => {
     for (const text of words) assert.doesNotMatch(text, /[·—–•]/);
     assert.match(codex.codexProblem(lang, "limit"), /\{name\}.*\{time\}/);
   }
+});
+
+test("one press finds an account that is signed in or prepares one", async () => {
+  const run = async (rows: [string, string, boolean | "cli" | "broken"][], chosen = "", another = false) => {
+    const made: string[] = [], asked: string[] = [];
+    const found = await findAccount({
+      profiles: async () => rows.map(([id, name]) => ({ id, name })),
+      account: async id => {
+        asked.push(id);
+        const state = rows.find(r => r[0] === id)![2];
+        if (typeof state === "string") throw state;
+        return { signedIn: state, ordinaryUsageAllowed: null, primary: null, secondary: null };
+      },
+      create: async name => { made.push(name); return { id: "nv9", name }; },
+    }, chosen, another);
+    return { found, made, asked };
+  };
+  assert.deepEqual((await run([])).found, { id: "nv9", signIn: true });
+  assert.deepEqual((await run([["default", "Codex", true]])).found, { id: "default", signIn: false });
+  // The chosen one is asked first, and a check that fails does not stop the others.
+  const chosen = await run([["default", "Codex", true], ["nv1", "Work", true]], "nv1");
+  assert.deepEqual([chosen.found, chosen.asked], [{ id: "nv1", signIn: false }, ["nv1"]]);
+  assert.deepEqual((await run([["acc2", "Codex 2", "broken"], ["nv1", "Work", true]])).found, { id: "nv1", signIn: false });
+  // A profile of another program is never signed in, an own empty one is not left behind.
+  assert.deepEqual((await run([["default", "Codex", false]])).found, { id: "nv9", signIn: true });
+  const empty = await run([["default", "Codex", false], ["nv1", "ChatGPT", false]]);
+  assert.deepEqual([empty.found, empty.made], [{ id: "nv1", signIn: true }, []]);
+  const second = await run([["default", "Codex", true], ["nv1", "ChatGPT", true]], "", true);
+  assert.deepEqual([second.found, second.made], [{ id: "nv9", signIn: true }, ["ChatGPT 2"]]);
+  await assert.rejects(run([["default", "Codex", "cli"]]), e => e === "cli");
 });

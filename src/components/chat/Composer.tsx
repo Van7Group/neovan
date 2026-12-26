@@ -18,6 +18,7 @@ import { byProvider } from "../../app/providerList";
 import type { Provider } from "../../app/useProvider";
 
 import type { PermissionMode } from "../../app/access";
+import { priceHint, priceLabel } from "../../app/prices";
 import { codexAccessHelp, codexAccessNames } from "../../app/codex";
 
 const RECENT_KEY = "neovan.recentModels";
@@ -578,11 +579,11 @@ export default function Composer({
                     aria-label={known.length && !n ? t("recentModels") : undefined}>
                   {!!known.length && !n && <div className="model-recent">{t("recentModels")}</div>}
                   {group.map(m => (
-                    <button key={m.value} type="button" disabled={!m.ready} title={m.id} onClick={() => {
+                    <button key={m.value} type="button" disabled={!m.ready} title={[m.id, priceHint(m.price, t)].filter(Boolean).join("\n")} onClick={() => {
                       chooseModel(m.value); taRef.current?.focus();
                     }}>
                       <span>{m.name}</span>
-                      <small>{m.free === undefined ? sourceName(m) : t(m.free ? "freeTag" : "paidTag")}{!m.ready && ", " + unavailable(m.pause)}</small>
+                      <small>{m.price ? priceLabel(m.price, t) : sourceName(m)}{!m.ready && ", " + unavailable(m.pause)}</small>
                       {m.value === current && <Check size={14} />}
                     </button>
                   ))}

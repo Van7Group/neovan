@@ -1,6 +1,7 @@
 import { useRef, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useRatings } from "./useRatings";
-import { defaultLocalModel, freeModel } from "./providerList";
+import { defaultLocalModel } from "./providerList";
+import { priced, type Prices } from "./prices";
 import { limitedUntil, retryDelay, type Limits } from "./fallback";
 import { spareModels, teamModels, type TeamChoice } from "./ratings";
 import { invoke } from "@tauri-apps/api/core";
@@ -30,6 +31,8 @@ function loadLocalLimits(): Limits {
   } catch { /* start with no remembered pauses */ }
   return limits;
 }
+
+export interface OwnServer { name: string; base: string; models: number }
 
 export function useProvider(working: boolean) {
   const [store] = useState(() => new ProviderStore());
@@ -134,13 +137,17 @@ export function useProvider(working: boolean) {
     setStage("enginePrepare");
     setFailed(undefined);
     try {
-      const list = (await localCatalog(target, setStage)).map(m => ({ ...m, free: freeModel(m.id) }));
+      const [found, prices] = await Promise.all([localCatalog(target, setStage),
+        invoke<Prices>("model_prices", { refresh: false }).catch((): Prices => ({}))]);
+      const list = priced(found, prices ?? {});
       if (!list.length) throw Error("empty");
       misses.current = 0;
       setProfile(target);
       try { localStorage.setItem("neovan.lastProfile", String(target)); localStorage.setItem("neovan.acpConnected","1"); } catch { /* in memory */ }
       setProfiles(prev => prev.includes(target) ? prev : [...prev, target]);
       setLocalModels(list);
+      // The saved prices are enough to start. Newer ones only change the labels.
+      void invoke<Prices>("model_prices", { refresh: true }).then(now => { if (now) setLocalModels(old => priced(old, now)); }).catch(() => { /* labels stay */ });
       const saved = choices.current.get(target) ?? localStorage.getItem("neovan.acpModel." + target);
       setLocalChoice(defaultLocalModel(list, saved));
     } catch (error) {
@@ -156,8 +163,29 @@ export function useProvider(working: boolean) {
     try { setProviderIds(await invoke<string[]>("provider_key", { id, key })); }
     catch (error) { return String(error); }
     await refreshProviderCounts();
+    if (key === null) await refreshServers();
     await toggleLocal(profile, false, true);
   };
+  const [servers, setServers] = useState<Record<string, OwnServer>>({});
+  const refreshServers = async () => {
+    if (!isTauri()) return;
+    try { setServers(await invoke<Record<string, OwnServer>>("servers") ?? {}); } catch { /* names are decoration */ }
+  };
+  useEffect(() => { void refreshServers(); }, []);
+  // The number of models found, or a word for what went wrong.
+  const useServer = async (command: "server_add" | "server_refresh", args: Record<string, string | undefined>): Promise<number | string> => {
+    if (working || checkingLocal || connecting.current) return "busy";
+    let count: number;
+    try {
+      count = await invoke<number>(command, args);
+      setProviderIds(await invoke<string[]>("provider_ids"));
+    } catch (error) { return String(error); }
+    await Promise.all([refreshProviderCounts(), refreshServers()]);
+    await toggleLocal(profile, false, true);
+    return count;
+  };
+  const addServer = (address: string, key?: string, model?: string) => useServer("server_add", { address, key, model });
+  const refreshServer = (id: string) => useServer("server_refresh", { id });
   useEffect(() => {
     if (!isTauri()) return;
     let active = true;
@@ -244,7 +272,7 @@ export function useProvider(working: boolean) {
     }
     store.remove(id);
   };
-  return { spare, limitsOf, providerIds, providerCounts, setProviderKey, refreshProfiles, ratings, team, teamChoice, chooseTeam, store, saveFailed, connections, scoped, models, keyId, setKeyId, selected, usage, recordLocal, selectModel: local ? chooseLocal : selectModel, loading, remove,
+  return { spare, limitsOf, providerIds, providerCounts, setProviderKey, servers, addServer, refreshServer, refreshProfiles, ratings, team, teamChoice, chooseTeam, store, saveFailed, connections, scoped, models, keyId, setKeyId, selected, usage, recordLocal, selectModel: local ? chooseLocal : selectModel, loading, remove,
     local, profile, profiles, working, toggleLocal, checkingLocal, engineStage, localFailed };
 }
 

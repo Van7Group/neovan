@@ -48,7 +48,7 @@ fn valid_id(id: &str) -> bool {
         && !id.starts_with("opencode")
 }
 
-fn valid_key(key: &str) -> bool {
+pub fn valid_key(key: &str) -> bool {
     (1..=1000).contains(&key.len()) && key.chars().all(|c: char| c.is_ascii_graphic())
 }
 
@@ -105,6 +105,34 @@ fn save_index(file: &Path, ids: &BTreeMap<String, usize>) -> Result<(), String> 
     Ok(())
 }
 
+pub fn connected(app: &tauri::AppHandle) -> BTreeSet<String> {
+    index(app).and_then(|file| load_index(&file)).unwrap_or_default().into_keys().collect()
+}
+
+pub fn first_key(app: &tauri::AppHandle, id: &str) -> Option<String> {
+    let count = index(app).and_then(|file| load_index(&file)).ok()?.get(id).copied()?;
+    secrets(id, count).into_iter().next()
+}
+
+// Appends the key to those of the provider. A known one is not stored twice.
+fn append(ids: &mut BTreeMap<String, usize>, id: &str, key: &str) -> Result<(), String> {
+    let count = ids.get(id).copied().unwrap_or(0);
+    if !secrets(id, count).iter().any(|k| k == key) {
+        slot_entry(id, count)?.set_password(key).map_err(|_| "storage".to_string())?;
+        ids.insert(id.to_owned(), count + 1);
+    }
+    Ok(())
+}
+
+pub fn store(app: &tauri::AppHandle, id: &str, key: &str) -> Result<(), String> {
+    if !valid_id(id) { return Err("provider".to_string()); }
+    let file = index(app)?;
+    let _lock = STORAGE.lock().map_err(|_| "storage".to_string())?;
+    let mut ids = load_index(&file)?;
+    append(&mut ids, id, key)?;
+    save_index(&file, &ids)
+}
+
 #[tauri::command]
 pub async fn provider_ids(app: tauri::AppHandle) -> Result<BTreeSet<String>, String> {
     Ok(load_index(&index(&app)?)?.into_keys().collect())
@@ -130,13 +158,7 @@ pub async fn provider_key(
         let _lock = STORAGE.lock().map_err(|_| "storage".to_string())?;
         let mut ids = load_index(&file)?;
         match &key {
-            Some(key) => {
-                let count = ids.get(&id).copied().unwrap_or(0);
-                if !secrets(&id, count).contains(key) {
-                    slot_entry(&id, count)?.set_password(key).map_err(|_| "storage".to_string())?;
-                    ids.insert(id.clone(), count + 1);
-                }
-            }
+            Some(key) => append(&mut ids, &id, key)?,
             None => {
                 let count = ids.get(&id).copied().unwrap_or(0);
                 for slot in 0..count {
@@ -152,6 +174,7 @@ pub async fn provider_key(
         save_index(&file, &ids)?;
         ids
     };
+    if key.is_none() { crate::servers::forget(&app, &id)?; }
     engines.stop();
     Ok(ids.into_keys().collect())
 }

@@ -104,6 +104,20 @@
 .prov-title { font-size:14px; font-weight:600; margin:24px 0 6px }
 .prov-title + .set-group { margin-top:10px }
 .prov-row { flex-wrap:wrap }
+/* White in every theme: many logos are black. */
+.prov-logo { flex:none; display:grid; place-items:center; width:34px; height:34px; border-radius:8px; background:#fff; color:#111; font-weight:600; box-shadow:0 0 0 1px var(--border) }
+.prov-form.server-form { display:grid; gap:12px; padding-top:8px }
+.server-form label { display:grid; gap:6px; font-size:13px }
+.server-form small { color:var(--dim) }
+.server-form .key-input { width:100%; box-sizing:border-box; min-height:33px }
+.server-form .set-btn { justify-self:start }
+.provider-search + .set-group { margin-top:12px }
+.codex-login { flex-wrap:wrap }
+.codex-login > span { flex:1 0 100% }
+.codex-login a.set-btn { text-decoration:none }
+.set-group > .codex-more { display:block } .codex-more > summary { cursor:pointer; font-size:13.5px } .set-group .codex-more .set-row { padding-inline:0 }
+.model-price { white-space:nowrap }
+.prov-logo img { width:24px; height:24px; object-fit:contain }
 /* Hundreds of rows: only those in view are drawn. */
 .prov-all .prov-row { content-visibility:auto; contain-intrinsic-size:auto 58px }
 .provider-search .pv-search:only-child { border-bottom: 0 }

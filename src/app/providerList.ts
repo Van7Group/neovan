@@ -46,8 +46,12 @@ export function byProvider<M extends { id: string; value: string; provider: stri
   return [...groups.values()];
 }
 
-// Everything the settings do not already show above the full list.
-export const otherProviders = (shown: string[]) => PROVIDER_LIST.filter(p => !shown.includes(p.id))
-  .sort((a, b) => a.name.localeCompare(b.name));
+// One list without the connected ones. Those with something free come first, the rest by name.
+export function restProviders(connected: string[]): ProviderInfo[] {
+  const offers = new Set(FREE_PROVIDERS.map(p => p.id));
+  return [...FREE_PROVIDERS.map(p => providerInfo(p.id)),
+    ...PROVIDER_LIST.filter(p => !offers.has(p.id)).sort((a, b) => a.name.localeCompare(b.name))]
+    .filter(p => !connected.includes(p.id));
+}
 
 export { FREE_PROVIDERS };
