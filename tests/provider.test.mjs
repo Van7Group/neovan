@@ -150,6 +150,21 @@ test("429 on one key rotates the same turn to the next key", async () => {
   assert.deepEqual(chatModels(rows(),Date.now()).map(m=>m.ready),[6,7]);
 });
 
+test("a key removed while another one is tried is not used any more", async () => {
+  const seen = [];
+  globalThis.fetch = async (url, init) => {
+    if (url === CATALOG) return Response.json(catalog);
+    seen.push(init.headers.Authorization);
+    if (seen.length > 1) return reply();
+    store.remove(rows()[1].record.id);
+    return Response.json({error:{code:"RateLimit.FreeUsageLimitError"}},{status:429});
+  };
+  for (let i=0;i<3;i++) store.add("fixture-" + i);
+  await wait();
+  assert.equal(await store.chat("s",rows()[0].models[0].value,"",[],()=>{}),"ok");
+  assert.deepEqual(seen,["Bearer fixture-0","Bearer fixture-2"]);
+});
+
 test("429 on every key ends with the earliest limit, one attempt per key", async () => {
   let posts = 0;
   globalThis.fetch = async url => {

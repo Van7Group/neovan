@@ -88,8 +88,8 @@ export function findObject<T>(text: string, fits: (value: any) => boolean): T {
     let next = from + 1;
     if (end >= 0) try {
       const value = JSON.parse(text.slice(from, end + 1));
-      if (fits(value)) found = value;
-      next = end + 1;
+      // The answer may also stand inside another object.
+      if (fits(value)) { found = value; next = end + 1; }
     } catch { /* words in braces, not the answer */ }
     from = text.indexOf("{", next);
   }

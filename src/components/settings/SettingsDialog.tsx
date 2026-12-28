@@ -85,13 +85,14 @@ function CodexCard({ codex, locked }: { codex: ReturnType<typeof useCodex>; lock
   const { t, lang } = useLang();
   const w = codexProfileWords(lang);
   const { refreshAccounts, loginState: login, account, profileProblem: problem } = codex;
-  const on = codex.engine === "codex";
+  // Known from an earlier check, so an account that is only waiting for its check is not asked to sign in.
+  const known = codex.models.length > 0;
   // The user may have signed in from Codex itself in the meantime. The list shows the address of each account.
-  useEffect(() => { if (on) void refreshAccounts(account?.signedIn === false); }, [on]);
+  useEffect(() => { if (known || codex.engine === "codex") void refreshAccounts(account?.signedIn === false); }, []);
   const signing = login?.status === "starting" || login?.status === "pending";
   const busy = locked || signing || codex.connecting;
   const checking = codex.connecting || codex.accountLoading;
-  const ready = on && !!account?.signedIn && !signing;
+  const ready = known && account?.signedIn !== false && !signing;
   return <>
     <h4 className="prov-title">Codex</h4>
     <div className="set-group codex-card">
@@ -101,12 +102,10 @@ function CodexCard({ codex, locked }: { codex: ReturnType<typeof useCodex>; lock
           {ready ? <div className="key-state ready" role="status">{t("codexReady")}</div>
             : <div className="desc" role="status">{t(checking && !signing ? "codexChecking" : "codexSub")}</div>}
         </div>
-        {on && !ready && !signing && <button type="button" className="set-btn primary" disabled={busy}
+        {!ready && !signing && <button type="button" className="set-btn primary" disabled={busy}
           onClick={() => void codex.connect()}>{t("codexSignIn")}</button>}
-        {on ? <button type="button" className="set-btn" disabled={busy} onClick={() => codex.setEngine("opencode")}>{t("codexOff")}</button>
-          : <button type="button" className="set-btn" disabled={busy} onClick={() => void codex.connect()}>{t("codexOn")}</button>}
       </div>
-      {on && login && login.status !== "completed" && <div className="set-row codex-login" role="status">
+      {login && login.status !== "completed" && <div className="set-row codex-login" role="status">
         {signing ? <>
           {login.userCode && login.verificationUrl ? <>
             <span>{t("codexStep")}</span>
@@ -118,23 +117,23 @@ function CodexCard({ codex, locked }: { codex: ReturnType<typeof useCodex>; lock
           <button type="button" className="set-btn" onClick={() => void codex.cancelLogin()}>{w.cancel}</button>
         </> : <span>{login.status === "cancelled" ? w.cancelled : w.failed}</span>}
       </div>}
-      {on && problem && <div className="set-row codex-login" role="alert">
+      {problem && <div className="set-row codex-login" role="alert">
         <span>{problem === "cli" ? t("codexMissing") : problem === "create" ? w.createFailed : problem === "account" ? w.accountFailed : w.loginFailed}</span>
         {problem === "cli" && <a className="set-btn" href="https://developers.openai.com/codex/cli" target="_blank" rel="noopener noreferrer">{t("codexInstall")}</a>}
       </div>}
-      {on && codex.profiles.length > 0 && <div className="set-row">
+      {ready && codex.profiles.length > 0 && <div className="set-row">
         <span className="info name">{codexLabels(lang)[1]}</span>
-        <select className="set-select" aria-label={codexLabels(lang)[1]} disabled={busy} value={codex.profile} onChange={e => codex.setProfile(e.target.value)}>
+        <select className="set-select" aria-label={codexLabels(lang)[1]} disabled={busy} value={codex.profile} onChange={e => { codex.setProfile(e.target.value); }}>
           {codex.profiles.map(p => <option key={p.id} value={p.id}>{codex.titles[p.id] ?? p.name}{codex.limits[p.id] > Date.now()
             ? " (" + w.reset + " " + new Date(codex.limits[p.id]).toLocaleString(lang) + ")" : ""}</option>)}
         </select>
         <button type="button" className="set-btn" disabled={busy} onClick={() => void codex.connect(true)}>{t("codexAnother")}</button>
       </div>}
-      {on && codex.profiles.length > 1 && <Row name={w.rotation} desc={w.rotationHelp}>
+      {ready && codex.profiles.length > 1 && <Row name={w.rotation} desc={w.rotationHelp}>
         <button type="button" className={`switch${codex.rotation ? " on" : ""}`} aria-label={w.rotation}
           aria-pressed={codex.rotation} disabled={busy} onClick={() => codex.setRotation(!codex.rotation)} />
       </Row>}
-      {on && (problem === "cli" || !!codex.cliPath) && <Row name={codexPathLabel(lang)}>
+      {(problem === "cli" || !!codex.cliPath) && <Row name={codexPathLabel(lang)}>
         <input className="key-input" aria-label={codexPathLabel(lang)} value={codex.cliPath}
           disabled={busy} placeholder={"C:\\...\\codex.exe"} onChange={e => codex.setCliPath(e.target.value)} />
       </Row>}
@@ -451,7 +450,7 @@ export default function SettingsDialog({
               {provider.saveFailed && <p role="alert" className="set-note">{t("storageFailed")}</p>}
               {page === "providers" && <KeysPage provider={provider} codex={isTauri() && <CodexCard codex={codex} locked={engineLocked} />} onLimits={() => leave(() => setPage("limits"))} />}
               {page === "limits" && <LimitsPage provider={provider}
-                codex={isTauri() && codex.profiles.length > 0 && (codex.engine === "codex" || Object.keys(codex.accounts).length > 0) && <CodexLimits codex={codex} />}
+                codex={isTauri() && codex.profiles.length > 0 && (codex.engine === "codex" || codex.models.length > 0 || Object.keys(codex.accounts).length > 0) && <CodexLimits codex={codex} />}
                 onAdd={() => leave(() => setPage("providers"))} />}
               {page === "models" && (
                 <ModelsPage provider={provider} variant={variant} onVariantChange={onVariantChange}

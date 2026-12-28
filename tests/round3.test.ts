@@ -77,7 +77,7 @@ const plan = async (texts: string[]) => {
 };
 test("a plan is found among other words, and an unreadable one is asked for again", async () => {
   const good = JSON.stringify({ jobs: [{ title: "A {x}", task: 'say "}"' }] });
-  for (const text of ["Here is the plan:\n" + good + "\nReady!", "```json\n" + good + "\n```", "<think>maybe {\"jobs\": later}</think>" + good, "I use {braces}. " + good]) {
+  for (const text of ["Here is the plan:\n" + good + "\nReady!", "```json\n" + good + "\n```", "<think>maybe {\"jobs\": later}</think>" + good, "I use {braces}. " + good, '{"plan":' + good + '}']) {
     assert.deepEqual(await plan([text]), { outcome: "ok", worked: ["A {x}"], asked: 1 }, text);
   }
   assert.deepEqual(await plan(["Sorry", good]), { outcome: "ok", worked: ["A {x}"], asked: 2 });

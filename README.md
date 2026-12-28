@@ -42,13 +42,15 @@ A list of free models with sources is kept by [Van7Labs](https://van7-moldova.co
 
 Prices of models come from the public models.dev catalog. Models without the **Free** or **Free limit** mark may cost money at the provider. NeoVan never picks them by itself.
 In the installed app, keys are kept in Windows Credential Manager. If you run the interface in a browser
-instead, keys stay in the data of that browser, which is less protected. Agents run through the bundled OpenCode engine.
+instead, keys stay in the data of that browser, which is less protected. Agents run through the bundled OpenCode engine
+or through Codex, if you sign in to it. Codex is installed separately and does not need OpenCode.
 
 ## Stay safe
 
 Commands run with your Windows account and can reach files outside the project. Use **Full Access** only
 in projects you trust, and keep them in Git or make a copy first. Files that usually hold secrets,
-such as `.env`, are asked about unless Full Access is on. Programs an agent leaves running, such as a dev server,
+such as `.env`, are asked about unless Full Access is on. Codex follows its own rules: it can read any file of the project,
+these included, without asking. Programs an agent leaves running, such as a dev server,
 are closed when its engine stops.
 
 ## Development

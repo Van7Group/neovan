@@ -11,12 +11,13 @@ import { joinChanges, shownEdit, type CodexEdit } from "./codexEdits";
 import { signedIn } from "./codexTeam";
 import { findAccount } from "./codexConnect";
 import { profileTitles, savedEmails } from "./codexAccounts";
+import { pickModel, readModels, savedModels, type CodexModel } from "./codexModels";
 import type { Step, StepKind } from "./localOpenCode";
 import type { ModelPause } from "./keys";
 
 export type CodexProfile = { id: string; name: string };
 export type CodexWindow = { usedPercent: number; windowDurationMins?: number | null; resetsAt?: number | null };
-export type CodexAccount = { signedIn: boolean; ordinaryUsageAllowed: boolean | null; primary: CodexWindow | null; secondary: CodexWindow | null; email?: string | null; plan?: string | null };
+export type CodexAccount = { signedIn: boolean; ordinaryUsageAllowed: boolean | null; primary: CodexWindow | null; secondary: CodexWindow | null; email?: string | null; plan?: string | null; models?: unknown };
 export type CodexLogin = { profile: string; status: "starting" | "pending" | "completed" | "failed" | "cancelled"; verificationUrl?: string; userCode?: string };
 type LoginEvent = { profile: string; status: "completed" | "failed" | "cancelled" };
 type CodexEvent =
@@ -77,7 +78,7 @@ const problems = {
     context: "The conversation is too long for the model. Start a new chat.",
     busy: "The Codex server is overloaded. Try again in a few minutes.",
     network: "The connection to the Codex server was lost. Check the internet and try again.",
-    model: "The model chosen in the Codex settings is not available to this account.",
+    model: "This Codex model is not available to the account. Choose another one.",
     policy: "Codex refused this request because of its rules.",
     sandbox: "The Codex sandbox failed, so commands and edits do not work. Check the Codex settings.",
     turn: "Codex could not finish the reply. Check the project files before trying again.",
@@ -100,7 +101,7 @@ const problems = {
     context: "Разговор слишком длинный для модели. Начните новый чат.",
     busy: "Сервер Codex перегружен. Попробуйте через несколько минут.",
     network: "Связь с сервером Codex прервалась. Проверьте интернет и попробуйте ещё раз.",
-    model: "Модель из настроек Codex недоступна этому аккаунту.",
+    model: "Эта модель Codex недоступна аккаунту. Выберите другую.",
     policy: "Codex отказался выполнять этот запрос по своим правилам.",
     sandbox: "Песочница Codex не сработала, поэтому команды и правки не работают. Проверьте настройки Codex.",
     turn: "Codex не смог закончить ответ. Проверьте файлы проекта, прежде чем повторять.",
@@ -123,7 +124,7 @@ const problems = {
     context: "Розмова задовга для моделі. Почніть новий чат.",
     busy: "Сервер Codex перевантажений. Спробуйте за кілька хвилин.",
     network: "Зв’язок із сервером Codex перервався. Перевірте інтернет і спробуйте ще раз.",
-    model: "Модель із налаштувань Codex недоступна цьому обліковому запису.",
+    model: "Ця модель Codex недоступна обліковому запису. Виберіть іншу.",
     policy: "Codex відмовився виконувати цей запит за своїми правилами.",
     sandbox: "Пісочниця Codex не спрацювала, тому команди й зміни не працюють. Перевірте налаштування Codex.",
     turn: "Codex не зміг закінчити відповідь. Перевірте файли проєкту, перш ніж повторювати.",
@@ -146,7 +147,7 @@ const problems = {
     context: "Conversația este prea lungă pentru model. Începe un chat nou.",
     busy: "Serverul Codex este supraîncărcat. Încearcă peste câteva minute.",
     network: "Conexiunea cu serverul Codex s-a întrerupt. Verifică internetul și încearcă din nou.",
-    model: "Modelul din setările Codex nu este disponibil pentru acest cont.",
+    model: "Acest model Codex nu este disponibil pentru cont. Alege altul.",
     policy: "Codex a refuzat această cerere din cauza regulilor sale.",
     sandbox: "Izolarea Codex nu a funcționat, așa că editările și comenzile nu merg. Verifică setările Codex.",
     turn: "Codex nu a putut termina răspunsul. Verifică fișierele proiectului înainte de a repeta.",
@@ -182,10 +183,18 @@ export function useCodex() {
   const [account, setAccount] = useState<CodexAccount>();
   const [accounts, setAccounts] = useState<Record<string, CodexAccount>>({});
   const [emails, setEmails] = useState(() => savedEmails(localStorage.getItem("neovan.codexEmails")));
+  // Kept on this computer, so the models are in the menu before the first check is over.
+  const [catalog, setCatalog] = useState(() => savedModels(localStorage.getItem("neovan.codexModels")));
+  const [modelId, setModelId] = useState(() => localStorage.getItem("neovan.codexModel") ?? "");
+  const [effort, setEffort] = useState(() => localStorage.getItem("neovan.codexEffort") ?? "");
+  const models: CodexModel[] = catalog[profile] ?? [];
+  const model = pickModel(models, modelId);
   const titles = useMemo(() => profileTitles(profiles, emails), [profiles, emails]);
   const [accountLoading, setAccountLoading] = useState(false);
   const [loginState, setLoginState] = useState<CodexLogin>();
   const [profileProblem, setProfileProblem] = useState<"create" | "account" | "login" | "cli" | undefined>();
+  // The sign-in that was started to answer with Codex, not only to add an account.
+  const wanted = useRef("");
   const profileNow = useRef(profile);
   profileNow.current = profile;
   const accountRequest = useRef(0);
@@ -206,6 +215,12 @@ export function useCodex() {
   useEffect(refreshProfiles, [refreshProfiles]);
   const take = useCallback((id: string, value: CodexAccount) => {
     setAccounts(old => ({ ...old, [id]: value }));
+    const list = readModels(value.models);
+    if (list.length || !value.signedIn) setCatalog(old => {
+      const next = { ...old };
+      if (value.signedIn) next[id] = list; else delete next[id];
+      return next;
+    });
     setEmails(old => {
       const next = { ...old };
       if (value.email) next[id] = value.email; else delete next[id];
@@ -264,7 +279,8 @@ export function useCodex() {
     setAccount(undefined);
     if (engine !== "codex" || !profile) return;
     const timer = window.setTimeout(() => { void refreshAccount(profile); }, 600);
-    return () => { window.clearTimeout(timer); ++accountRequest.current; };
+    // The answer that is still on its way is not waited for any more.
+    return () => { window.clearTimeout(timer); ++accountRequest.current; setAccountLoading(false); };
   }, [engine, profile, refreshAccount]);
   useEffect(() => {
     if (!isTauri()) return;
@@ -273,10 +289,16 @@ export function useCodex() {
       if (!active) return;
       setLoginState(old => old?.profile === payload.profile ? { profile: payload.profile, status: payload.status } : old);
       ready.forget(payload.profile);
-      if (payload.status === "completed" && payload.profile === profileNow.current) void refreshAccount(payload.profile);
+      const chosen = wanted.current === payload.profile;
+      if (chosen) wanted.current = "";
+      if (payload.status === "completed") {
+        if (chosen) { setProfile(payload.profile); setEngine("codex"); }
+        if (chosen || payload.profile === profileNow.current) void refreshAccount(payload.profile);
+        else void refreshAccounts(true);
+      }
     });
     return () => { active = false; void subscription.then(unlisten => unlisten()).catch(() => {}); };
-  }, [refreshAccount, ready]);
+  }, [refreshAccount, refreshAccounts, ready]);
   // A turn found out that the sign-in is gone.
   const signedOut = useCallback((id: string) => {
     ready.forget(id);
@@ -289,7 +311,6 @@ export function useCodex() {
     try {
       const created = await invoke<CodexProfile>("codex_profile_create", { name: clean });
       setProfiles(old => [...old.filter(p => p.id !== created.id), created]);
-      setProfile(created.id);
       return created;
     } catch { setProfileProblem("create"); return undefined; }
   };
@@ -314,11 +335,14 @@ export function useCodex() {
       setProfileProblem(String(error) === "cli" ? "cli" : "login");
     }
   };
+  // Starts the program before the first message, so the answer does not wait for it.
+  const warm = useCallback((root: string, mode: string) => {
+    if (isTauri() && profile) void invoke("codex_warm", { profile, root, mode, cliPath: cliPath.trim() || undefined }).catch(() => {});
+  }, [profile, cliPath]);
   const [connecting, setConnecting] = useState(false);
   const connect = async (another = false) => {
     if (connecting || !isTauri()) return;
     setConnecting(true);
-    setEngine("codex");
     setProfileProblem(undefined);
     setLoginState(undefined);
     try {
@@ -328,9 +352,10 @@ export function useCodex() {
         create: createProfile,
       }, profileNow.current, another);
       if (!found) return;
+      if (found.signIn) { wanted.current = another ? "" : found.id; await startLogin(found.id); return; }
       setProfile(found.id);
-      if (found.signIn) await startLogin(found.id);
-      else if (found.id === profileNow.current) void refreshAccount(found.id);
+      setEngine("codex");
+      if (found.id === profileNow.current) void refreshAccount(found.id);
     } catch (error) { setProfileProblem(String(error) === "cli" ? "cli" : "account"); }
     finally { setConnecting(false); }
   };
@@ -338,16 +363,19 @@ export function useCodex() {
     if (!target) return;
     cancelled.current.add(target);
     try { await invoke("codex_login_cancel", { profile: target }); } catch { /* already stopped */ }
-    setLoginState({ profile: target, status: "cancelled" });
+    // A new sign-in may have started in the meantime.
+    if (!cancelled.current.has(target)) return;
+    setLoginState(old => old?.profile === target && old.status !== "completed" ? { profile: target, status: "cancelled" } : old);
   };
   useEffect(() => {
     try {
       localStorage.setItem("neovan.engine", engine); localStorage.setItem("neovan.codexProfile", profile); localStorage.setItem("neovan.codexPath", cliPath);
       localStorage.setItem("neovan.codexRotation", rotation ? "1" : "0"); localStorage.setItem("neovan.codexLimits", JSON.stringify(limits));
-      localStorage.setItem("neovan.codexEmails", JSON.stringify(emails));
+      localStorage.setItem("neovan.codexEmails", JSON.stringify(emails)); localStorage.setItem("neovan.codexModels", JSON.stringify(catalog));
+      localStorage.setItem("neovan.codexModel", modelId); localStorage.setItem("neovan.codexEffort", effort);
     } catch { /* preferences are optional */ }
-  }, [engine, profile, cliPath, rotation, limits, emails]);
-  return { engine, setEngine, profile, setProfile, profiles, cliPath, setCliPath, refreshProfiles,
+  }, [engine, profile, cliPath, rotation, limits, emails, catalog, modelId, effort]);
+  return { engine, setEngine, warm, models, model, setModelId, effort, setEffort, modelsOf: (id: string) => catalog[id] ?? [], profile, setProfile, profiles, cliPath, setCliPath, refreshProfiles,
     rotation, setRotation, limits, limitsOf, recordLimit, ready, signedOut, account, accounts, titles, checking, refreshAccounts, accountLoading, refreshAccount, createProfile, connect, connecting, startLogin, cancelLogin, loginState, profileProblem };
 }
 
@@ -367,6 +395,7 @@ const PASSING = ["rateLimitExceeded", "usageLimitExceeded"];
 
 export async function codexChat(o: {
   sid: string; root: string; profile: string; name?: string; cliPath: string; prompt: string; freshPrompt: string; fresh: boolean; mode: PermissionMode | "inspect"; images?: string[];
+  model?: string; effort?: string;
   scope?: string; persist?: boolean;
   runs: Map<string, string>; stopped: () => boolean; display: (text: string) => void;
   approve: (action: Approval) => Promise<boolean>;
@@ -395,8 +424,11 @@ export async function codexChat(o: {
   try { if (persist) { previous = o.fresh ? undefined : localStorage.getItem(key) ?? undefined; localStorage.removeItem(key); } } catch { /* continue without persistence */ }
   let ended = () => {};
   const end = new Promise<void>(resolve => { ended = resolve; });
+  // The turn is over for the chat. What still comes may not change the reply any more.
+  let closed = false;
   const channel = new Channel<CodexEvent>();
   channel.onmessage = event => {
+    if (closed) return;
     if (event.type === "end") ended();
     else if (event.type === "thread") threadId = event.threadId;
     else if (event.type === "access") o.problem?.("access");
@@ -430,16 +462,17 @@ export async function codexChat(o: {
       const action: Approval = { kind: event.kind, label: shown.map(c => c.path).join(", ") || event.description,
         text: event.description, native: true, ...(shown.length && { changes: joinChanges([], shown) }) };
       void (o.stopped() || o.mode === "inspect" ? Promise.resolve(false) : o.approve(action)).then(allow =>
-        invoke("codex_respond", { id: event.id, allow: allow && !o.stopped() })
+        invoke("codex_respond", { id: event.id, allow: allow && !closed && !o.stopped() })
       ).catch(() => {});
     }
   };
   o.runs.set(runKey, runId);
   try {
-    await invoke("codex_answer", { request: { runId, profile: o.profile, root: o.root, threadId: previous, prompt: previous ? o.prompt : o.freshPrompt, freshPrompt: o.freshPrompt, mode: o.mode, images: o.images, cliPath: o.cliPath.trim() || undefined }, onEvent: channel })
+    await invoke("codex_answer", { request: { runId, profile: o.profile, root: o.root, threadId: previous, prompt: previous ? o.prompt : o.freshPrompt, freshPrompt: o.freshPrompt, mode: o.mode, model: o.model, effort: o.effort, images: o.images, cliPath: o.cliPath.trim() || undefined }, onEvent: channel })
       .catch(() => { failed ??= limit ? undefined : "turn"; });
     // Large events can come after the answer of the command itself.
     await Promise.race([end, new Promise(resolve => setTimeout(resolve, 5000))]);
+    closed = true;
     if (step) o.step?.(undefined);
     if (edits.length) await o.made?.(edits);
     if (o.stopped()) return "cancelled";
@@ -451,7 +484,7 @@ export async function codexChat(o: {
     }
     if (persist && threadId) { try { localStorage.setItem(key, threadId); } catch { /* continue without persistence */ } }
     return text() ? "ok" : "emptyReply";
-  } finally { if (o.runs.get(runKey) === runId) o.runs.delete(runKey); }
+  } finally { closed = true; if (o.runs.get(runKey) === runId) o.runs.delete(runKey); }
 }
 
 export function stopCodex(runs: Map<string, string>, sid: string) {

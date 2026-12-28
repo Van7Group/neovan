@@ -40,6 +40,7 @@ import { loadSkills, merged, personalCommands, type PersonalSkill } from "./skil
 import { afterRun, damagedTasks, due, edited, oldChats, readTasks, taskAccess, type Task, TASKS_KEY } from "./schedule";
 import { branchAt, damaged, onlyChats, raiseQueued, readyQueues, removeProject, recordRun, removeQueued, restoreWorkspace, saveWorkspace, chatSearchText, SESSION_KEY, type TeamRun } from "./sessions";
 import { useProvider } from "./useProvider";
+import { turnModel } from "./codexModels";
 import { codexAccessHelp, codexChat, codexFullTitle, codexLabels, codexProblem, forgetCodexThread, stopCodex, useCodex } from "./codex";
 import { applyProposals, codexOrder, runCodexTeam, type Proposal } from "./codexTeam";
 import { joinChanges, snapshots, type CodexEdit } from "./codexEdits";
@@ -479,6 +480,14 @@ function Shell() {
         permission: mode === "prompt" ? undefined : {scope: JSON.stringify([p.root, useCodexEngine ? "codex" : provider.local]), mode} })
     }));
   };
+  // Codex takes seconds to start, so it starts while the user is still writing.
+  const { warm } = codex;
+  const warmRoot = place(root) || (root && !granted.includes(root)) ? undefined : root ?? "";
+  useEffect(() => {
+    if (!useCodexEngine || !readyEngine || warmRoot === undefined) return;
+    const timer = window.setTimeout(() => warm(warmRoot, warmRoot ? access : "inspect"), 400);
+    return () => window.clearTimeout(timer);
+  }, [useCodexEngine, readyEngine, warmRoot, access, warm]);
   // Full access on a server reaches everything there, so it is confirmed for every chat.
   const [fullFor, setFullFor] = useState("");
   const fullDialog = useRef<HTMLDialogElement>(null);
@@ -505,7 +514,7 @@ function Shell() {
   const newest = workingSessions.includes(activeSessionId) ? blocks[blocks.length - 1] : undefined;
   const answering = newest?.type === "assistant" && newest.by && newest.swap ? { name: newest.by, why: newest.swap } : undefined;
   const limitHost = place(root)?.host;
-  const limitUntil = provider.local && provider.selected ? modelBack(provider.limitsOf(), provider.selected.id,
+  const limitUntil = useCodexEngine ? codex.limits[codex.profile] > Date.now() ? codex.limits[codex.profile] : undefined : provider.local && provider.selected ? modelBack(provider.limitsOf(), provider.selected.id,
     limitHost ? [hostProfile(limitHost)] : rotationOrder(provider.profile, provider.profiles)) : undefined;
 
   const runLabels = useRunLabels();
@@ -540,7 +549,7 @@ function Shell() {
   const meters = {
     provider, userTokens: counts.userTokens, tokens: counts.tokens,
     messages: (agentBlocks ?? blocks).length,
-    modelName: viewed ? viewed.model ?? t("agentsLabel") : useCodexEngine ? "Codex" : provider.selected?.name,
+    modelName: viewed ? viewed.model ?? t("agentsLabel") : useCodexEngine ? codex.model?.name ?? "Codex" : provider.selected?.name,
     onLimits: () => setSettingsPage("limits"),
   };
   const setLastAssistantText = (sid: string, value: string) => {
@@ -630,9 +639,9 @@ function Shell() {
       if (text) setSuggestions(prev => ({ ...prev, [sid]: text }));
     };
     if (useCodexEngine) {
-      if (!root || (codex.limitsOf().get(codex.profile) ?? 0) > Date.now()) return;
-      void codexChat({ sid: target, root, profile: codex.profile, cliPath: codex.cliPath, scope: "hint", persist: false,
-        mode: "inspect", runs: codexRuns.current, stopped, display, approve: async () => false,
+      if ((codex.limitsOf().get(codex.profile) ?? 0) > Date.now()) return;
+      void codexChat({ sid: target, root: root ?? "", profile: codex.profile, cliPath: codex.cliPath, scope: "hint", persist: false,
+        ...turnModel(codex.models, codex.model?.id ?? "", "low"), mode: "inspect", runs: codexRuns.current, stopped, display, approve: async () => false,
         prompt: "", freshPrompt: ask.map(m => m.role + ": " + m.content).join("\n"), fresh: true }).then(finish).catch(() => {});
     } else if (provider.local) {
       // Dedicated hint pool (slot, not a worker): workers reject project-less
@@ -737,7 +746,8 @@ function Shell() {
     approval.dismiss(sid);
     stopCodex(codexRuns.current, sid);
     const slot = leadSlots.current.get(sid);
-    if (provider.local && !useCodexEngine) {
+    // The user may have chosen another engine since this reply began.
+    if (slot !== undefined || (provider.local && !useCodexEngine)) {
       if (slot !== undefined && teamSessions.current.has(sid)) stopTeam(slot); else stopLocal(undefined, slot);
     }
     provider.store.stopChat(sid);
@@ -763,7 +773,7 @@ function Shell() {
     if (restoring) return false;
     if (root && !connected) { void (place(root) ? reconnect(projectId, root) : pickFolder(projectId)); return false; }
     const host = place(root)?.host;
-    if (useCodexEngine && (!root || host)) { setFolderError(host ? codexLabels(lang)[4] : t("openFolder")); return false; }
+    if (useCodexEngine && host) { setFolderError(codexLabels(lang)[4]); return false; }
     if (useCodexEngine && images?.some(i => !/^image\/(png|jpeg|webp)$/.test(i.mediaType))) { setFolderError(codexProblem(lang, "photo")); return false; }
     if (host && provider.local && !useCodexEngine && !freeModel(provider.selected!.id)) { setFolderError(t("serverFreeOnly")); return false; }
     // No mode picker: the request itself decides plan-only, team, or plain chat.
@@ -888,7 +898,7 @@ function Shell() {
     if (resume) patchReply(sid, resume.at!, { journal: journalId, stale: false, failed: false, cut: false });
 
     let textSoFar = "";
-    const model = useCodexEngine ? { id: "codex", name: "Codex", value: "codex", provider: "openai", kind: "chat" } : reviewer ?? crew?.lead ?? provider.selected!;
+    const model = useCodexEngine ? { id: "codex", name: codex.model?.name ?? "Codex", value: "codex", provider: "openai", kind: "chat" } : reviewer ?? crew?.lead ?? provider.selected!;
     let mode: PermissionMode = access;
     const isStopped = () => stoppedSessions.current.has(sid);
     const held = () => !!root && !isStopped() && grantedNow.current.includes(root);
@@ -993,7 +1003,7 @@ function Shell() {
     const resets = new Map(Object.entries(codex.limits));
     const readFile = (path: string) => invoke<string | null>("project_action", { root, action: { tool: "read", path } });
     const codexCall = async (profile: string, options: Omit<Parameters<typeof codexChat>[0], "sid" | "root" | "profile" | "name" | "cliPath" | "runs" | "stopped" | "approve">) => {
-      const result = await codexChat({ sid, root: root!, profile, name: codexName(profile), cliPath: codex.cliPath, runs: codexRuns.current, stopped: isStopped,
+      const result = await codexChat({ sid, root: root ?? "", profile, ...turnModel(codex.modelsOf(profile), codex.model?.id ?? "", codex.effort), name: codexName(profile), cliPath: codex.cliPath, runs: codexRuns.current, stopped: isStopped,
         approve: action => held() ? asked("Codex", action, false) : Promise.resolve(false),
         problem: code => {
           if (code === "access") { setFolderError(codexProblem(lang, code)); return; }
@@ -1009,7 +1019,6 @@ function Shell() {
       return result;
     };
     const codexSingle = async (onText: (value: string) => void): Promise<Outcome> => {
-      if (!root) return "localError";
       const notes = await memory();
       const result = await withCandidates(codexProfiles.map(id => ({ key: id, label: id, value: id })), codexLimits, isStopped,
         async (profile, retry) => {
@@ -1020,7 +1029,7 @@ function Shell() {
           patchReply(sid, replyAt, { by: other ? names.model : undefined,
             swap: !other ? undefined : until > Date.now() ? t("swapLimit", { ...names, time: clock(until) }) : t("swapOther", names) });
           codexTrouble = "";
-          const result = await codexCall(profile, { mode: decided === "plan" ? "inspect" : mode, display: onText, step: onStep,
+          const result = await codexCall(profile, { mode: decided === "plan" || !root ? "inspect" : mode, display: onText, step: onStep,
             prompt: history[history.length - 1].content, freshPrompt: wholePrompt(history, notes) +
               (retry ? "\nAn earlier profile reached its limit. Check the current files before continuing." : ""),
             fresh: retry || !!resume || !!reviewer, images: images?.map(imageDataUrl),
@@ -1038,7 +1047,7 @@ function Shell() {
         : typeof result === "object" ? { ...result, name: codexName(result.name) } : result;
     };
     const request = (onText: (value: string) => void): Promise<Outcome> =>
-      useCodexEngine && root ? codexSingle(onText) :
+      useCodexEngine ? codexSingle(onText) :
       provider.local ? withCandidates(
         profileCandidates([model.id, ...spare], rotationOrder(profile, profiles)),
         provider.limitsOf(), isStopped,
@@ -1729,7 +1738,7 @@ function Shell() {
 
               <Activity mode={viewed ? "hidden" : "visible"}>
                 <MessageList key={activeSessionId} blocks={blocks}
-                  onResume={useCodexEngine || workingSessions.includes(activeSessionId) || !connected || !provider.team ? undefined : resumeRun}
+                  onResume={workingSessions.includes(activeSessionId) || !connected || !(useCodexEngine ? readyEngine : provider.team) ? undefined : resumeRun}
                   runs={chatRuns} onOpenAgent={openAgent} onQuote={addQuote}
                   working={workingSessions.includes(activeSessionId)}
                   step={steps[activeSessionId]}
@@ -1738,9 +1747,9 @@ function Shell() {
                   onNotes={connected ? () => { send(t("notesRequest")); } : undefined}
                   onCheckSetup={connected && activeProject && !activeProject.check ? () => setCheckFor(activeProject.id) : undefined}
                   onReview={connected ? reviewReply : undefined} reviewer={reviewer?.name}
-                  onFix={connected && !useCodexEngine ? fixFound : undefined}
+                  onFix={connected ? fixFound : undefined}
                   onRetry={readyEngine ? retryReply : undefined}
-                  onConnect={readyEngine || connectionStage ? undefined : () => setSettingsPage(useCodexEngine ? "general" : "providers")}
+                  onConnect={readyEngine || connectionStage ? undefined : () => setSettingsPage("providers")}
                   undoBusy={!!activeProject?.sessions.some(s => workingSessions.includes(s.id))}
                   startedAt={starts[activeSessionId] ?? 0} autoScroll={autoScroll} />
               </Activity>
@@ -1754,7 +1763,9 @@ function Shell() {
               </div></div> : null}
               <Activity mode={viewed ? "hidden" : "visible"}>
                 <Composer
-                  codex={useCodexEngine ? { signedOut: codexSignedOut, name: codex.titles[codex.profile], open: () => setSettingsPage("providers") } : undefined}
+                  codex={isTauri() ? { on: useCodexEngine, signedOut: codexSignedOut, name: codex.titles[codex.profile], open: () => setSettingsPage("providers"),
+                    models: codex.models, model: codex.model, effort: codex.effort, onEffort: codex.setEffort,
+                    choose: id => { codex.setModelId(id); codex.setEngine("codex"); }, leave: () => codex.setEngine("opencode") } : undefined}
                   key={activeSessionId}
                   answering={answering} limitUntil={limitUntil}
                   history={counts.history}

@@ -279,3 +279,4 @@
 .away-hours { display:flex; flex-wrap:wrap; align-items:center; gap:8px; font-size:13px; }
 .away-hours .set-btn[aria-pressed="true"] { border-color:var(--warn); color:var(--warn); }
 @media (max-width: 820px) { .away-toggle[aria-pressed="false"] span { display:none; } }
+.md-image { display: inline-flex; align-items: center; gap: 6px; color: var(--dim); }

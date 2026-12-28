@@ -16,6 +16,7 @@
 .model-menu button:disabled { color: var(--faint); cursor: default; }
 .model-menu button.model-manage { color: var(--text); border-top: 1px solid var(--border2); }
 .pv-search { display: flex; align-items: center; gap: 8px; padding: 10px; color: var(--dim); border-bottom: 1px solid var(--border2); }
+.pv-search:focus-within { border-bottom-color: var(--primary); box-shadow: 0 1px 0 var(--primary); }
 .pv-search input { width: 100%; min-width: 0; font-size: 13px; background: transparent; border: 0; outline: none; color: var(--text); }
 .pv-line { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; font-size: 13px; }
 .pv-line strong, .pv-overview strong { font-weight: 600; font-size: 13px; }

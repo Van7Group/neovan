@@ -230,7 +230,10 @@ export class ProviderStore {
     try {
       for (const next of order) {
         if (signal.aborted) break;
-        const { record, models } = list.find(c => c.record.id === next)!;
+        // A key that was removed while an earlier one was tried is not used any more.
+        const live = this.find(next);
+        if (!live) continue;
+        const { record, models } = live;
         const m = models?.find(x => x.value === value);
         if (!m?.route) continue;
         const { id } = record;

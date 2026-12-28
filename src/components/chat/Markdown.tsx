@@ -1,5 +1,5 @@
 import { lazy, memo, Suspense, useMemo, useState } from "react";
-import { Check, ChevronRight, Copy, X } from "lucide-react";
+import { Check, ChevronRight, Copy, ImageOff, X } from "lucide-react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { useLang } from "../../app/i18n";
@@ -20,12 +20,18 @@ function Code({ text, language }: { text: string; language: string }) {
   </div>;
 }
 
+// Shown in place of a picture, which is never loaded from the network.
+function Picture({ alt }: { alt?: string }) {
+  const { t } = useLang();
+  return <span className="md-image"><ImageOff size={13} />{alt || t("pictureHidden")}</span>;
+}
+
 // Model output is untrusted. Raw HTML is not rendered, remote images are never requested
 // and links open outside the app window.
 const components: Components = {
   a: ({ href, children }) => /^https?:\/\//.test(href ?? "")
     ? <a href={href} title={href} target="_blank" rel="noreferrer">{children}</a> : <span>{children}</span>,
-  img: ({ alt }) => <span className="md-image">{alt}</span>,
+  img: ({ alt }) => <Picture alt={alt} />,
   table: ({ children }) => <div className="md-table"><table>{children}</table></div>,
   pre: ({ node }) => {
     const code = node?.children[0];

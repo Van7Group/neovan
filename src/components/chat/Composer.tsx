@@ -20,6 +20,7 @@ import type { Provider } from "../../app/useProvider";
 import type { PermissionMode } from "../../app/access";
 import { priceHint, priceLabel } from "../../app/prices";
 import { codexAccessHelp, codexAccessNames } from "../../app/codex";
+import type { CodexModel } from "../../app/codexModels";
 
 const RECENT_KEY = "neovan.recentModels";
 function readRecent(): string[] {
@@ -79,7 +80,9 @@ interface ComposerProps {
   away?: number;
   onAway?: () => void;
   provider: Provider;
-  codex?: { name?: string; signedOut: boolean; open: () => void };
+  // Codex and its models. `on` says that the chosen model is one of them.
+  codex?: { on: boolean; name?: string; signedOut: boolean; open: () => void; models: CodexModel[]; model?: CodexModel;
+    effort: string; onEffort: (effort: string) => void; choose: (id: string) => void; leave: () => void };
   busy: boolean;
   // This chat is generating: the send button becomes Stop for it, and a
   // submitted message is queued for when the current reply finishes.
@@ -116,7 +119,7 @@ export default function Composer({
   projectOpen, listFiles, onCommand, canUndo, custom, onCommands,
   access,
   onAccessChange, away, onAway,
-  provider, codex,
+  provider, codex: codexMenu,
   busy, working, answering, limitUntil, onStop, queued, onClearQueue, onRemoveQueued, onEditQueued, onRaiseQueued,
   openProviders,
   variant,
@@ -124,6 +127,7 @@ export default function Composer({
   onSend, chat, held, onReleaseQueue, onFiles, onPrepare,
 }: ComposerProps) {
   const { t, lang } = useLang();
+  const codex = codexMenu?.on ? codexMenu : undefined;
   const modes = {
     prompt: [codex ? codexAccessNames(lang)[0] : t("askFirst"), codex ? codexAccessHelp(lang)[0] : t("askDesc")],
     edits: [codex ? codexAccessNames(lang)[1] : t("autoEdit"), codex ? codexAccessHelp(lang)[1] : t("autoDesc")],
@@ -135,13 +139,21 @@ export default function Composer({
       time: new Date(pause.until).toLocaleString(lang),
     }) : t("unavailable");
   const { models, selected, connections, loading } = provider;
-  const variants = effortOptions(selected);
+  // The effort of a Codex model is kept in the words of Codex, and "" is what the model itself takes.
+  const codexEfforts = codex?.model?.efforts ?? [];
+  const word = (level: string) => ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"].includes(level)
+    ? t(effortName(level === "xhigh" ? "XHigh" : level[0].toUpperCase() + level.slice(1))) : t("effortAuto");
+  const variants = codex ? codexEfforts.length ? ["", ...codexEfforts] : [] : provider.local ? [] : effortOptions(selected);
+  const effort = codex ? codexEfforts.includes(codex.effort) ? codex.effort : "" : variant;
+  const variantName = (level: string) => codex ? word(level) : t(effortName(level));
   const hasSource = provider.local || connections.length > 0;
+  const engineStage = codex ? undefined : provider.engineStage;
   const [query, setQuery] = useState("");
-  const current = selected?.value;
+  const current = codex ? undefined : selected?.value;
   const [recent, setRecent] = useState(readRecent);
   const chooseModel = (value?: string) => {
     if (value) {
+      codexMenu?.leave();
       provider.selectModel(value);
       const next = [value, ...recent.filter(v => v !== value)].slice(0, 5);
       setRecent(next);
@@ -149,7 +161,7 @@ export default function Composer({
     }
     setMenu(null);
   };
-  const modelName = provider.engineStage ? t(provider.engineStage) : selected ? plainName(selected.name) + (provider.local ? "" : " (" + sourceName(selected) + ")") + (selected.ready ? "" : ", " + unavailable(selected.pause))
+  const modelName = codex ? codex.model?.name ?? "Codex" : provider.engineStage ? t(provider.engineStage) : selected ? plainName(selected.name) + (provider.local ? "" : " (" + sourceName(selected) + ")") + (selected.ready ? "" : ", " + unavailable(selected.pause))
     : t(!hasSource ? "missingKey" : models.length ? "chooseModel" : loading ? "checking" : "noModels");
   // Paid models of a connected provider are one click away, never mixed in by surprise.
   const paid = models.some(m => m.free === false);
@@ -159,6 +171,7 @@ export default function Composer({
     [m.id, m.name, sourceName(m)].join(" ").toLowerCase().includes(query.trim().toLowerCase())
   ));
   const matches = groups.flat();
+  const codexModels = (codexMenu?.models ?? []).filter(m => ["codex", m.id, m.name].join(" ").toLowerCase().includes(query.trim().toLowerCase()));
   // Known names on top while nothing is typed. With one or two models the list itself is short enough.
   const known = query.trim() || matches.length < 6 ? [] : recent.flatMap(value => matches.find(m => m.value === value) ?? []);
   const files = useSyncExternalStore(drafting.subscribe, () => drafting.of(chat));
@@ -295,7 +308,7 @@ export default function Composer({
     // ends; the model is only checked again at that point.
     if (!working && codex && (!codex.name || codex.signedOut)) { codex.open(); return; }
     if (!working && !codex && !selected?.ready) {
-      if (!hasSource || !models.length) openProviders();
+      if ((!hasSource || !models.length) && !codexMenu?.models.length) openProviders();
       else { setQuery(""); setMenu("model"); }
       return;
     }
@@ -493,17 +506,17 @@ export default function Composer({
             >
               <Plus size={17} />
             </button>
-            {codex ? <button type="button" className="connection-chip" onClick={codex.open}>Codex</button> : hasSource && <button type="button" className="connection-chip" onClick={openProviders} title={t("providers")}>
+            {codex ? <button type="button" className="connection-chip" onClick={codex.open} title={codex.name ?? t("providers")}>Codex</button> : hasSource && <button type="button" className="connection-chip" onClick={openProviders} title={t("providers")}>
               {provider.local ? provider.profile ? "ACP " + provider.profile : "ACP" : "API"}
             </button>}
-            {codex ? <PickButton model open={false} label={codex.name ?? "Codex"} onClick={codex.open} /> : <PickButton model popup="dialog" label={answering && !provider.engineStage ? answering.name : modelName} instead={!!answering && !provider.engineStage}
-              note={!answering && !provider.engineStage && selected?.ready && limitUntil ? t("limitShort", { time: new Date(limitUntil).toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit" }) }) : undefined}
-              title={answering?.why ?? (limitUntil && selected ? t("limitNext", { model: modelName }) : undefined)} open={menu === "model"} onClick={() => {
+            <PickButton model popup="dialog" label={answering && !engineStage ? answering.name : modelName} instead={!!answering && !engineStage}
+              note={!answering && !engineStage && (codex || selected?.ready) && limitUntil ? t("limitShort", { time: new Date(limitUntil).toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit" }) }) : undefined}
+              title={answering?.why ?? (limitUntil && (codex || selected) ? t("limitNext", { model: modelName }) : undefined)} open={menu === "model"} onClick={() => {
               setQuery("");
-              if (!hasSource) openProviders();
+              if (!hasSource && !codexMenu?.models.length) (codex?.open ?? openProviders)();
               else toggle("model");
-            }} />}
-            {!codex && !provider.local && variants.length > 1 && <PickButton label={t(effortName(variant))} open={menu === "variant"} onClick={() => toggle("variant")} />}
+            }} />
+            {variants.length > 1 && <PickButton title={t("variantLabel")} label={variantName(effort)} open={menu === "variant"} onClick={() => toggle("variant")} />}
             {onAway && !busy && <button type="button" className="pick-btn away-toggle" aria-pressed={!!away} title={t("awayHint")} onClick={onAway}>
               <MoonStar size={14} />
               <span>{t("away")}{away ? ", " + t("awayHours", { n: away }) : ""}</span>
@@ -565,6 +578,7 @@ export default function Composer({
                 if (!e.nativeEvent.isComposing && e.key === "Enter" && e.target instanceof HTMLInputElement) {
                   const first = query.trim() ? matches.find(m => m.ready && m.free !== false) : undefined;
                   if (first) chooseModel(first.value);
+                  else if (query.trim() && codexModels[0]) { codexMenu!.choose(codexModels[0].id); setMenu(null); }
                 }
               }}>
                 <label className="pv-search"><Search size={15} />
@@ -588,7 +602,16 @@ export default function Composer({
                     </button>
                   ))}
                   </div>)}
-                  {!matches.length && <div className="palette-empty">{t(loading ? "checking" : query ? "noMatches" : "noModels")}</div>}
+                  {!!codexModels.length && <div className="model-group" role="group" aria-label="Codex">
+                    {codexModels.map(m => <button key={m.id} type="button" title={[m.id, m.about].filter(Boolean).join("\n")} onClick={() => {
+                      codexMenu!.choose(m.id); setMenu(null); taRef.current?.focus();
+                    }}>
+                      <span>{m.name}</span>
+                      <small>Codex</small>
+                      {codex?.model?.id === m.id && <Check size={14} />}
+                    </button>)}
+                  </div>}
+                  {!matches.length && !codexModels.length && <div className="palette-empty">{t(loading ? "checking" : query ? "noMatches" : "noModels")}</div>}
                 </div>
                 <button type="button" className="model-manage" onClick={() => { setMenu(null); openProviders(); }}>
                   {t("providers")}
@@ -597,8 +620,8 @@ export default function Composer({
             )}
             {menu === "variant" && (
               <DropMenu aria-label={t("variantLabel")} onKeyDown={e => menuKeys(e)} ref={el => { el?.querySelector("button")?.focus(); }}
-                items={variants.map((v) => ({ label: t(effortName(v)), active: v === variant }))}
-                onPick={(label) => { onVariantChange(label); setMenu(null); }}
+                items={variants.map((v) => ({ label: variantName(v), value: v, active: v === effort }))}
+                onPick={(value) => { if (codex) codex.onEffort(value); else onVariantChange(value); setMenu(null); }}
               />
             )}
           </div>

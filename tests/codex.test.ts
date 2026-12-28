@@ -1,4 +1,5 @@
 import { percentLeft, periodName, planName, profileTitles, savedEmails } from "../src/app/codexAccounts.ts";
+import { readModels, savedModels, turnModel } from "../src/app/codexModels.ts";
 import { findAccount } from "../src/app/codexConnect.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -166,6 +167,7 @@ const out = await build({ entryPoints: ["src/app/codex.ts"], bundle: true, forma
       export const invoke = async (name, args) => {
         if (name !== "codex_answer") { n.replies.push(args); return; }
         n.sent.push(args.request);
+        globalThis.nativeCodexChannel?.(args.onEvent);
         const send = () => { for (const e of n.events) args.onEvent.onmessage(e); args.onEvent.onmessage({ type: "end" }); };
         if (n.late) setTimeout(send, 30); else send();
         if (n.fail) throw "x";
@@ -278,4 +280,39 @@ test("Codex accounts are shown by address, plan and the time of a limit", () => 
   assert.deepEqual([300, 1440, 10080, 43200].map(m => periodName(m, "ru")?.replace(/\s/g, " ")), ["5 часов", "1 день", "7 дней", "30 дней"]);
   assert.equal(periodName(null, "en"), undefined);
   assert.deepEqual([54, 100, 130, -1].map(percentLeft), [46, 0, 0, 100]);
+});
+
+test("the models of an account are offered as Codex lists them, and a turn asks only for what the account has", () => {
+  const luna = { id: "luna", name: "Luna", about: undefined, standard: false, effort: "medium", efforts: ["low", "xhigh"] };
+  const sol = { id: "sol", name: "sol", about: undefined, standard: true, effort: undefined, efforts: [] };
+  const list = readModels([{ id: "luna", name: "Luna", effort: "medium", efforts: ["xhigh", "low", "persistent"] }, { id: "sol", standard: true }, { name: "x" }, null]);
+  assert.deepEqual(list, [luna, sol]);
+  assert.deepEqual([readModels(null), savedModels("broken"), savedModels(null), savedModels('{"nv1":[],"x y":[{"id":"a"}]}')], [[], {}, {}, {}]);
+  assert.deepEqual(savedModels(JSON.stringify({ nv1: list })), { nv1: list });
+  assert.deepEqual(turnModel(list, "luna", "xhigh"), { model: "luna", effort: "xhigh" });
+  assert.deepEqual(turnModel(list, "luna", "max"), { model: "luna", effort: undefined });
+  assert.deepEqual(turnModel(list, "gone", "low"), { model: "sol", effort: undefined });
+  assert.deepEqual(turnModel([], "luna", "low"), {});
+});
+
+test("the chosen model and effort reach Codex", async () => {
+  await chat([{ type: "delta", id: "1", text: "a" }], { model: "luna", effort: "low" });
+  assert.deepEqual([native.sent[0].model, native.sent[0].effort], ["luna", "low"]);
+});
+
+test("what comes after the end of a reply changes nothing", async () => {
+  await chat([{ type: "delta", id: "1", text: "a" }]);
+  let shown = "", asked = 0;
+  let onmessage: (event: any) => void = () => {};
+  Object.assign(native, { events: { *[Symbol.iterator]() {} }, late: false, fail: false, sent: [], replies: [] });
+  Object.assign(native.sent, { push: () => 0 });
+  const channel = new Promise<void>(resolve => { (globalThis as any).nativeCodexChannel = (c: any) => { onmessage = c.onmessage; resolve(); }; });
+  const done = codex.codexChat({ sid: "late", root, profile: "acc1", cliPath: "", prompt: "p", freshPrompt: "p", fresh: true, mode: "prompt",
+    runs: new Map(), stopped: () => false, display: text => { shown = text; }, approve: async () => { asked++; return true; } });
+  await channel;
+  await done;
+  onmessage({ type: "delta", id: "9", text: "late" });
+  onmessage({ type: "approval", id: "q", kind: "command", description: "rm" });
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.deepEqual([shown, asked, native.replies], ["", 0, []]);
 });
