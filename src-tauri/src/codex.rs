@@ -24,12 +24,13 @@ pub struct Runs {
 
 // What a process was started for. Its rights and servers of tools are settled at the start.
 #[derive(Clone, PartialEq)]
-struct Key { profile: String, cli: Option<String>, mode: String, root: Option<PathBuf> }
+struct Key { profile: String, cli: Option<String>, root: Option<PathBuf> }
 
 impl Key {
     // Only a turn that may just look depends on the folder: the servers to turn off can be named in it.
-    fn new(profile: String, cli: Option<String>, mode: String, root: &Path) -> Self {
-        Self { root: (mode == "inspect").then(|| root.to_owned()), profile, cli, mode }
+    // All others share one process, because a start may take a minute on a busy computer.
+    fn new(profile: String, cli: Option<String>, mode: &str, root: &Path) -> Self {
+        Self { root: (mode == "inspect").then(|| root.to_owned()), profile, cli }
     }
 }
 
@@ -41,10 +42,11 @@ struct Host {
     rx: mpsc::Receiver<Message>,
     // The number of the last request.
     last: u64,
-    // Settings every thread of this process gets.
-    config: Value,
-    // Conversations this process holds, and whether the project is read only in them against the choice.
-    threads: HashMap<String, bool>,
+    // What the settings of a thread are made of.
+    servers: Value,
+    readiness: Value,
+    // Conversations this process holds: their settings, and whether the project is read only in them.
+    threads: HashMap<String, (Value, bool)>,
     idle: Instant,
 }
 
@@ -55,6 +57,16 @@ impl Host {
         let id = self.next();
         send(&mut self.input, json!({"id":id,"method":method,"params":params}))?;
         response(&mut self.input, &self.rx, id, Duration::from_secs(seconds))
+    }
+
+    fn config(&self, mode: &str) -> Value {
+        let sandboxed = matches!(mode, "edits" | "inspect");
+        overrides(self.key.root.is_some(), &self.servers, if sandboxed { &self.readiness } else { &Value::Null })
+    }
+
+    // The settings of a thread stay as they were when it was opened.
+    fn fits(&self, thread: Option<&str>, mode: &str) -> bool {
+        thread.and_then(|id| self.threads.get(id)).is_none_or(|(config, _)| *config == self.config(mode))
     }
 
     // Nothing left from the last turn may reach the next one.
@@ -73,14 +85,14 @@ struct Warm { hosts: Vec<Host>, starting: Vec<Key> }
 const WARM: usize = 2;
 const IDLE: Duration = Duration::from_secs(600);
 
-fn take(warm: &Mutex<Warm>, key: &Key, thread: Option<&str>, stop: &mpsc::Receiver<Message>) -> Result<Option<Host>, String> {
+fn take(warm: &Mutex<Warm>, key: &Key, mode: &str, thread: Option<&str>, stop: &mpsc::Receiver<Message>) -> Result<Option<Host>, String> {
     loop {
         {
             let mut warm = warm.lock().map_err(|_| "start")?;
             let mut found = None;
             let holds = |host: &Host| thread.is_some_and(|id| host.threads.contains_key(id));
-            while let Some(at) = warm.hosts.iter().position(|h| h.key == *key && holds(h))
-                .or_else(|| warm.hosts.iter().position(|h| h.key == *key)) {
+            while let Some(at) = warm.hosts.iter().position(|h| h.key == *key && holds(h) && h.fits(thread, mode))
+                .or_else(|| warm.hosts.iter().position(|h| h.key == *key && h.fits(thread, mode))) {
                 let mut host = warm.hosts.swap_remove(at);
                 if host.alive() { found = Some(host); break; }
             }
@@ -350,7 +362,7 @@ pub async fn codex_warm(state: tauri::State<'_, Runs>, folders: tauri::State<'_,
                         profile: String, root: String, mode: String, cli_path: Option<String>) -> Result<(), String> {
     if !known_mode(&mode) { return Err("start".into()); }
     let home = profile_path(&profile).ok_or("profile")?;
-    let key = Key::new(profile, cli_path, mode.clone(), &place(&folders, &root, &mode)?);
+    let key = Key::new(profile, cli_path, &mode, &place(&folders, &root, &mode)?);
     let warm = state.warm.clone();
     {
         let mut all = warm.lock().map_err(|_| "start")?;
@@ -466,7 +478,8 @@ fn response(input: &mut impl Write, rx: &mpsc::Receiver<Message>, id: u64, timeo
 }
 
 fn initialized(input: &mut impl Write, rx: &mpsc::Receiver<Message>) -> Result<(), String> {
-    response(input, rx, 1, Duration::from_secs(60))?;
+    // Seconds as a rule, but a computer short of memory was seen to take most of a minute.
+    response(input, rx, 1, Duration::from_secs(150))?;
     send(input, json!({"method":"initialized"}))
 }
 
@@ -541,7 +554,7 @@ pub async fn codex_login_start(app: tauri::AppHandle, state: tauri::State<'_, Ru
             else { let _ = app.emit("codex-login", json!({"profile":profile,"status":"failed"})); }
         }
     });
-    tauri::async_runtime::spawn_blocking(move || ready_rx.recv_timeout(Duration::from_secs(130))
+    tauri::async_runtime::spawn_blocking(move || ready_rx.recv_timeout(Duration::from_secs(220))
         .map_err(|_| "Codex sign-in timed out".to_string())?).await.map_err(|_| "Codex sign-in failed".to_string())?
 }
 
@@ -584,7 +597,8 @@ fn account(mut ask: impl FnMut(&str, Value, u64) -> Result<Value, String>) -> Re
 }
 
 #[tauri::command]
-pub async fn codex_account(state: tauri::State<'_, Runs>, profile: String, cli_path: Option<String>) -> Result<Value, String> {
+pub async fn codex_account(state: tauri::State<'_, Runs>, profile: String, cli_path: Option<String>,
+                           stay: Option<bool>) -> Result<Value, String> {
     let home = profile_path(&profile).ok_or("Codex profile not found")?;
     let warm = state.warm.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -597,7 +611,10 @@ pub async fn codex_account(state: tauri::State<'_, Runs>, profile: String, cli_p
                 all.starting.push(host.key.clone());
                 break Some(host);
             }
-            if !all.starting.iter().any(ours) { break None; }
+            if !all.starting.iter().any(ours) {
+                if stay == Some(true) { all.starting.push(Key { profile: profile.clone(), cli: cli_path.clone(), root: None }); }
+                break None;
+            }
             drop(all);
             std::thread::sleep(Duration::from_millis(100));
         };
@@ -610,6 +627,15 @@ pub async fn codex_account(state: tauri::State<'_, Runs>, profile: String, cli_p
             }
         }
         let (tx, rx) = mpsc::channel();
+        if stay == Some(true) {
+            // The account that answers next: its first message goes to this process.
+            let key = Key { profile, cli: cli_path, root: None };
+            let _starting = Starting { warm: warm.clone(), key: key.clone() };
+            let mut host = launch(key, home, tx, rx)?;
+            let summary = account(|method, params, seconds| host.ask(method, params, seconds))?;
+            if summary["signedIn"] == true { keep(&warm, host); }
+            return Ok(summary);
+        }
         let (_process, mut input) = server(home, cli_path.as_deref(), false, profile.starts_with("nv"), tx)?;
         initialized(&mut input, &rx)?;
         let mut id = 1;
@@ -750,29 +776,25 @@ fn server(home: PathBuf, cli: Option<&str>, inspect: bool, managed: bool, tx: mp
 }
 
 // Remembers a conversation this process now holds.
-fn opened(host: &mut Host, thread: &Value) -> Result<String, String> {
+fn opened(host: &mut Host, config: &Value, thread: &Value) -> Result<String, String> {
     let id = thread["thread"]["id"].as_str().ok_or("thread")?.to_string();
-    host.threads.insert(id.clone(), thread["sandbox"]["type"] == "readOnly");
+    host.threads.insert(id.clone(), (config.clone(), thread["sandbox"]["type"] == "readOnly"));
     Ok(id)
 }
 
 fn launch(key: Key, home: PathBuf, tx: mpsc::Sender<Message>, rx: mpsc::Receiver<Message>) -> Result<Host, String> {
-    let inspect = key.mode == "inspect";
+    let inspect = key.root.is_some();
     let (process, mut input) = server(home, key.cli.as_deref(), inspect, key.profile.starts_with("nv"), tx.clone())?;
     // An old CLI does not know the flags of a turn that may only look, and ends at once.
     initialized(&mut input, &rx).map_err(|_| if inspect { "inspect" } else { "closed" })?;
-    let mut host = Host { key, process, input, tx, rx, last: 1, config: Value::Null, threads: HashMap::new(), idle: Instant::now() };
-    let mut readiness = Value::Null;
-    if cfg!(windows) && matches!(host.key.mode.as_str(), "edits" | "inspect") {
-        readiness = host.ask("windowsSandbox/readiness", Value::Null, 20).unwrap_or(Value::Null);
+    let mut host = Host { key, process, input, tx, rx, last: 1, servers: Value::Null, readiness: Value::Null, threads: HashMap::new(), idle: Instant::now() };
+    if cfg!(windows) {
+        host.readiness = host.ask("windowsSandbox/readiness", Value::Null, 20).unwrap_or(Value::Null);
     }
-    let mut servers = Value::Null;
-    if inspect {
+    if let Some(root) = host.key.root.clone() {
         // Without this list the servers could not be turned off, so the turn does not start.
-        let root = host.key.root.clone();
-        servers = host.ask("config/read", json!({"includeLayers":false,"cwd":root}), 20).map_err(|_| "inspect")?["config"]["mcp_servers"].take();
+        host.servers = host.ask("config/read", json!({"includeLayers":false,"cwd":root}), 20).map_err(|_| "inspect")?["config"]["mcp_servers"].take();
     }
-    host.config = overrides(inspect, &servers, &readiness);
     Ok(host)
 }
 
@@ -781,8 +803,8 @@ type Active = Arc<Mutex<HashMap<String, mpsc::Sender<Message>>>>;
 #[allow(clippy::too_many_arguments)]
 fn run(request: Request, home: PathBuf, root: PathBuf, tx: mpsc::Sender<Message>, rx: mpsc::Receiver<Message>,
        active: &Active, warm: &Arc<Mutex<Warm>>, events: &tauri::ipc::Channel<Value>) -> Result<(), String> {
-    let key = Key::new(request.profile.clone(), request.cli_path.clone(), request.mode.clone(), &root);
-    let mut host = match take(warm, &key, request.thread_id.as_deref(), &rx)? {
+    let key = Key::new(request.profile.clone(), request.cli_path.clone(), &request.mode, &root);
+    let mut host = match take(warm, &key, &request.mode, request.thread_id.as_deref(), &rx)? {
         Some(host) => {
             // From here on Stop and the answers of the user go to the process that does the work.
             active.lock().map_err(|_| "start")?.insert(request.run_id.clone(), host.tx.clone());
@@ -803,8 +825,9 @@ fn turn(request: &Request, root: &Path, host: &mut Host, emit: impl Fn(Value) ->
     let sandbox = match request.mode.as_str() {
         "prompt" | "inspect" => "read-only", "edits" => "workspace-write", _ => "danger-full-access",
     };
+    let config = host.config(&request.mode);
     let params = json!({"cwd":root,"approvalPolicy":approval,"sandbox":sandbox,"approvalsReviewer":"user",
-        "model":request.model,"config":host.config});
+        "model":request.model,"config":config});
     let mut thread = None;
     let mut prompt = &request.prompt;
     if let Some(id) = &request.thread_id {
@@ -812,7 +835,7 @@ fn turn(request: &Request, root: &Path, host: &mut Host, emit: impl Fn(Value) ->
         else {
             let mut params = params.clone();
             params["threadId"] = json!(id);
-            if let Ok(found) = host.ask("thread/resume", params, 90) { thread = Some(opened(host, &found)?); }
+            if let Ok(found) = host.ask("thread/resume", params, 90) { thread = Some(opened(host, &config, &found)?); }
         }
         // The thread is gone. A new one gets the whole conversation.
         if thread.is_none() && !request.fresh_prompt.is_empty() { prompt = &request.fresh_prompt; }
@@ -821,11 +844,11 @@ fn turn(request: &Request, root: &Path, host: &mut Host, emit: impl Fn(Value) ->
         Some(thread) => thread,
         None => {
             let made = host.ask("thread/start", params, 90).map_err(|_| "thread")?;
-            opened(host, &made)?
+            opened(host, &config, &made)?
         }
     };
     emit(json!({"type":"thread","threadId":thread_id}))?;
-    if request.mode == "edits" && host.threads.get(&thread_id) == Some(&true) { emit(json!({"type":"access"}))?; }
+    if request.mode == "edits" && host.threads.get(&thread_id).is_some_and(|(_, read_only)| *read_only) { emit(json!({"type":"access"}))?; }
     let mut content = vec![json!({"type":"text","text":prompt,"text_elements":[]})];
     content.extend(request.images.iter().map(|image| json!({"type":"image","url":image})));
     let asked = host.next();
@@ -1004,9 +1027,10 @@ mod tests {
 
     #[test]
     fn a_process_is_shared_between_projects_unless_a_turn_may_only_look() {
-        let key = |mode: &str, root: &str| Key::new("nv1".into(), None, mode.into(), Path::new(root));
+        let key = |mode: &str, root: &str| Key::new("nv1".into(), None, mode, Path::new(root));
         assert!(key("edits", "a") == key("edits", "b"));
-        assert!(key("edits", "a") != key("prompt", "a"));
+        assert!(key("edits", "a") == key("prompt", "a"));
+        assert!(key("edits", "a") != key("inspect", "a"));
         assert!(key("inspect", "a") != key("inspect", "b"));
     }
 

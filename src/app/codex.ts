@@ -264,7 +264,7 @@ export function useCodex() {
     setAccountLoading(true);
     setProfileProblem(undefined);
     try {
-      const value = await invoke<CodexAccount>("codex_account", { profile: target, cliPath: cliPath.trim() || undefined });
+      const value = await invoke<CodexAccount>("codex_account", { profile: target, cliPath: cliPath.trim() || undefined, stay: true });
       if (request === accountRequest.current && target === profileNow.current) {
         setAccount(value);
         take(target, value);
@@ -345,17 +345,26 @@ export function useCodex() {
     setConnecting(true);
     setProfileProblem(undefined);
     setLoginState(undefined);
+    // What the search learned is shown at once: another check would start the program again.
+    const seen = new Map<string, CodexAccount>();
     try {
       const found = await findAccount({
         profiles: () => invoke<CodexProfile[]>("codex_profiles"),
-        account: id => invoke<CodexAccount>("codex_account", { profile: id, cliPath: cliPath.trim() || undefined }),
+        account: async id => {
+          const value = await invoke<CodexAccount>("codex_account", { profile: id, cliPath: cliPath.trim() || undefined, stay: !another });
+          seen.set(id, value);
+          return value;
+        },
         create: createProfile,
       }, profileNow.current, another);
       if (!found) return;
       if (found.signIn) { wanted.current = another ? "" : found.id; await startLogin(found.id); return; }
+      const value = seen.get(found.id);
+      if (value) take(found.id, value);
+      // The same profile again: nothing else would notice that it is signed in now.
+      if (value && found.id === profileNow.current) setAccount(value);
       setProfile(found.id);
       setEngine("codex");
-      if (found.id === profileNow.current) void refreshAccount(found.id);
     } catch (error) { setProfileProblem(String(error) === "cli" ? "cli" : "account"); }
     finally { setConnecting(false); }
   };

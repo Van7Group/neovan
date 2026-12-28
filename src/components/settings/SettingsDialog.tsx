@@ -84,11 +84,12 @@ function Autostart() {
 function CodexCard({ codex, locked }: { codex: ReturnType<typeof useCodex>; locked: boolean }) {
   const { t, lang } = useLang();
   const w = codexProfileWords(lang);
-  const { refreshAccounts, loginState: login, account, profileProblem: problem } = codex;
+  const { refreshAccount, loginState: login, account, profileProblem: problem } = codex;
   // Known from an earlier check, so an account that is only waiting for its check is not asked to sign in.
   const known = codex.models.length > 0;
-  // The user may have signed in from Codex itself in the meantime. The list shows the address of each account.
-  useEffect(() => { if (known || codex.engine === "codex") void refreshAccounts(account?.signedIn === false); }, []);
+  // The user may have signed in from Codex itself in the meantime. Only the chosen account is asked:
+  // each check starts the program, and the page of limits asks all of them.
+  useEffect(() => { if ((known || codex.engine === "codex") && !account?.signedIn) void refreshAccount(); }, []);
   const signing = login?.status === "starting" || login?.status === "pending";
   const busy = locked || signing || codex.connecting;
   const checking = codex.connecting || codex.accountLoading;
